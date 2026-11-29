@@ -14,6 +14,18 @@ Tell your secretary which project you mean and what you want to achieve. It prep
 
 > MAID and AWO are two independent projects with separate releases; the documented dispatch-and-review workflow pairs MAID with a compatible AWO checkout.
 
+## Let your AI set this up
+
+You do not need to type setup commands by hand. Copy this prompt into your local AI assistant (Codex, Claude Code, Antigravity CLI (agy), or Cursor) to install and verify MAID safely:
+
+~~~text
+Help me set up Multi-Agent Inter-harness Dispatch (MAID) by following docs/setup.md in this repository.
+First check Git, Python 3.10+, and installed AI clients. Ask me which folder to use, and install the documented release into a fresh subdirectory.
+Run only maid.py doctor to verify the compatible backend.
+Do not modify my existing projects, accounts, or keys, and do not make paid model calls or dispatch real work.
+Report the check results and the next command, then wait for my decision.
+~~~
+
 ## Core modules and usage
 
 ### 1. Flexible secretary interface, direct terminal escape hatch
@@ -98,18 +110,6 @@ Append each operation below to the same command: `python -B maid.py runs --index
 1. **Independent role choices**: pick your secretary separately from the worker that edits code.
 2. **Explicit file boundaries**: each task gets its own thread, and you approve which files may change.
 3. **Review before done**: never take a worker's word for it; wait for the independent review verdict and evidence ID.
-
-## Let your AI set this up
-
-You do not need to type setup commands by hand. Copy this prompt into your local AI assistant (Codex, Claude Code, Antigravity CLI (agy), or Cursor) to install and verify MAID safely:
-
-~~~text
-Help me set up Multi-Agent Inter-harness Dispatch (MAID) by following docs/setup.md in this repository.
-First check Git, Python 3.10+, and installed AI clients. Ask me which folder to use, and install the documented release into a fresh subdirectory.
-Run only maid.py doctor to verify the compatible backend.
-Do not modify my existing projects, accounts, or keys, and do not make paid model calls or dispatch real work.
-Report the check results and the next command, then wait for my decision.
-~~~
 
 ## Further reading
 
