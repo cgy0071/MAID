@@ -52,6 +52,17 @@ Attach an authorized published document to `request` via `--directory <CATALOG.j
 ### 5. Plain-language reporting
 Your secretary leads with what happened and what it means for your project, translates internal jargon into plain language, and preserves exact numbers, verbatim quotes, evidence IDs, and open items (see [Secretary reporting rules](SECRETARY.md)).
 
+## What to say to your AI
+
+| I want to... | Say this |
+|---|---|
+| Find my tools | Scan the native CLIs on this computer and create a private `lanes.json`. If it already exists, show me the available lanes without overwriting it. |
+| Learn without starting a task | Open the knowledge library for study only. I understand cache hits; teach me when to evict an entry. Separate cited passages from your explanations, then quiz me. Do not dispatch work. |
+| Turn a passage into a draft | Use the original passage I selected, not your analogy. Check that the target task may read it. Show me a draft with its source and location; do not start it. |
+| Scope a task by topic | Find authorized performance reports about caching and show me the matches. After I select the evidence, draft a task for the executor lane I name. Limit edits to `src/app.py`; wait for my confirmation before dispatch. |
+| Check results and request a repair | Show me what changed, what was tested, and what remains open. Was it delivered or accepted? If the reviewer requested repairs, prepare a linked attempt for just those items and keep the previous review visible. |
+| Take over interrupted work | Inspect the last receipt and uncommitted changes without changing anything. Tell me whether the old worker can still write. Show which options are available: continue, take over manually, or reassign to another lane. Wait for my choice. |
+
 ## Everyday tasks: from research to handoff
 
 **Discover local tools**: `python -B maid.py doctor --lanes`
