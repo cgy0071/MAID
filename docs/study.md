@@ -54,7 +54,10 @@ After a lesson, enter `bookmark 1` to remember the first numbered passage.
 In a later study session, open the same catalog, select the source and enter
 `recall` or `recall latency`. Search matches a case-insensitive substring
 in the live text. Set `--memory-budget 200` at startup to preview up to 200
-characters across all matches (default 400, range 1–4000).
+characters across all matches (default 400, range 1–4000), including numbers
+and line endings. Use `open 1` to read the first match and its exact source
+location, or `forget 1` to remove that bookmark. A fresh recall replaces the
+active passage numbers. Very small budgets may leave no room for a result.
 
 Bookmarks are empty marker files under `.maid-study-memory` beside your
 private catalog. Each filename hashes the catalog source key and exact pinned
@@ -65,7 +68,8 @@ results locally.
 
 在当前回答中输入 `bookmark 1` 收藏第一段原文。下次打开同一目录文件并选中
 该资料后，可输入 `recall` 查看收藏，或用 `recall 关键词` 搜索仍获准读取的
-原文。收藏文件只保存哈希标记。`--memory-budget` 控制预览总字数。
+原文。输入 `open 1` 查看第一条匹配的全文和出处，或用 `forget 1` 取消收藏。
+收藏文件只保存哈希标记。`--memory-budget` 控制预览总字数。
 
 ### Confirm selected evidence
 

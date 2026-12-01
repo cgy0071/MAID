@@ -103,7 +103,11 @@ class StudyTests(unittest.TestCase):
         self.assertRegex(markers[0].name, r"^[0-9a-f]{64}$")
         self.assertEqual(markers[0].read_bytes(), b"")
         other = study.Study(study.Library(self.cfg), ["paper"], "", "")
-        self.assertEqual(other.recall("MILLISECONDS", 7), "Latency")
+        self.assertEqual(other.recall("MILLISECONDS", 11), "1. Latency")
+        self.assertEqual(other.original(1), "Latency measured 13 milliseconds.")
+        self.assertEqual(other.recall("", 1), "")
+        with self.assertRaises(ValueError):
+            other.original(1)
         self.assertEqual(other.recall("throughput"), "")
         other.keys = ["methods"]
         self.assertEqual(other.recall(), "")
@@ -112,6 +116,29 @@ class StudyTests(unittest.TestCase):
         other.keys = ["paper"]
         with self.assertRaises(PermissionError):
             other.recall()
+
+    def test_recalled_handle_checks_revision_and_forget_survives_reopen(self):
+        self.session.lesson("throughput")
+        self.session.bookmark(1)
+        self.assertIn("1. Throughput", self.session.recall())
+        raw = self.note.read_bytes()
+        try:
+            self.note.write_bytes(b"Changed text")
+            with self.assertRaises(PermissionError):
+                self.session.original(1)
+            with self.assertRaises(PermissionError):
+                self.session.recall()
+            self.grants["methods"]["sha256"] = hashlib.sha256(b"Changed text").hexdigest()
+            self.configure()
+            self.assertEqual(self.session.recall(), "")
+        finally:
+            self.note.write_bytes(raw)
+            self.grants["methods"]["sha256"] = self.original[self.note]
+            self.configure()
+        self.session.recall()
+        self.session.forget(1)
+        reopened = study.Study(study.Library(self.cfg), ["methods"], "", "")
+        self.assertEqual(reopened.recall(), "")
 
     def test_actual_cli_exit_writes_nothing(self):
         self.assertEqual(self.session.recall(), "")

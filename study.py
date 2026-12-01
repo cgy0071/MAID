@@ -112,11 +112,20 @@ class Study:
                 raise ValueError("Invalid bookmark.")
         return number
 
+    def forget(self, number):
+        self.original(number)
+        key, ref = self.refs[number - 1]
+        marker = self._memory_folder() / self._bookmark_id(key, ref)
+        marker.unlink(missing_ok=True)
+        return number
+
     def recall(self, query="", budget=400):
         if not 1 <= budget <= 4000:
             raise ValueError("Choose a character budget from 1 to 4000.")
         folder = self._memory_folder()
         lines = []
+        refs = []
+        self.refs = []
         if folder.is_dir():
             for key in dict.fromkeys(self.keys):
                 for _, ref in self.library.rows(key):
@@ -126,12 +135,18 @@ class Study:
                     quote = self.library.exact(key, ref)
                     if query.casefold() not in quote.casefold():
                         continue
-                    line = " ".join(quote.split())
-                    if line:
-                        lines.append(line[:budget])
-                        budget -= len(lines[-1]) + 1
-                    if budget <= 0:
+                    line = "".join(c if c.isprintable() else " " for c in quote)
+                    line = " ".join(line.split())
+                    label = f"{len(refs) + 1}. "
+                    room = budget - len(label) - 1
+                    if room < 1:
+                        self.refs = refs
                         return "\n".join(lines)
+                    if line:
+                        lines.append(label + line[:room])
+                        refs.append((key, ref))
+                        budget -= len(lines[-1]) + 1
+        self.refs = refs
         return "\n".join(lines)
 
     def lesson(self, question):
@@ -213,7 +228,7 @@ def main(argv=None):
         def show(value):
             print(json.dumps(value, ensure_ascii=False), flush=True)
         show(study.lesson(goal))
-        print("ask QUESTION | open N | answer N TEXT | bookmark N | recall [TEXT] | "
+        print("ask QUESTION | open N | answer N TEXT | bookmark N | recall [TEXT] | forget N | "
               "save YOUR OWN WORDS | draft N[,N...] | quit", flush=True)
         for line in sys.stdin:
             action, _, value = line.strip().partition(" ")
@@ -238,7 +253,9 @@ def main(argv=None):
             elif action == "bookmark":
                 show({"bookmarked": study.bookmark(int(value))})
             elif action == "recall":
-                show({"recall": study.recall(value, args.memory_budget)})
+                print(study.recall(value, args.memory_budget), flush=True)
+            elif action == "forget":
+                show({"forgotten": study.forget(int(value))})
             elif action == "save":
                 show({"个人笔记": study.save(value)})
             else:
