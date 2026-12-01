@@ -87,6 +87,53 @@ class Study:
         key, ref = self.refs[number-1]
         return self.library.exact(key, ref)
 
+    def _memory_folder(self):
+        catalog = self.library.catalog
+        folder = catalog.parent / ".maid-study-memory" / digest(catalog.name)
+        if folder.resolve() != folder:
+            raise ValueError("Invalid study memory folder.")
+        return folder
+
+    @staticmethod
+    def _bookmark_id(key, ref):
+        return digest(json.dumps([key, ref], sort_keys=True, separators=(",", ":")))
+
+    def bookmark(self, number):
+        self.original(number)
+        key, ref = self.refs[number - 1]
+        folder = self._memory_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        marker = folder / self._bookmark_id(key, ref)
+        try:
+            with marker.open("xb"):
+                pass
+        except FileExistsError:
+            if marker.is_symlink() or not marker.is_file() or marker.stat().st_size:
+                raise ValueError("Invalid bookmark.")
+        return number
+
+    def recall(self, query="", budget=400):
+        if not 1 <= budget <= 4000:
+            raise ValueError("Choose a character budget from 1 to 4000.")
+        folder = self._memory_folder()
+        lines = []
+        if folder.is_dir():
+            for key in dict.fromkeys(self.keys):
+                for _, ref in self.library.rows(key):
+                    marker = folder / self._bookmark_id(key, ref)
+                    if marker.is_symlink() or not marker.is_file() or marker.stat().st_size:
+                        continue
+                    quote = self.library.exact(key, ref)
+                    if query.casefold() not in quote.casefold():
+                        continue
+                    line = " ".join(quote.split())
+                    if line:
+                        lines.append(line[:budget])
+                        budget -= len(lines[-1]) + 1
+                    if budget <= 0:
+                        return "\n".join(lines)
+        return "\n".join(lines)
+
     def lesson(self, question):
         from material_packets import score
         candidates = [(key, text, ref) for key in self.keys for text, ref in self.library.rows(key)]
@@ -146,6 +193,8 @@ def main(argv=None):
     p.add_argument("--source", action="append")
     p.add_argument("--known")
     p.add_argument("--goal")
+    p.add_argument("--memory-budget", type=int, default=400,
+                   help="Maximum characters of live bookmark text returned by recall (1-4000)")
     p.add_argument("--secretary", help="Optional trusted tutor profile or agy; receives selected excerpts")
     p.add_argument("--target", help="Target task read configuration for draft N[,N...]")
     p.add_argument("--draft-out", help="New task draft file")
@@ -164,7 +213,8 @@ def main(argv=None):
         def show(value):
             print(json.dumps(value, ensure_ascii=False), flush=True)
         show(study.lesson(goal))
-        print("ask QUESTION | open N | answer N TEXT | save YOUR OWN WORDS | draft N[,N...] | quit", flush=True)
+        print("ask QUESTION | open N | answer N TEXT | bookmark N | recall [TEXT] | "
+              "save YOUR OWN WORDS | draft N[,N...] | quit", flush=True)
         for line in sys.stdin:
             action, _, value = line.strip().partition(" ")
             if action == "quit":
@@ -185,6 +235,10 @@ def main(argv=None):
                 for n in indices:
                     study.original(n)
                 draft(args.target, goal, [study.refs[n-1][1] for n in indices], args.draft_out)
+            elif action == "bookmark":
+                show({"bookmarked": study.bookmark(int(value))})
+            elif action == "recall":
+                show({"recall": study.recall(value, args.memory_budget)})
             elif action == "save":
                 show({"个人笔记": study.save(value)})
             else:

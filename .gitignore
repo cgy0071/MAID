@@ -4,3 +4,4 @@ __pycache__/
 vendor/
 
 lanes.json
+.maid-study-memory/

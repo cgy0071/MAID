@@ -93,7 +93,28 @@ class StudyTests(unittest.TestCase):
         self.assertEqual(json.loads(raw)["来源指针"][0][1]["locator"]["physical_page"], 2)
         self.assertEqual(self.session.lesson("xyzzy")["原文已确认结论"], "本资料未说明")
 
+    def test_bookmarks_reopen_search_and_recheck_grant(self):
+        self.session.lesson("latency")
+        self.session.bookmark(1)
+        self.session.bookmark(1)
+        files = list((self.root / ".maid-study-memory").rglob("*"))
+        markers = [path for path in files if path.is_file()]
+        self.assertEqual(len(markers), 1)
+        self.assertRegex(markers[0].name, r"^[0-9a-f]{64}$")
+        self.assertEqual(markers[0].read_bytes(), b"")
+        other = study.Study(study.Library(self.cfg), ["paper"], "", "")
+        self.assertEqual(other.recall("MILLISECONDS", 7), "Latency")
+        self.assertEqual(other.recall("throughput"), "")
+        other.keys = ["methods"]
+        self.assertEqual(other.recall(), "")
+        del self.grants["paper"]
+        self.configure()
+        other.keys = ["paper"]
+        with self.assertRaises(PermissionError):
+            other.recall()
+
     def test_actual_cli_exit_writes_nothing(self):
+        self.assertEqual(self.session.recall(), "")
         before = set(self.root.iterdir())
         run = subprocess.run([sys.executable, "-B", str(Path(maid.__file__)), "study",
                               "--library", str(self.cfg), "--source", "paper",
