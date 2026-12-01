@@ -117,3 +117,7 @@ python maid.py shared --index <索引.json> --project research status --task T-A
 - [多项目管理、共享调度与常见排错](docs/setup.zh-CN.md#常见问题排查)：索引文件格式、跨会话找回与常见报错处理
 - [秘书汇报规范](SECRETARY.md)：汇报风格与引文原题禁改要求
 - [AWO 后台工作流与独立审核引擎](https://github.com/cgy0071/agent-workflow-orchestrator/blob/main/README.zh-CN.md)：了解后台如何执行隔离运行、独立审核与知识库检索
+
+## 秘书收件与签收
+
+秘书使用仓库命令（不要另写监听脚本）：`python maid.py inbox wait --dir INBOX --archive INBOX/read`。默认在本地等待一份 UTF-8 Markdown 或 JSON 简报，签收入档后返回内容，再调用即可等待下一份。收件箱和归档目录须在支持硬链接的同一文件系统。发送方用唯一文件名，从临时文件原子改名投递。退出码 0 表示已签收，1 表示超时，2 表示错误。归档可用于找回已签收但未播报的简报。 此命令需要支持 inbox 的 AWO 后端。

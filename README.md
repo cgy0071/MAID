@@ -117,3 +117,7 @@ Append each operation below to the same command: `python -B maid.py runs --index
 - [Multi-project indexing, shared scheduling, and troubleshooting](docs/setup.md#troubleshooting): index format, session recovery, and common fixes
 - [Secretary reporting rules](SECRETARY.md): plain-language reporting and verbatim citation rules
 - [AWO backend workflow and review engine](https://github.com/cgy0071/agent-workflow-orchestrator#readme): how isolated execution, independent review, and knowledge search work under the hood
+
+## Secretary inbox
+
+Use the repository command instead of a custom listener: `python maid.py inbox wait --dir INBOX --archive INBOX/read`. Wait locally for one UTF-8 Markdown or JSON report, archive it, and return its contents. Call again for the next report. Use unique filenames and publish by atomic rename. Both directories must share a filesystem with hard-link support. Exit codes: 0 received, 1 timed out, 2 error. If interrupted before reporting to the user, recover the report from the archive. This command requires an AWO backend advertising inbox support.
