@@ -15,6 +15,17 @@ import study
 
 
 class StudyTests(unittest.TestCase):
+    def test_empty_recall_and_invalid_open_leave_session_usable(self):
+        output = io.StringIO()
+        commands = "recall absent\nopen 1\nask throughput\nopen x\nopen 1\nquit\n"
+        with patch.object(sys, "stdin", io.StringIO(commands)), contextlib.redirect_stdout(output):
+            code = study.main(["--library", str(self.cfg), "--source", "methods",
+                               "--known", "metrics", "--goal", "throughput"])
+        self.assertEqual(code, 0)
+        self.assertIn("No bookmarks to display", output.getvalue())
+        self.assertEqual(output.getvalue().count("Select a listed number"), 2)
+        self.assertIn('"原文": "Throughput counts completed samples."', output.getvalue())
+
     def setUp(self):
         from pypdf import PdfWriter
         from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject

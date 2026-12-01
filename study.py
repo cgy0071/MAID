@@ -14,6 +14,10 @@ def digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+class RevisionChanged(PermissionError):
+    pass
+
+
 class Library:
     def __init__(self, catalog):
         self.catalog = catalog.resolve(strict=True)
@@ -57,7 +61,7 @@ class Library:
             raw = source.read(8 * 1024 * 1024 + 1)
         revision = hashlib.sha256(raw).hexdigest()
         if revision != item["sha256"]:
-            raise PermissionError("Source revision differs from the personal read grant.")
+            raise RevisionChanged("Source revision differs from the personal read grant.")
         result = []
         for index, row in enumerate(extract(raw, path.suffix)["candidates"]):
             locator = ({"physical_page": row["physical_page"], "chunk": index}
@@ -72,7 +76,7 @@ class Library:
         for text, current in self.rows(key):
             if current == ref:
                 return text
-        raise PermissionError("The selected excerpt is no longer available.")
+        raise RevisionChanged("The selected excerpt is no longer available.")
 
 
 class Study:
@@ -237,7 +241,13 @@ def main(argv=None):
             if action == "ask":
                 show(study.lesson(value))
             elif action == "open":
-                number = int(value)
+                try:
+                    number = int(value)
+                    if not 1 <= number <= len(study.refs):
+                        raise ValueError
+                except ValueError:
+                    print("Select a listed number. Use recall or ask to list excerpts.", flush=True)
+                    continue
                 show({"原文": study.original(number), "依据": study.refs[number-1][1]})
             elif action == "answer":
                 number, _, answer = value.partition(" ")
@@ -253,7 +263,8 @@ def main(argv=None):
             elif action == "bookmark":
                 show({"bookmarked": study.bookmark(int(value))})
             elif action == "recall":
-                print(study.recall(value, args.memory_budget), flush=True)
+                print(study.recall(value, args.memory_budget) or
+                      "No bookmarks to display. Try recall without a filter or bookmark a listed excerpt.", flush=True)
             elif action == "forget":
                 show({"forgotten": study.forget(int(value))})
             elif action == "save":
@@ -261,6 +272,12 @@ def main(argv=None):
             else:
                 print("Unknown action.")
         return 0
+    except RevisionChanged:
+        print("Study stopped: source revision or excerpt changed. Review the current source.", file=sys.stderr)
+        return 2
+    except PermissionError:
+        print("Study stopped: access denied. Check the current read grant.", file=sys.stderr)
+        return 2
     except (Exception, KeyboardInterrupt) as exc:
         print(f"Study stopped ({type(exc).__name__}). Check original selection, target task permissions and source revision.",
               file=sys.stderr)
