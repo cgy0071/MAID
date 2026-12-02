@@ -1,9 +1,28 @@
 import sys
+import os
 
 from backend import run
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["register"]:
+        sys.exit(run("inbox", ["register", *sys.argv[2:]]))
+    if sys.argv[1:2] == ["doctor"]:
+        args = sys.argv[2:]
+        import argparse
+        parser = argparse.ArgumentParser(add_help=False)
+        from pathlib import Path
+        default_index = Path.cwd() / "projects.json"
+        parser.add_argument("--index", default=os.environ.get("MAID_PROJECT_INDEX") or
+                            (str(default_index) if default_index.is_file() else None))
+        settings, rest = parser.parse_known_args(args)
+        if settings.index:
+            rc = run("inbox", ["doctor", "--index", settings.index])
+            if rc:
+                sys.exit(rc)
+            sys.argv[2:] = rest
+        elif not args:
+            print("Report route: no project index selected; use --index or MAID_PROJECT_INDEX.", flush=True)
     if sys.argv[1:2] == ["inbox"]:
         sys.exit(run("inbox", sys.argv[2:]))
     if sys.argv[1:2] == ["doctor"] and any(

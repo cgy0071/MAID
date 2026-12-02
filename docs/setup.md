@@ -183,3 +183,11 @@ After reassignment, select the replacement with `--handoff-attempt` on `status`,
 With a backend supporting handoff, run `python maid.py runs --index INDEX --project PROJECT --run RUN recover` first. Add `--rework-attempt` when inspecting a repair attempt. This read-only report distinguishes the last receipt from a send with unknown effects and shows the worktree, commit, and local changes.
 
 Use the same selection and append `--handoff continue|manual|reassign --state-version OBSERVED_VERSION --recipient ID --confirm-execute` only after inspecting the report. Choose one action: keep the verified executor, take over personally, or assign another executor. A stale view requires a fresh inspection. If the previous writer cannot be isolated, only inspect and reconcile; do not send again. A handoff is not a delivery or a review.
+
+Project reporting: register once with `maid.py register --index projects.json --project demo --repository PROJECT`.
+The project writes only to its own `.maid-outbox`: from the project directory run
+`maid.py inbox send --text "Checks passed; ready for review."` at completion or when blocked.
+Use `maid.py doctor --index projects.json` to check all routes (or set `MAID_PROJECT_INDEX`).
+The secretary runs `maid.py inbox wait --index projects.json` once per report, then repeats.
+The reply identifies the project independently of the message body. Receipts are kept next to the index.
+Add the outbox to local Git excludes if the project is versioned. Never commit reports.

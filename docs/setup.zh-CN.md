@@ -210,3 +210,9 @@ python maid.py shared --index $Index --project research status --task T-A
 在支持交接的后端，先运行 `python maid.py runs --index INDEX --project PROJECT --run RUN recover`；查看返工尝试时加 `--rework-attempt`。这一步只读：查看最后一个有回执的步骤、工作区、当前提交和未提交改动。已发出但无回执，不等于未执行。
 
 如需接手，在同一条命令后追加 `--handoff continue|manual|reassign --state-version 刚查到的版本 --recipient 身份 --confirm-execute`。三种动作分别表示由原执行者继续、人工接手、换执行者，实际运行时只选一个。页面过期需重新查看；不能确认旧执行者已停写时只能查看与核查，不要重派。交接成功不代表交付或审核通过。
+
+### 项目完成后如何汇报
+
+秘书使用 `maid.py register --index projects.json --project demo --repository PROJECT` 登记项目，同时建立项目内的 `.maid-outbox`。项目窗口在自己的工作目录执行 `maid.py inbox send --text "已完成检查，待审核"` 即可发出简报，无需全局收件箱写权限。
+秘书运行 `maid.py inbox wait --index projects.json`，每次签收一条后再次等待。项目键来自索引，不由简报自行声明。签收记录保存在索引旁，项目内原件保留；版本控制请本地排除出件箱。
+`maid.py doctor --index projects.json` 检查各项目通道；也可配置 MAID_PROJECT_INDEX。现有项目可由项目窗口首次发送时建立出件箱。旧的单目录监听命令仍可用。
