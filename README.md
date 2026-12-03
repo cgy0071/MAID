@@ -4,7 +4,7 @@ English | [Chinese](README.zh-CN.md)
 
 When you juggle several coding or research projects at once, you should not have to hop across a dozen terminals to track what each AI changed. **MAID is your multi-agent project secretary**: talk to one secretary about your goals and boundaries, review a clear task draft before any work begins, and get concise, evidence-backed reports when independent review finishes.
 
-**Windows x64 preview:** [Try the native session host offline](https://github.com/cgy0071/MAID/releases/tag/native-host-m3-preview.1). Download the ZIP and run a sample migration. No Python installation or account required.
+**Developer verification kit (not the MAID application):** [Run the offline migration checks](https://github.com/cgy0071/MAID/releases/tag/native-host-m3-preview.1). Download the ZIP and run a sample migration. No Python installation or account required.
 
 Study a personal PDF, Markdown note, or authorized project document with [MAID study mode](docs/study.md). Choose a source, ask follow-up questions, and open a cited passage before saving your own notes.
 
