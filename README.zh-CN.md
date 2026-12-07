@@ -21,11 +21,20 @@
 
 ### 界面与视觉分层
 
-| v0.4.0 实机截图：左侧项目树 | 界面说明 |
-| --- | --- |
-| ![MAID 实机项目树：置顶秘书，Documentation 和 Example app 各有一个 Shell 会话](docs/images/workbench-project-tree.png) | **3 对象极简结构**：顶部为跨项目共用的 **Secretary**，下方 **Projects (N)** 列出已登记项目，缩进项为项目下属对话窗口，末尾提供 **+ Add project**。<br><br>**正文与提示分离**：主面板只展示数据与控件，快捷键提示统一收口在最底部 1 行随焦点动态切换。 |
+工作台采用极简的 **3 对象左树右视口**（置顶秘书 / 项目 / 对话窗口），正文只展示数据与控件，快捷键提示统一收口在最底部 1 行随焦点动态切换：
 
-截图取自 Windows 正式版的 `maid --demo`（仅裁取左侧导航区域）。
+```text
+╭─ MAID ─────────────────────────╮ ╭─ App / shell #1 ─────────────────────────────────────╮
+│   !1 Secretary                 │ │ [Send task] [Open] [Role] [Transfer] [Close] [Ready] │
+│ Projects (2)                   │ │ Running | Planner                                    │
+│   App                          │ │ Reply: demo-ok                                       │
+│ > !1   ● shell #1              │ │ ── Terminal preview ──────────────────────────────── │
+│   Docs                         │ │ MAID local shell ready.                              │
+│     ● shell #2                 │ │                                                      │
+│   + Add project                │ │ E:\workspace\App>                                    │
+╰────────────────────────────────╯ ╰──────────────────────────────────────────────────────╯
+ Enter Open   Alt+E Role   Alt+T Transfer   Delete Close/unbind   PgUp/Dn Scroll   ? Help
+```
 
 选中对话后**左侧边栏默认保持常驻**，通过边框与配色一眼区分三种状态：
 - **管理与预览态**：冷青色圆角细线框（`╭─╮`）+ 柔和深灰蓝底色，上方摘要与下方终端以 `── Terminal preview ──` 清晰隔开；
