@@ -8,9 +8,55 @@
 
 打开[独立知识库学习入口](docs/study.md)，选一篇 PDF、一份 Markdown 笔记或已授权项目文档，说明想学什么。学习时可以追问、回到原文，或保存自己的理解。
 
-## Windows 工作台
+## Windows 原生终端工作台（v0.4.0 · 开箱即用）
 
-[打开 Windows 入门指南](docs/windows-workbench.zh-CN.md)。完整解压 Windows x64 工作台 ZIP，打开 maid.exe，选 Local Shell 即可试用；不需要 Python、AWO 或模型账号。[Rust 源码](workbench/) 可以构建同一个应用。下文的 Python 工具按需安装，用于学习和 AWO 工作流。
+**MAID v0.4.0 正式版**已发布于 [GitHub Releases (v0.4.0)](https://github.com/cgy0071/MAID/releases/tag/v0.4.0)，提供极轻量的 Rust 原生终端工作台（TUI），[完整 Windows 入门指南](docs/windows-workbench.zh-CN.md) 与 [Rust 源码](workbench/) 均已包含在本仓库中：
+
+1. 在发布页下载 `MAID-0.4.0-windows-x64.zip` 并**完整解压**。
+2. 直接双击 `maid.exe` 启动（或在终端运行 `maid.exe --demo` 进入隔离示例，运行 `maid.exe --pty-smoke` 做本地终端自检）。
+3. 新建会话选择 **Local Shell** 即可试用，无需安装 Python、AWO、Herdr 或登录模型账号；已安装 Codex CLI、Claude Code 或 Antigravity CLI 时可直接选用。
+
+### 界面结构一览
+
+工作台采用极简的 **3 对象左树右视口**（置顶秘书 / 项目 / 对话窗口），正文只保留数据与控件，快捷键说明统一收口在最底部 1 行随焦点动态切换：
+
+```text
+╭─ MAID ─────────────────────────╮ ╭─ App / shell #1 ─────────────────────────────────────╮
+│   !1 Secretary                 │ │ [Send task] [Open] [Role] [Transfer] [Close] [Ready] │
+│ Projects (2)                   │ │ Running | Planner                                    │
+│   App                          │ │ Reply: demo-ok                                       │
+│ > !1   ● shell #1              │ │ ── Terminal preview ──────────────────────────────── │
+│   Docs                         │ │ MAID local shell ready.                              │
+│     ● shell #2                 │ │                                                      │
+│   + Add project                │ │ E:\workspace\App>                                    │
+╰────────────────────────────────╯ ╰──────────────────────────────────────────────────────╯
+ Enter Open   E Role   T Transfer   Delete Close/unbind   PgUp/Dn Scroll   ? Help   Q Quit
+```
+
+进入对话后**左侧边栏默认保持常驻**，通过边框形态与配色一眼区分三种状态：
+- **管理与预览态**：冷青色圆角细线框（`╭─╮`）+ 柔和深灰蓝面板底色，上方摘要与下方终端用 `── Terminal preview ──` 清晰隔开；
+- **聚焦只读态**：**琥珀黄双线框**（`╔ LIVE · READ ONLY ══╗`）+ 纯净终端原生底色，防止误触输入；
+- **解锁输入态**：按 `Enter` 切换为**鲜绿色双线框**（`╔ LIVE · TYPING ══╗`），按 `Ctrl+]` 随时锁回只读，按 `Ctrl+B` 折叠/展开左侧边栏。
+
+### 工作台核心特性与快捷键
+
+- **后台宿主保活与跨进程续接**：关闭工作台后后台活会话继续运行，重新打开或并排打开多个前端均可无缝续接，单写入者租约防止并发抢写。
+- **秘书工作目录自由选择**：按 `S` 配置全局秘书，可用 `←/→` 在推荐目录与项目间往返，或按 `Enter` 打开目录浏览器（含 `[✓] Use this folder`、`.. (Parent folder)`、`.. (Drives)` 与 `Ctrl+L` 地址栏），不限定在已有工程内。
+- **鼠标直点跨窗口派发与自动回传**：点击 `[Send task]`，直接点击左栏目标窗口指定接收方，支持 `{task_id}` 自动替换与忙时安全排队；目标窗口完成后执行 `maid reply <task_id> <摘要>`，结果自动返回源窗口摘要区并在左栏点亮 `!1` 提醒（不污染命令行）。
+- **角色台账与跨项目交接**：按 `E` 编辑 `Role / Task / Handoff note`，按 `T` 跨项目迁移到已有或新建会话（目标已有资料时拒绝静默覆盖）。
+- **安全防呆**：按 `A` 只读接入外部会话（动作栏区分 `[Unbind]` 与原生 `[Close]`），按 `Delete` 触发二次确认（`Enter` 确认 / `Esc` 取消），按 `?` 随时查看快捷键与当前读取的 `projects.json` 索引路径。
+
+| 快捷键 | 作用 |
+|---|---|
+| `↑ / ↓`、`← / →` | 导航树与表单切字段 / 切选项；目录浏览器中 `←` 返回上一级（根目录退回盘符列表） |
+| `Enter` / `Esc` | 进入对话、解锁只读输入、确认选择 / 全页面统一返回上一级 |
+| `Ctrl+]` / `Ctrl+B` / `Ctrl+L` | 退回只读 / 折叠或展开左侧边栏 / 目录浏览器地址栏输入 |
+| `N` / `S` / `P` / `A` | 新建对话 / 秘书设置 / 添加项目目录 / 只读接入外部会话 |
+| `E` / `T` / `Delete` | 编辑角色与任务 / 跨项目交接 / 关闭会话或移除项目索引（二次确认） |
+| `PgUp / PgDn` / 鼠标滚轮 | 滚动右侧对话与预览内容（不抢占左侧导航栏） |
+| `?` / `Q` | 打开快速指南与索引来源 / 在首页退出工作台（后台会话保持存活） |
+
+> 下文的 Python 命令行工具按需安装，用于知识库学习与搭配 AWO 的审批/审核工作流。
 
 ## 它是怎么运作的
 

@@ -8,9 +8,55 @@ When you juggle several coding or research projects at once, you should not have
 
 Study a personal PDF, Markdown note, or authorized project document with [MAID study mode](docs/study.md). Choose a source, ask follow-up questions, and open a cited passage before saving your own notes.
 
-## Windows workbench
+## Windows Native Terminal Workbench (v0.4.0)
 
-[Start with the Windows guide](docs/windows-workbench.md). Extract the Windows x64 workbench ZIP and open maid.exe. Choose Local Shell to try it without Python, AWO or a model account. The [Rust source](workbench/) builds the same application. The Python tools below are optional for study and AWO workflows.
+**MAID v0.4.0** is published on [GitHub Releases (v0.4.0)](https://github.com/cgy0071/MAID/releases/tag/v0.4.0) as a lightweight Rust native terminal workbench (TUI). See the [Windows guide](docs/windows-workbench.md) or build from the [Rust source](workbench/):
+
+1. Download `MAID-0.4.0-windows-x64.zip` from the release page and **extract the full archive**.
+2. Double-click `maid.exe` to launch (or run `maid.exe --demo` for isolated sample projects and `maid.exe --pty-smoke` for a local terminal self-check).
+3. Choose **Local Shell** to try it without Python, AWO, Herdr, or a model account, or launch installed Codex CLI, Claude Code, or Antigravity CLI clients directly.
+
+### Interface overview
+
+The workbench uses a minimal **3-object split layout** (pinned Secretary, Projects, and Conversations). Main panels contain only data and controls, while contextual key hints live in a dedicated 1-line footer that updates with focus:
+
+```text
++- MAID -------------------------+ +- App / shell #1 ------------------------------------+
+|   !1 Secretary                 | | [Send task] [Open] [Role] [Transfer] [Close] [Ready]|
+| Projects (2)                   | | Running | Planner                                   |
+|   App                          | | Reply: demo-ok                                      |
+| > !1   * shell #1              | | -- Terminal preview ------------------------------- |
+|   Docs                         | | MAID local shell ready.                             |
+|     * shell #2                 | |                                                     |
+|   + Add project                | | E:\workspace\App>                                   |
++--------------------------------+ +-----------------------------------------------------+
+ Enter Open   E Role   T Transfer   Delete Close/unbind   PgUp/Dn Scroll   ? Help   Q Quit
+```
+
+When you enter a conversation, the **left sidebar stays open by default**, and three visual states keep MAID controls distinct from live terminal output:
+- **Management & preview**: cool cyan rounded thin border with a subtle slate panel tint, separated from terminal output by `-- Terminal preview --`.
+- **Focused read-only**: **amber double-line border** (`LIVE - READ ONLY`) over the native terminal background to prevent accidental typing.
+- **Focused typing**: press `Enter` to switch to a **bright green double-line border** (`LIVE - TYPING`), press `Ctrl+]` to return to read-only, and press `Ctrl+B` to toggle the left sidebar.
+
+### Key workbench features and shortcuts
+
+- **Persistent background host**: live sessions keep running after you close the workbench; reopening or connecting a second frontend reattaches seamlessly with single-writer lease protection.
+- **Free secretary folder selection**: press `S` to configure the secretary; cycle between the recommended folder and registered projects with `Left/Right`, or press `Enter` to browse any folder (`[Use this folder]`, `.. (Parent folder)`, `.. (Drives)`, and `Ctrl+L` address input).
+- **Click-to-dispatch tasks with automatic reply return**: click `[Send task]`, click any writable target window in the left sidebar, and send messages with `{task_id}` auto-substitution and busy-window queueing. When the target runs `maid reply <task_id> <summary>`, the summary returns to the source window (`Reply: ...`) and highlights `!1` without injecting text into the source prompt.
+- **Roles and cross-project handoff**: press `E` to edit `Role`, `Task`, and `Handoff note`; press `T` to transfer them across projects to an existing or newly created window (refusing silent overwrites).
+- **Safety guardrails**: press `A` to attach external conversations read-only (`[Unbind]` vs native `[Close]`), press `Delete` with `Enter/Esc` confirmation, and press `?` to inspect shortcuts and the active `projects.json` index path.
+
+| Shortcut | Action |
+|---|---|
+| `Up/Down`, `Left/Right` | Navigate tree and form fields / cycle choices; in folder browser, `Left` opens parent (drives at root) |
+| `Enter` / `Esc` | Enter conversation, unlock typing, confirm choice / return to previous view |
+| `Ctrl+]` / `Ctrl+B` / `Ctrl+L` | Return to read-only / toggle left sidebar / edit folder address |
+| `N` / `S` / `P` / `A` | New conversation / Secretary setup / Add project folder / Attach external read-only |
+| `E` / `T` / `Delete` | Edit role & task / Transfer across projects / Close session or remove project index (with confirm) |
+| `PgUp/PgDn` / Mouse wheel | Scroll the right conversation and preview pane without hijacking the sidebar |
+| `?` / `Q` | Open quick guide and index path / Detach and quit from home (sessions stay alive) |
+
+> The Python tools below are optional for study mode and AWO workflows.
 
 ## How it works
 
