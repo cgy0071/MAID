@@ -1,0 +1,49 @@
+name: Windows workbench
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+        working-directory: workbench
+      - run: cargo build --release --locked
+        working-directory: workbench
+      - run: python tools/package_windows.py
+      - name: Verify the extracted portable executable
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-ChildItem dist/*.zip).FullName portable
+          foreach ($arg in @('--version','--pty-smoke','--m2-smoke','--m4-queue-smoke')) {
+            & .\portable\maid.exe $arg
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/*
+  optional-workflow:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python: ['3.10', '3.12']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: maid
+      - uses: actions/checkout@v4
+        with:
+          repository: cgy0071/agent-workflow-orchestrator
+          ref: f05e95394cdb1eb1e6bcf847801abe3621894ef9
+          path: agent-workflow-orchestrator
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install pypdf
+      - run: python -B -m unittest discover -v
+        working-directory: maid
+        env:
+          PYTHONUTF8: '1'

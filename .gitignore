@@ -5,3 +5,6 @@ vendor/
 
 lanes.json
 .maid-study-memory/
+
+/projects.json
+/dist/

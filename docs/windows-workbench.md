@@ -1,0 +1,13 @@
+# MAID for Windows x64
+
+Open the MAID repository's Releases page and choose the Windows workbench ZIP (not the older migration verification kit). Extract the whole ZIP into a folder you can write to. Open maid.exe, or run .\maid.exe from PowerShell there. No installation, Python, AWO, Herdr or AI account is required to try Local Shell. To use the command maid from any directory, add the extracted folder to your user PATH and open a new terminal.
+
+Choose **+ Add project**, pick a folder and open a **Local Shell** with **N**. Enter opens the conversation read-only; Enter again enables typing. Ctrl+] releases input. Esc returns to the tree. Closing the frontend leaves active sessions in the local host; reopening the same installation reconnects. Press ? for help.
+
+For a separate sample workspace use `maid --demo`. It keeps its sample projects beside the executable in maid-demo-data. Ordinary first launch creates maid-data unless you explicitly configure another index. Keep the installation in a private user-writable directory. Close sessions before removing the workbench; back up your local data before changing versions.
+
+**Try a round trip.** Create two Local Shell conversations in the demo. Select the first, click Send task, choose the second, enable Auto-return, and enter exactly `maid reply {task_id} demo-ok`. Confirm Send. The receiving shell runs that command and the source sees the returned summary. Use synthetic shells: text sent to a shell is an executable command. A locked destination waits; a partially typed command must not be interrupted. `maid --pty-smoke` checks the terminal without a model.
+
+**Optional workflows.** The Python tools remain in the repository. For study, request and other workflow commands, follow docs/setup.md in the repository. To forward these commands from the native executable, set MAID_PYTHON and MAID_CLI_SCRIPT to the absolute paths of your Python executable and this checkout's maid.py. For the v1.3 evidence workflow set MAID_AWO_ROOT to an AWO v1.3.0 checkout; PDF study also needs pypdf. The native workbench does not install these components or sign you into AI clients.
+
+**Build from source.** In workbench/ on Windows x64 with Rust stable MSVC and the Visual Studio C++ build tools, run `cargo test --locked` and `cargo build --release --locked`. The executable is target/release/maid.exe. Run tools/package_windows.py (from the repository root) with a build-time Python interpreter to assemble a release ZIP with notices and checksum.

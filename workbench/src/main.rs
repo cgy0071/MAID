@@ -1,0 +1,174 @@
+mod startup;
+mod external;
+mod transcript;
+mod host;
+mod m2_probe;
+mod ui;
+mod session;
+mod projects;
+mod ledger;
+use anyhow::{bail, ensure, Result};
+use crossterm::{event::{self, Event, KeyCode, KeyEventKind}, execute, terminal::*};
+use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use ratatui::{backend::CrosstermBackend, style::{Color, Modifier, Style}, text::Line,
+              widgets::{Block, Borders, List, ListItem, ListState}, Terminal};
+use serde::Deserialize;
+use std::{env, io::{self, IsTerminal, Read}, sync::mpsc, thread, time::Duration};
+
+#[derive(Deserialize)]
+struct Workspace { schema: String, secretary: Conversation, projects: Vec<Project> }
+#[derive(Deserialize)]
+struct Project { name: String, conversations: Vec<Conversation> }
+#[derive(Deserialize)]
+struct Conversation { name: String, status: String, #[serde(default)] role: Option<String> }
+
+fn plain(value: &str) -> String {
+    value.chars().filter(|c| !c.is_control()).collect()
+}
+fn rows(data: &str) -> Result<Vec<String>> {
+    let w: Workspace = serde_json::from_str(data)?;
+    ensure!(w.schema == "maid.workspace.v1", "Unknown workspace format");
+    let mut out = vec![format!("Secretary: {} | {}", plain(&w.secretary.name), plain(&w.secretary.status))];
+    for p in w.projects {
+        out.push(format!("Project: {}", plain(&p.name)));
+        for c in p.conversations {
+            out.push(format!("  {} | {} | {}", plain(&c.name), plain(&c.status),
+                             plain(c.role.as_deref().unwrap_or("unassigned"))));
+        }
+    }
+    Ok(out)
+}
+
+struct Restore;
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), crossterm::cursor::Show, LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+    }
+}
+fn browse(items: &[String]) -> Result<()> {
+    if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
+        println!("{}", items.join("\n")); return Ok(());
+    }
+    enable_raw_mode()?;
+    let _guard = Restore;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    let mut list = ListState::default().with_selected(Some(0));
+    loop {
+        term.draw(|f| {
+            let style = if env::var_os("NO_COLOR").is_some() {
+                Style::default().add_modifier(Modifier::REVERSED)
+            } else { Style::default().fg(Color::Black).bg(Color::Cyan) };
+            let widget = List::new(items.iter().map(|v| ListItem::new(Line::from(v.as_str()))))
+                .block(Block::default().borders(Borders::ALL).title("MAID | Read only | Up / Down | Q quit"))
+                .highlight_style(style).highlight_symbol("> ");
+            f.render_stateful_widget(widget, f.area(), &mut list);
+        })?;
+        if let Event::Key(k) = event::read()? {
+            if k.kind == KeyEventKind::Release {continue}
+            let i = list.selected().unwrap_or(0);
+            match k.code {
+                KeyCode::Up => list.select(Some(i.saturating_sub(1))),
+                KeyCode::Down => list.select(Some((i+1).min(items.len()-1))),
+                KeyCode::Char('q') | KeyCode::Esc => break,
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+// The smoke path launches only this binary's fixed, short-lived fixture.
+fn smoke() -> Result<()> {
+    let pair = native_pty_system().openpty(PtySize {rows: 12, cols: 40, pixel_width: 0, pixel_height: 0})?;
+    let mut cmd = CommandBuilder::new(env::current_exe()?);
+    cmd.arg("--fixture-child");
+    let mut reader = pair.master.try_clone_reader()?;
+    let mut child = pair.slave.spawn_command(cmd)?;
+    drop(pair.slave);
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut parser = vt100::Parser::new(12, 40, 0);
+        let mut buf = [0; 1024];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 { break; }
+            parser.process(&buf[..n]);
+            if parser.screen().contents().contains("MAID-PTY-END") {
+                let _ = tx.send(()); break;
+            }
+        }
+    });
+    if rx.recv_timeout(Duration::from_secs(5)).is_err() {
+        let _ = child.kill(); let _ = child.wait(); bail!("Synthetic PTY marker missing");
+    }
+    ensure!(child.wait()?.success(), "Synthetic PTY child failed");
+    println!("PASS synthetic PTY output parsed"); Ok(())
+}
+fn main() -> Result<()> {
+    let mut args = env::args().skip(1);
+    match args.next().as_deref() {
+        Some("--client-startup-smoke") => m2_probe::clients(),
+        Some("reply")=>{let id=args.next().ok_or_else(||anyhow::anyhow!("Usage: maid reply TASK_ID SUMMARY"))?;let msg=args.collect::<Vec<_>>().join(" ");let state=env::var("MAID_REPLY_STATE")?;host::Host::connect(std::path::Path::new(&state))?.reply(&id,&msg,&env::var("MAID_REPLY_TOKEN")?)?;println!("Reply recorded.");Ok(())},
+        Some("--m4-queue-smoke")=>m2_probe::queue_loop(),
+        Some("--m4-send-smoke") => m2_probe::task_send(),
+        Some("--m3-smoke") => m2_probe::lifecycle(),
+        Some("--m2-smoke") => m2_probe::verify(),
+        Some("--m2-probe-phase") => m2_probe::phase(&args.next().unwrap_or_default(), std::path::Path::new(&args.next().ok_or_else(||anyhow::anyhow!("Missing state directory"))?)),
+        Some("--native-host") => host::serve(std::path::Path::new(&args.next().ok_or_else(|| anyhow::anyhow!("Missing state directory"))?)),
+        Some("--fixture-child") => { println!("\x1b[38;2;30;160;160mMAID-PTY-END\x1b[0m"); Ok(()) },
+        Some("--pty-smoke") => smoke(),
+        Some("--workspace") => browse(&rows(&std::fs::read_to_string(args.next().ok_or_else(|| anyhow::anyhow!("Missing JSON path"))?)?)?),
+        Some("--version"|"-V")=>{println!("MAID {}",env!("CARGO_PKG_VERSION"));Ok(())},
+        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\\nmaid [--demo | --index FILE] [--roles-db FILE]\\nmaid --pty-smoke | --version\\nmaid reply TASK_ID SUMMARY (inside the receiving session)\\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
+        first => {
+            let mut rest: Vec<_> = first.map(String::from).into_iter().chain(args).collect();
+            if let Some(command)=rest.first(){if !command.starts_with("-") || command=="--thread"{return startup::legacy(&env::current_exe()?, &rest);}}
+            let mut demo=false;
+            let mut index = None;
+            let mut db = None;
+            while !rest.is_empty() {
+                let flag = rest.remove(0);
+                if flag=="--demo"{demo=true;continue;}
+                ensure!(!rest.is_empty(), "Missing value for {}", flag);
+                let path = std::path::PathBuf::from(rest.remove(0));
+                match flag.as_str() {
+                    "--index" => index = Some(path),
+                    "--roles-db" => db = Some(path),
+                    _ => bail!("Unknown option: {}. Try --help.", flag),
+                }
+            }
+            ensure!(io::stdin().is_terminal() && io::stdout().is_terminal(), "Open the workbench in a terminal.");
+            let (index,roles,sandbox)=startup::paths(&env::current_exe()?,index,db,demo)?;
+            std::fs::create_dir_all(&sandbox)?;
+            let projects = projects::load(&index)?;
+            use std::hash::{Hash, Hasher};
+            let mut hash=std::collections::hash_map::DefaultHasher::new();
+            index.hash(&mut hash);
+            let state=sandbox.join(format!("host-{:016x}",hash.finish()));
+            std::fs::create_dir_all(&state)?;
+            startup::sources(&env::current_exe()?,&state,demo,&projects)?;
+            ui::run(projects,&roles, &std::path::absolute(&index)?, &state,demo)
+
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn shared_fixture() {
+        let r = rows(include_str!("../fixtures/workbench-example.json")).unwrap();
+        assert!(r[0].starts_with("Secretary: ")); assert!(r.iter().any(|x| x.starts_with("  ")));
+    }
+    #[test] fn unsafe_controls_not_rendered() {
+        assert!(!plain("name\x1b[2J\n").chars().any(|c| c.is_control()));
+    }
+    #[test] fn screen_preserves_wide_and_truecolor() {
+        let mut p = vt100::Parser::new(3, 20, 0);
+        p.process("\x1b[38;2;1;2;3m中X".as_bytes());
+        assert!(p.screen().cell(0, 0).unwrap().is_wide());
+        assert_eq!(p.screen().cell(0, 2).unwrap().contents(), "X");
+        assert_eq!(p.screen().cell(0, 2).unwrap().fgcolor(), vt100::Color::Rgb(1,2,3));
+    }
+}

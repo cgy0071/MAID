@@ -1,0 +1,13 @@
+# Windows x64 工作台
+
+从 MAID 仓库的 Releases 选择 Windows 工作台 ZIP（旧的迁移验证包不是应用），完整解压到自己可写的目录，双击 maid.exe，或在该目录的 PowerShell 中输入 ` .\maid.exe`。试用本地 Shell 不需要 Python、AWO、Herdr 或 AI 账号。想从任意目录输入 maid，可将解压目录加入用户 PATH，再打开新终端。
+
+选「+ Add project」添加目录，按 N 新建 Local Shell。Enter 打开只读会话，再按 Enter 开始输入，Ctrl+] 交还输入权，Esc 返回左栏。关闭前端不会关闭正在运行的会话；从同一安装目录重开即可找回。按 ? 查看帮助。
+
+用 `maid --demo` 打开独立示例。示例数据保存在程序旁的 maid-demo-data；普通首次启动默认在 maid-data 建空项目索引。将程序放在个人可写目录；升级前备份数据，卸载前先关闭活动会话。
+
+**试一次任务回执：**在示例里建两个 Local Shell，从第一个点 Send task，选第二个，开启 Auto-return，内容填 `maid reply {task_id} demo-ok`，确认发送。第二个 Shell 执行后，第一个会话便能看到摘要。只用练习 Shell 测试：发给 Shell 的文字会被当作命令执行。另一前端正在输入时任务会等待。也可运行 `maid --pty-smoke` 单独验证终端。
+
+**按需使用 Python：**学习、检索和 AWO 工作流仍见仓库内的 docs/setup.zh-CN.md。若要从工作台命令调用，分别以 MAID_PYTHON 和 MAID_CLI_SCRIPT 指定 Python 与仓库 maid.py 的绝对路径；证据工作流以 MAID_AWO_ROOT 指定 AWO v1.3.0，PDF 学习另需 pypdf。工作台不会替你安装客户端或登录账号。
+
+从源码构建：在带 Rust stable MSVC 与 Visual Studio C++ 构建工具的 Windows x64 上，进入 workbench 目录运行 `cargo test --locked` 和 `cargo build --release --locked`。

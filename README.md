@@ -8,6 +8,10 @@ When you juggle several coding or research projects at once, you should not have
 
 Study a personal PDF, Markdown note, or authorized project document with [MAID study mode](docs/study.md). Choose a source, ask follow-up questions, and open a cited passage before saving your own notes.
 
+## Windows workbench
+
+[Start with the Windows guide](docs/windows-workbench.md). Extract the Windows x64 workbench ZIP and open maid.exe. Choose Local Shell to try it without Python, AWO or a model account. The [Rust source](workbench/) builds the same application. The Python tools below are optional for study and AWO workflows.
+
 ## How it works
 
 ![From request to independent review](docs/images/maid-overview.svg)

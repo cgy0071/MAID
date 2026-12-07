@@ -1,0 +1,173 @@
+//! External windows are opt-in read-only snapshots; no terminal commands, process enumeration,
+//! or arbitrary transcript paths. A live adapter exports an atomically replaced project-scoped
+//! snapshot. Historical Python host sessions supply metadata only.
+mod live;
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, fs, io::Read, path::{Path, PathBuf}};
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Row {
+    pub project: PathBuf, pub source:String, pub id:String, pub instance:String,
+    pub name:String, pub status:String, #[serde(default)] pub claimed:bool,
+}
+#[derive(Deserialize)]
+struct Export { schema:String, windows:Vec<Record> }
+#[derive(Deserialize)]
+struct Record { #[serde(flatten)] row:Row, #[serde(default)] preview:String }
+const TABLE:&str="CREATE TABLE IF NOT EXISTS external_claims(project TEXT NOT NULL,source TEXT NOT NULL,window TEXT NOT NULL,instance TEXT NOT NULL,label TEXT NOT NULL, PRIMARY KEY(project,source,window))";
+fn text_ok(t:&str)->bool{!t.trim().is_empty() && t.chars().count()<=256 && !t.chars().any(char::is_control)}
+fn canonical(p:&Path)->Result<PathBuf>{Ok(fs::canonicalize(p)?)}
+fn candidates(state:&Path,project:&Path)->Result<Vec<Record>> {
+    let scope=canonical(project)?;
+    let mut out=Vec::new();
+    let path=state.join("external-windows.json");
+    if path.try_exists()? {
+        let mut bytes=Vec::new();
+        fs::File::open(path)?.take(2_097_153).read_to_end(&mut bytes)?;
+        ensure!(bytes.len()<=2_097_152,"External snapshot too large");
+        let data:Export=serde_json::from_slice(&bytes)?;
+        ensure!(data.schema=="maid.external-windows.v1" && data.windows.len()<=512,"Unsupported external snapshot");
+        for mut record in data.windows {
+            let r=&mut record.row;
+            if !r.project.is_absolute() || canonical(&r.project).ok().as_ref()!=Some(&scope){continue}
+            ensure!(text_ok(&r.source) && !matches!(r.source.as_str(),"legacy"|"herdr") && text_ok(&r.id) && text_ok(&r.instance) && text_ok(&r.name),"Incomplete external identity");
+            ensure!(matches!(r.status.as_str(),"running"|"working"|"idle"|"exited"|"unknown"),"Unknown external status");
+            r.project=scope.clone();r.claimed=false;out.push(record);
+        }
+    }
+    let sources=live::sources(state)?;
+    if let Some(exe)=sources.herdr {out.extend(live::panes(&scope,&live::command(&exe,&["pane","list"])?)?);}
+    let legacy=sources.legacy_db.unwrap_or_else(||state.join("workbench.sessions.sqlite3"));
+    if legacy.try_exists()? {
+        let db=Connection::open_with_flags(&legacy,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions')",[],|r|r.get::<_,bool>(0))?{
+            let mut st=db.prepare("SELECT id,record FROM sessions WHERE json_valid(record) AND lower(json_extract(record,'$.project')) IN (lower(?1),lower(?2)) ORDER BY rowid DESC LIMIT 512")?;
+            let local=crate::projects::friendly_path(&scope);
+            let mut rows=st.query(params![scope.to_string_lossy(),local.to_string_lossy()])?;
+            while let Some(row)=rows.next()? {
+                let id:String=row.get(0)?;let data:serde_json::Value=serde_json::from_str(&row.get::<_,String>(1)?)?;
+                if data["id"].as_str()!=Some(&id)||data["kind"]=="secretary"||!text_ok(&id){continue}
+                let Some(label)=data["label"].as_str().filter(|s|text_ok(s)) else {continue};
+                let Some(prj)=data["project"].as_str() else {continue};
+                if canonical(Path::new(prj)).ok().as_ref()!=Some(&scope){continue}
+                let inst=serde_json::to_string(&(id.as_str(),&data["created"],&data["pid"],&data["client"]))?;
+                out.push(Record{row:Row{project:scope.clone(),source:"legacy".into(),id,instance:inst,name:label.into(),status:(if data["state"]=="exited"{"exited"}else{"unknown"}).into(),claimed:false},preview:String::new()});
+            }
+        }
+    }
+    let mut seen=HashSet::new();
+    for rec in &out{ensure!(seen.insert((&rec.row.source,&rec.row.id)),"Ambiguous external identity; refresh the source");}
+    Ok(out)
+}
+pub fn list(state:&Path,project:&Path)->Result<Vec<Row>>{
+    let path=state.join("external-bindings.sqlite3");
+    let conn=if path.try_exists()?{Some(Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?)}else{None};
+    let mut out=Vec::new();
+    for rec in candidates(state,project)?{
+        let mut r=rec.row;
+        if let Some(db)=conn.as_ref(){r.claimed=stored(db,&r)?.as_ref()==Some(&r.instance);}
+        out.push(r);
+    }
+    if let Some(db)=conn.as_ref(){
+        let scope=canonical(project)?;
+        let mut stmt=db.prepare("SELECT source,window,instance,label FROM external_claims WHERE project=?")?;
+        let mut rows=stmt.query([scope.to_string_lossy()])?;
+        while let Some(rec)=rows.next()?{
+            let (source,id,instance,name):(String,String,String,String)=(rec.get(0)?,rec.get(1)?,rec.get(2)?,rec.get(3)?);
+            if !out.iter().any(|r|r.source==source && r.id==id && r.instance==instance){
+                out.push(Row{project:scope.clone(),source,id,instance,name,status:"unavailable".into(),claimed:true});
+            }
+        }
+    }
+    Ok(out)
+}
+/// Reopen the navigation tree without requesting another application's pane list or transcript.
+pub fn saved(state:&Path,project:&Path)->Result<Vec<Row>>{
+    let path=state.join("external-bindings.sqlite3");
+    if !path.try_exists()?{return Ok(vec![])}
+    let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let scope=canonical(project)?;
+    let mut q=db.prepare("SELECT source,window,instance,label FROM external_claims WHERE project=?")?;
+    let entries=q.query_map([scope.to_string_lossy()],|r|Ok(Row{project:scope.clone(),source:r.get(0)?,id:r.get(1)?,instance:r.get(2)?,name:r.get(3)?,status:"unknown".into(),claimed:true}))?;
+    Ok(entries.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+fn stored(db:&Connection,r:&Row)->Result<Option<String>>{
+    Ok(db.query_row("SELECT instance FROM external_claims WHERE project=? AND source=? AND window=?",params![r.project.to_string_lossy(),r.source,r.id],|v|v.get(0)).optional()?)
+}
+fn resolve(state:&Path,r:&Row)->Result<Record>{
+    candidates(state,&r.project)?.into_iter().find(|v|v.row.id==r.id && v.row.source==r.source && v.row.instance==r.instance).context("Window changed or closed; refresh the project")
+}
+pub fn claim(state:&Path,r:&Row)->Result<()>{
+    let mut db=Connection::open(state.join("external-bindings.sqlite3"))?;
+    let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch(TABLE)?;
+    let rec=resolve(state,r)?.row;
+    if let Some(old)=stored(&tx,&rec)?{ensure!(old==rec.instance,"Previous binding exists. Unbind it before attaching a reused window");}
+    else{tx.execute("INSERT INTO external_claims VALUES(?,?,?,?,?)",params![rec.project.to_string_lossy(),rec.source,rec.id,rec.instance,rec.name])?;}
+    tx.commit()?;Ok(())
+}
+pub fn unbind(state:&Path,r:&Row)->Result<()>{
+    let path=state.join("external-bindings.sqlite3");
+    let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let n=db.execute("DELETE FROM external_claims WHERE project=? AND source=? AND window=? AND instance=?",params![r.project.to_string_lossy(),r.source,r.id,r.instance])?;
+    ensure!(n==1,"Binding changed or was already removed");Ok(())
+}
+pub fn preview(state:&Path,r:&Row)->Result<String>{
+    if r.source=="herdr"{let exe=live::sources(state)?.herdr.context("External source disabled")?;return live::checked_read(r,|args|live::command(&exe,args));}
+    let rec=resolve(state,r)?;
+    if rec.preview.is_empty(){return Ok("No output was saved for this window.".into())}
+    Ok(rec.preview)
+
+}
+
+#[cfg(test)] mod tests {
+use super::*;
+use serde_json::json;
+fn temp()->Result<PathBuf>{static NEXT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);let s=std::env::temp_dir().join(format!("maid-ext-{}-{}-{}",std::process::id(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));fs::create_dir(&s)?;Ok(s)}
+#[test] fn fake_transport_refuses_recycled_pane_and_keeps_unbind_safe()->Result<()>{
+ let state=temp()?;let p=state.join("alpha");let q=state.join("beta");fs::create_dir(&p)?;fs::create_dir(&q)?;
+ let source=|instance:&str,output:&str|{
+    let mut windows=vec![];
+    for (project,body) in [(&p,output),(&q,"other project")]{
+       windows.push(json!({"project":project,"source":"fixture","id":"slot-1","instance":instance,"status":"running","name":"Reviewer","preview":body}));
+    }
+    fs::write(state.join("external-windows.json"),json!({"schema":"maid.external-windows.v1","windows":windows}).to_string())
+ };
+ source("first","visible")?;
+ let old=list(&state,&p)?.pop().unwrap();
+ assert!(!old.claimed);assert_eq!(preview(&state,&old)?,"visible");
+ assert!(!state.join("external-bindings.sqlite3").exists());
+ claim(&state,&old)?;assert!(list(&state,&p)?[0].claimed);
+ source("second","new conversation")?;
+ assert!(preview(&state,&old).is_err());assert!(claim(&state,&old).is_err());
+ let rows=list(&state,&p)?;assert_eq!(rows.len(),2);assert_eq!(rows[1].status,"unavailable");
+ assert!(claim(&state,&rows[0]).is_err());unbind(&state,&rows[1])?;
+ claim(&state,&rows[0])?;assert!(unbind(&state,&old).is_err());assert!(list(&state,&p)?[0].claimed);
+ assert_eq!(preview(&state,&rows[0])?,"new conversation");
+ Ok(())
+}
+#[test] fn historical_db_without_transcript_is_not_a_live_session()->Result<()>{
+ let state=temp()?;let p=state.join("alpha");fs::create_dir(&p)?;
+ let db=Connection::open(state.join("workbench.sessions.sqlite3"))?;
+ db.execute_batch("CREATE TABLE sessions(id TEXT PRIMARY KEY, record TEXT NOT NULL)")?;
+ let rec=json!({"id":"one","label":"Old session","client":"codex","kind":"executor","project":p,"state":"running","pid":15,"created":7});
+ db.execute("INSERT INTO sessions VALUES('one',?)",[rec.to_string()])?;drop(db);
+ let rows=list(&state,&p)?;assert_eq!(rows.len(),1);assert_eq!(rows[0].status,"unknown");assert!(preview(&state,&rows[0])?.contains("No output"));
+ Ok(())
+}
+#[test] fn native_adapter_discards_body_if_terminal_changes_during_read()->Result<()>{
+ let state=temp()?;let scope=canonical(&state)?;
+ let reply=|term:&str| serde_json::to_vec(&json!({"result":{"panes":[{"pane_id":"slot","terminal_id":term,"cwd":state,"agent":"codex","agent_status":"working","agent_session":{"kind":"id","agent":"codex","value":"thread"}}]}}));
+ let row=live::panes(&scope,&reply("old")?)?.remove(0).row;
+ let mut calls=vec![];
+ let stale=live::checked_read(&row,|args|{calls.push(args.join(" "));Ok(match calls.len(){1=>reply("old")?,2=>b"must not return".to_vec(),_=>reply("new")?})});
+ assert!(stale.is_err());assert_eq!(calls,["pane list","pane read slot --lines 150 --raw","pane list"]);
+ let ok=live::checked_read(&row,|args|Ok(if args[1]=="list"{reply("old")?}else{b"expected".to_vec()}))?;
+ assert_eq!(ok,"expected");
+ fs::write(state.join("external-sources.json"),r#"{"herdr":"relative.exe"}"#)?;
+ assert!(live::sources(&state).is_err());
+ Ok(())
+}
+}

@@ -1,0 +1,295 @@
+use anyhow::{anyhow, ensure, Context, Result};
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use std::{
+    io::{Read, Write},
+    path::Path,
+    sync::{mpsc::{self, SyncSender}, Arc, Mutex},
+    thread,
+};
+
+const HISTORY: usize = 4000;
+fn geometry(rows: u16, cols: u16) -> PtySize {
+    PtySize { rows: rows.max(1), cols: cols.max(1), pixel_width: 0, pixel_height: 0 }
+}
+
+/// Only this process's terminals are managed. No enumeration or attachment to external windows.
+pub struct Session {
+    pub parser: Arc<Mutex<vt100::Parser>>,
+    pub(crate) generation: Arc<std::sync::atomic::AtomicU64>,
+    master: Box<dyn MasterPty + Send>,
+    child: Mutex<Box<dyn Child + Send + Sync>>,
+    tx: SyncSender<Vec<u8>>,
+    #[cfg(windows)]
+    job: Option<job::Job>,
+}
+
+impl Session {
+    pub fn spawn(cwd: &Path, rows: u16, cols: u16) -> Result<Self> {
+        Self::spawn_kind(cwd,"shell",rows,cols)
+    }
+    pub fn spawn_kind(cwd: &Path, kind: &str, rows:u16, cols:u16) -> Result<Self> {
+        Self::spawn_bound(cwd,kind,rows,cols,&[])
+    }
+    pub fn spawn_bound(cwd:&Path,kind:&str,rows:u16,cols:u16,vars:&[(&str,&str)])->Result<Self>{
+        ensure!(cwd.is_dir(), "Project folder is not available");
+        let size = geometry(rows, cols);
+        let pair = native_pty_system().openpty(size).context("Open local terminal")?;
+        #[cfg(windows)]
+        let mut cmd = {
+            let root = std::env::var_os("SystemRoot").context("Windows system directory unavailable")?;
+            let mut c = CommandBuilder::new(Path::new(&root).join("System32").join("cmd.exe"));
+            // Disable AutoRun; no scripts run before the shell is contained in our job.
+            c.args(["/d", "/q", "/k", "echo MAID local shell ready."]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        if !kind.eq_ignore_ascii_case("shell") {
+            let (program,script)=launch_spec(kind)?;cmd = CommandBuilder::new(program);if let Some(script)=script{cmd.arg(script);}if kind=="openclaw"{cmd.arg("tui");}
+        }
+        for &(k,v) in vars{cmd.env(k,v);}
+        cmd.cwd(crate::projects::friendly_path(cwd));
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        let mut reader = pair.master.try_clone_reader()?;
+        let mut writer = pair.master.take_writer()?;
+        let mut child = pair.slave.spawn_command(cmd).context("Start local shell")?;
+        drop(pair.slave);
+        #[cfg(windows)]
+        let job = match child.as_raw_handle()
+            .ok_or_else(|| anyhow!("Child has no process handle"))
+            .and_then(job::Job::attach)
+        {
+            Ok(job) => Some(job),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error.context("Could not isolate child; session was stopped"));
+            }
+        };
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(size.rows, size.cols, HISTORY)));
+        let state = Arc::clone(&parser);
+        let generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let rev = Arc::clone(&generation);
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(128);
+        // The guard owns the child before we attempt to create fallible threads.
+        let session = Self {
+            parser, generation, master: pair.master, child: Mutex::new(child), tx,
+            #[cfg(windows)]
+            job,
+        };
+        thread::Builder::new().name("maid-pty-read".into()).spawn(move || {
+            let mut buf = [0; 8192];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if let Ok(mut parser) = state.lock() {
+                            parser.process(&buf[..n]);
+                            rev.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        } else { break; }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        })?;
+        thread::Builder::new().name("maid-pty-input".into()).spawn(move || {
+            while let Ok(chunk) = rx.recv() {
+                if writer.write_all(&chunk).and_then(|_| writer.flush()).is_err() { break; }
+            }
+        })?;
+        Ok(session)
+    }
+
+    pub fn resize(&self, rows: u16, cols: u16) -> Result<()> {
+        let size = geometry(rows, cols);
+        let mut p = self.parser.lock().map_err(|_| anyhow!("Terminal snapshot unavailable"))?;
+        if p.screen().size() != (size.rows, size.cols) {
+            self.master.resize(size)?;
+            p.set_size(size.rows, size.cols);
+        }
+        Ok(())
+    }
+
+    pub fn input(&self, bytes: &[u8]) -> Result<()> {
+        if !self.alive() { anyhow::bail!("Session has exited"); }
+        self.tx.try_send(bytes.to_vec()).map_err(|e| match e {
+            mpsc::TrySendError::Full(_) => anyhow!("Session input is busy; retry"),
+            mpsc::TrySendError::Disconnected(_) => anyhow!("Session input has closed"),
+        })
+    }
+
+    pub fn alive(&self) -> bool {
+        self.child.lock().ok().and_then(|mut c| c.try_wait().ok()).is_some_and(|status| status.is_none())
+    }
+}
+
+pub const CLIENTS: &[&str] = &["shell","codex","claude","agy","dsh","grok","opencode","pi","gemini","openclaw","hermes","mcode","kimi","omp","codebuddy","qodercli"];
+fn launch_spec(kind:&str)->Result<(std::path::PathBuf,Option<std::path::PathBuf>)>{
+    let entry=executable(kind)?;
+    if entry.extension().is_some_and(|e|e=="js" || e=="mjs" || e=="cjs"){
+        let paths=std::env::var_os("PATH").unwrap_or_default();
+        let node=std::env::split_paths(&paths).filter(|p|p.is_absolute()).map(|p|p.join("node.exe")).find(|p|p.is_file()).context("Node.js is required for this client")?;
+        Ok((node,Some(entry)))
+    }else{Ok((entry,None))}
+}
+pub fn available(kind:&str)->bool{kind=="shell" || launch_spec(kind).is_ok()}
+// Read the installed package declaration; do not evaluate shell wrappers.
+fn package_entry(dir:&Path, kind:&str)->Option<std::path::PathBuf>{
+    let package=match kind {"gemini"=>"@google/gemini-cli","openclaw"=>"openclaw","mcode"=>"@minimax-ai/code","omp"=>"@oh-my-pi/pi-coding-agent","codebuddy"=>"@tencent-ai/codebuddy-code","qodercli"=>"@qoder-ai/qodercli",_=>return None};
+    let root=dir.join("node_modules").join(package).canonicalize().ok()?;
+    let meta:serde_json::Value=serde_json::from_slice(&std::fs::read(root.join("package.json")).ok()?).ok()?;
+    let bin=&meta["bin"];let rel=bin.get(kind).and_then(|v|v.as_str()).or_else(||bin.as_str())?;
+    let dest=root.join(rel).canonicalize().ok()?;
+    (dest.starts_with(&root) && dest.is_file() && dest.extension().is_some_and(|e|e=="js"||e=="mjs"||e=="cjs"||e=="exe")).then_some(dest)
+}
+#[cfg(test)] #[test]fn package_entry_cannot_leave_installation(){
+ let t=std::env::temp_dir().join(format!("maid-package-test-{}",std::process::id()));let r=t.join("node_modules/openclaw");std::fs::create_dir_all(&r).unwrap();
+ std::fs::write(r.join("entry.mjs"),"").unwrap();std::fs::write(r.join("package.json"),r#"{"bin":{"openclaw":"entry.mjs"}}"#).unwrap();assert!(package_entry(&t,"openclaw").is_some());
+ std::fs::write(t.join("other.js"),"").unwrap();std::fs::write(r.join("package.json"),r#"{"bin":{"openclaw":"../../other.js"}}"#).unwrap();assert!(package_entry(&t,"openclaw").is_none());std::fs::remove_dir_all(t).unwrap();
+}
+pub fn executable(kind: &str) -> Result<std::path::PathBuf> {
+    let k = kind.to_ascii_lowercase();
+    ensure!(CLIENTS.contains(&k.as_str()) && k!="shell", "Unsupported client");
+    let filename = if cfg!(windows) {format!("{k}.exe")} else {k.clone()};
+    let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
+    let mut dirs = Vec::new();
+    if let Some(h) = home { dirs.push(h.join(".local/bin")); dirs.push(h.join("AppData/Local/agy/bin")); }
+    if let Some(path) = std::env::var_os("PATH") { dirs.extend(std::env::split_paths(&path)); }
+    for dir in dirs.into_iter().filter(|p|p.is_absolute()) {
+        let file = dir.join(&filename);
+        if file.is_file() { return Ok(file); }
+        if cfg!(windows){
+            if let Some(entry)=package_entry(&dir,&k){return Ok(entry)}
+            let alt=match k.as_str(){"dsh"=>Some("node_modules/@deepseek-harness-tui/dsh-tui/bin/dsh-tui.js"),"opencode"=>Some("node_modules/opencode-ai/bin/opencode.exe"),"pi"=>Some("pi-launcher.js"),_=>None};
+            if let Some(rel)=alt{let p=dir.join(rel);if p.is_file(){return Ok(p)}}
+        }
+        if k=="codex" && cfg!(windows) {
+            let npm=dir.join("node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe");
+            if npm.is_file() {return Ok(npm);}
+        }
+    }
+    anyhow::bail!("Native {k} executable not installed")
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // The Windows job closes descendants even if the shell already exited.
+        #[cfg(windows)]
+        drop(self.job.take());
+        if let Ok(c) = self.child.get_mut() {
+            if matches!(c.try_wait(), Ok(None)) { let _ = c.kill(); }
+            let _ = c.wait();
+        }
+    }
+}
+
+#[cfg(windows)]
+mod job {
+    use anyhow::{ensure, Context, Result};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+    use winapi::um::{jobapi2::{AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject},
+        winnt::{JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}};
+
+    pub(super) struct Job(#[allow(dead_code)] OwnedHandle);
+    impl Job {
+        pub(super) fn attach(process: RawHandle) -> Result<Self> {
+            ensure!(!process.is_null(), "Invalid child process handle");
+            // All input handles are live, owned handles, not discovered or recycled PIDs.
+            unsafe {
+                let raw = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+                if raw.is_null() { return Err(std::io::Error::last_os_error()).context("Create process job"); }
+                let job = OwnedHandle::from_raw_handle(raw.cast());
+                let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                if SetInformationJobObject(job.as_raw_handle().cast(), JobObjectExtendedLimitInformation,
+                        (&mut limits as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                        std::mem::size_of_val(&limits) as u32) == 0 {
+                    return Err(std::io::Error::last_os_error()).context("Configure process job");
+                }
+                if AssignProcessToJobObject(job.as_raw_handle().cast(), process.cast()) == 0 {
+                    return Err(std::io::Error::last_os_error()).context("Bind process job");
+                }
+                Ok(Self(job))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    #[cfg(windows)]
+    #[test]
+    fn cmd_reports_project_cwd_without_unc_warning() {
+        let dir = std::env::temp_dir().join(format!("MAID cwd test {}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let extended = dir.canonicalize().unwrap();
+        let expected = crate::projects::friendly_path(&extended);
+        let s = Session::spawn(&extended, 50, 240).unwrap();
+        s.input(b"cd\r").unwrap();
+        let end = Instant::now() + Duration::from_secs(6);
+        loop {
+            let out = s.parser.lock().unwrap().screen().contents();
+            assert!(!out.to_ascii_uppercase().contains("UNC"), "Unexpected startup warning: {out}");
+            if out.lines().any(|l|l.trim().eq_ignore_ascii_case(&expected.to_string_lossy())) {break;}
+            assert!(Instant::now()<end,"Actual CMD output: {out}");
+            thread::sleep(Duration::from_millis(30));
+        }
+        drop(s);
+        for _ in 0..100 { if std::fs::remove_dir(&dir).is_ok() { return; } thread::sleep(Duration::from_millis(20)); } assert!(!dir.exists());
+    }
+    #[test]
+    fn local_pty_input_output_resize_exit() {
+        let s = Session::spawn(&std::env::temp_dir(), 12, 70).unwrap();
+        s.resize(18, 61).unwrap();
+        assert_eq!(s.parser.lock().unwrap().screen().size(), (18, 61));
+        #[cfg(windows)]
+        let cmd = b"echo MAID-MARK-%NUMBER_OF_PROCESSORS%\r".as_slice();
+        #[cfg(not(windows))]
+        let cmd = b"echo MAID-MARK-1\n".as_slice();
+        s.input(cmd).unwrap();
+        let timeout = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = s.parser.lock().unwrap().screen().contents();
+            if text.lines().any(|line| line.trim().strip_prefix("MAID-MARK-")
+                    .is_some_and(|suffix| suffix.parse::<u32>().is_ok())) { break; }
+            assert!(Instant::now() < timeout, "Shell did not execute the marker command: {text}");
+            thread::sleep(Duration::from_millis(20));
+        }
+        s.input(if cfg!(windows) { b"exit\r" } else { b"exit\n" }).unwrap();
+        let timeout = Instant::now() + Duration::from_secs(5);
+        while s.alive() {
+            assert!(Instant::now() < timeout, "Shell did not exit");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(s.input(b"x").is_err());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn closing_session_stops_its_descendant() {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use winapi::um::{processthreadsapi::OpenProcess, synchapi::WaitForSingleObject,
+                        winbase::WAIT_OBJECT_0};
+        let s = Session::spawn(&std::env::temp_dir(), 18, 80).unwrap();
+        s.input(b"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -Command \"Write-Output ('MAID-CHILD-' + $PID); Start-Sleep -Seconds 20\"\r").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let id = loop {
+            let t = s.parser.lock().unwrap().screen().contents();
+            if let Some(id) = t.lines().find_map(|l| l.trim().strip_prefix("MAID-CHILD-")?.parse::<u32>().ok()) {
+                break id;
+            }
+            assert!(Instant::now() < deadline, "No child marker: {t}");
+            thread::sleep(Duration::from_millis(10));
+        };
+        // Hold this specific process object across session shutdown, avoiding PID reuse.
+        let raw = unsafe { OpenProcess(0x0010_0000, 0, id) }; // SYNCHRONIZE only
+        assert!(!raw.is_null());
+        let process = unsafe { OwnedHandle::from_raw_handle(raw.cast()) };
+        drop(s);
+        assert_eq!(unsafe { WaitForSingleObject(process.as_raw_handle().cast(), 3000) }, WAIT_OBJECT_0);
+    }
+
+}
