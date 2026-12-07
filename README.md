@@ -18,18 +18,11 @@ Study a personal PDF, Markdown note, or authorized project document with [MAID s
 
 The workbench uses a minimal **3-object split layout** (pinned Secretary, Projects, and Conversations). Main panels contain only data and controls, while contextual key hints live in a dedicated 1-line footer that updates with focus:
 
-```text
-+- MAID -------------------------+ +- App / shell #1 ------------------------------------+
-|   !1 Secretary                 | | [Send task] [Open] [Role] [Transfer] [Close] [Ready]|
-| Projects (2)                   | | Running | Planner                                   |
-|   App                          | | Reply: demo-ok                                      |
-| > !1   * shell #1              | | -- Terminal preview ------------------------------- |
-|   Docs                         | | MAID local shell ready.                             |
-|     * shell #2                 | |                                                     |
-|   + Add project                | | E:\workspace\App>                                   |
-+--------------------------------+ +-----------------------------------------------------+
- Enter Open   E Role   T Transfer   Delete Close/unbind   PgUp/Dn Scroll   ? Help   Q Quit
-```
+| Live v0.4.0 screenshot: project tree | How to read it |
+| --- | --- |
+| ![MAID project tree with a global secretary and one shell under each of two projects](docs/images/workbench-project-tree.png) | **Secretary** is shared across projects.<br><br>**Projects (2)** lists Documentation and Example app.<br><br>**Indentation shows ownership:** shell #1 belongs to Documentation; shell #2 belongs to Example app. The highlighted row is the selected project. Select a conversation to see its output on the right. |
+
+Captured from the Windows release running `maid --demo`; cropped to the navigation pane.
 
 When you enter a conversation, the **left sidebar stays open by default**, and three visual states keep MAID controls distinct from live terminal output:
 - **Management & preview**: cool cyan rounded thin border with a subtle slate panel tint, separated from terminal output by `-- Terminal preview --`.
@@ -41,7 +34,7 @@ When you enter a conversation, the **left sidebar stays open by default**, and t
 - **Persistent background host**: live sessions keep running after you close the workbench; reopening or connecting a second frontend reattaches seamlessly with single-writer lease protection.
 - **Free secretary folder selection**: press `S` to configure the secretary; cycle between the recommended folder and registered projects with `Left/Right`, or press `Enter` to browse any folder (`[Use this folder]`, `.. (Parent folder)`, `.. (Drives)`, and `Ctrl+L` address input).
 - **Click-to-dispatch tasks with automatic reply return**: click `[Send task]`, click any writable target window in the left sidebar, and send messages with `{task_id}` auto-substitution and busy-window queueing. When the target runs `maid reply <task_id> <summary>`, the summary returns to the source window (`Reply: ...`) and highlights `!1` without injecting text into the source prompt.
-- **Roles and cross-project handoff**: press `E` to edit `Role`, `Task`, and `Handoff note`; press `T` to transfer them across projects to an existing or newly created window (refusing silent overwrites).
+- **Roles and cross-project handoff**: press `Alt+E` to edit `Role`, `Task`, and `Handoff note`; press `Alt+T` to transfer them across projects to an existing or newly created window (refusing silent overwrites).
 - **Safety guardrails**: press `A` to attach external conversations read-only (`[Unbind]` vs native `[Close]`), press `Delete` with `Enter/Esc` confirmation, and press `?` to inspect shortcuts and the active `projects.json` index path.
 
 | Shortcut | Action |
@@ -50,7 +43,7 @@ When you enter a conversation, the **left sidebar stays open by default**, and t
 | `Enter` / `Esc` | Enter conversation, unlock typing, confirm choice / return to previous view |
 | `Ctrl+]` / `Ctrl+B` / `Ctrl+L` | Return to read-only / toggle left sidebar / edit folder address |
 | `N` / `S` / `P` / `A` | New conversation / Secretary setup / Add project folder / Attach external read-only |
-| `E` / `T` / `Delete` | Edit role & task / Transfer across projects / Close session or remove project index (with confirm) |
+| `Alt+E` / `Alt+T` / `Delete` | Edit role & task / Transfer across projects / Close session or remove project index (with confirm) |
 | `PgUp/PgDn` / Mouse wheel | Scroll the right conversation and preview pane without hijacking the sidebar |
 | `?` / `Q` | Open quick guide and index path / Detach and quit from home (sessions stay alive) |
 

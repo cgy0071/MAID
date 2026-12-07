@@ -18,18 +18,11 @@
 
 工作台采用极简的 **3 对象左树右视口**（置顶秘书 / 项目 / 对话窗口），正文只保留数据与控件，快捷键说明统一收口在最底部 1 行随焦点动态切换：
 
-```text
-╭─ MAID ─────────────────────────╮ ╭─ App / shell #1 ─────────────────────────────────────╮
-│   !1 Secretary                 │ │ [Send task] [Open] [Role] [Transfer] [Close] [Ready] │
-│ Projects (2)                   │ │ Running | Planner                                    │
-│   App                          │ │ Reply: demo-ok                                       │
-│ > !1   ● shell #1              │ │ ── Terminal preview ──────────────────────────────── │
-│   Docs                         │ │ MAID local shell ready.                              │
-│     ● shell #2                 │ │                                                      │
-│   + Add project                │ │ E:\workspace\App>                                    │
-╰────────────────────────────────╯ ╰──────────────────────────────────────────────────────╯
- Enter Open   E Role   T Transfer   Delete Close/unbind   PgUp/Dn Scroll   ? Help   Q Quit
-```
+| v0.4.0 实机截图：左侧项目树 | 如何读这张图 |
+| --- | --- |
+| ![MAID 实机项目树：置顶秘书，Documentation 和 Example app 各有一个 Shell 会话](docs/images/workbench-project-tree.png) | **Secretary** 是跨项目共用的秘书入口。<br><br>**Projects (2)** 下有两个项目：Documentation 和 Example app。<br><br>**缩进表示归属**：shell #1 属于 Documentation，shell #2 属于 Example app。高亮行是当前选中的项目；选中会话即可在右侧查看它的输出。 |
+
+截图取自 Windows 正式版的 `maid --demo`，仅裁取导航区域。
 
 进入对话后**左侧边栏默认保持常驻**，通过边框形态与配色一眼区分三种状态：
 - **管理与预览态**：冷青色圆角细线框（`╭─╮`）+ 柔和深灰蓝面板底色，上方摘要与下方终端用 `── Terminal preview ──` 清晰隔开；
@@ -41,7 +34,7 @@
 - **后台宿主保活与跨进程续接**：关闭工作台后后台活会话继续运行，重新打开或并排打开多个前端均可无缝续接，单写入者租约防止并发抢写。
 - **秘书工作目录自由选择**：按 `S` 配置全局秘书，可用 `←/→` 在推荐目录与项目间往返，或按 `Enter` 打开目录浏览器（含 `[✓] Use this folder`、`.. (Parent folder)`、`.. (Drives)` 与 `Ctrl+L` 地址栏），不限定在已有工程内。
 - **鼠标直点跨窗口派发与自动回传**：点击 `[Send task]`，直接点击左栏目标窗口指定接收方，支持 `{task_id}` 自动替换与忙时安全排队；目标窗口完成后执行 `maid reply <task_id> <摘要>`，结果自动返回源窗口摘要区并在左栏点亮 `!1` 提醒（不污染命令行）。
-- **角色台账与跨项目交接**：按 `E` 编辑 `Role / Task / Handoff note`，按 `T` 跨项目迁移到已有或新建会话（目标已有资料时拒绝静默覆盖）。
+- **角色台账与跨项目交接**：按 `Alt+E` 编辑 `Role / Task / Handoff note`，按 `Alt+T` 跨项目迁移到已有或新建会话（目标已有资料时拒绝静默覆盖）。
 - **安全防呆**：按 `A` 只读接入外部会话（动作栏区分 `[Unbind]` 与原生 `[Close]`），按 `Delete` 触发二次确认（`Enter` 确认 / `Esc` 取消），按 `?` 随时查看快捷键与当前读取的 `projects.json` 索引路径。
 
 | 快捷键 | 作用 |
@@ -50,7 +43,7 @@
 | `Enter` / `Esc` | 进入对话、解锁只读输入、确认选择 / 全页面统一返回上一级 |
 | `Ctrl+]` / `Ctrl+B` / `Ctrl+L` | 退回只读 / 折叠或展开左侧边栏 / 目录浏览器地址栏输入 |
 | `N` / `S` / `P` / `A` | 新建对话 / 秘书设置 / 添加项目目录 / 只读接入外部会话 |
-| `E` / `T` / `Delete` | 编辑角色与任务 / 跨项目交接 / 关闭会话或移除项目索引（二次确认） |
+| `Alt+E` / `Alt+T` / `Delete` | 编辑角色与任务 / 跨项目交接 / 关闭会话或移除项目索引（二次确认） |
 | `PgUp / PgDn` / 鼠标滚轮 | 滚动右侧对话与预览内容（不抢占左侧导航栏） |
 | `?` / `Q` | 打开快速指南与索引来源 / 在首页退出工作台（后台会话保持存活） |
 
