@@ -43,9 +43,9 @@ fn candidates(state:&Path,project:&Path)->Result<Vec<Record>> {
     if legacy.try_exists()? {
         let db=Connection::open_with_flags(&legacy,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         if db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions')",[],|r|r.get::<_,bool>(0))?{
-            let mut st=db.prepare("SELECT id,record FROM sessions WHERE json_valid(record) AND lower(json_extract(record,'$.project')) IN (lower(?1),lower(?2)) ORDER BY rowid DESC LIMIT 512")?;
+            let mut st=db.prepare("SELECT id,record FROM sessions WHERE json_valid(record) AND lower(json_extract(record,'$.project')) IN (lower(?1),lower(?2),lower(?3)) ORDER BY rowid DESC LIMIT 512")?;
             let local=crate::projects::friendly_path(&scope);
-            let mut rows=st.query(params![scope.to_string_lossy(),local.to_string_lossy()])?;
+            let mut rows=st.query(params![scope.to_string_lossy(),local.to_string_lossy(),project.to_string_lossy()])?;
             while let Some(row)=rows.next()? {
                 let id:String=row.get(0)?;let data:serde_json::Value=serde_json::from_str(&row.get::<_,String>(1)?)?;
                 if data["id"].as_str()!=Some(&id)||data["kind"]=="secretary"||!text_ok(&id){continue}

@@ -15,7 +15,7 @@ class Handoff(unittest.TestCase):
     def setUp(self):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
-        self.root = Path(td.name)
+        self.root = Path(td.name).resolve()
         self.thread = self.root / "repair-thread"
         (self.root / "spec.json").write_text(json.dumps({
             "repository": str(self.root), "work_root": str(self.thread)}))

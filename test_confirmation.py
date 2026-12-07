@@ -10,7 +10,7 @@ import run_index
 class ConfirmCliTests(unittest.TestCase):
     def test_start_passes_viewed_digest_and_draft_only_after_confirmation(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             (root / "spec.json").write_text(json.dumps(
                 {"repository": str(root), "work_root": str(root / "thread")}))
             idx = root / "index.json"
