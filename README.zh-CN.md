@@ -4,17 +4,15 @@
 
 同时推进好几个代码或科研项目时，你不用在十几个终端之间来回切窗口、反复核对 AI 改了哪里。**MAID 是你的多智能体项目秘书**：你只需要和一位秘书对话，交代目标和边界，它会帮你整理需求、起草任务单、等你点头后再派工，并在完成后把审核结果和证据整理好汇报给你。
 
-**开发验证包（不是 MAID 应用）：** [下载离线迁移测试](https://github.com/cgy0071/MAID/releases/tag/native-host-m3-preview.1)，用示例任务试用升级和回退。无需安装 Python 或登录账号。
-
 打开[独立知识库学习入口](docs/study.md)，选一篇 PDF、一份 Markdown 笔记或已授权项目文档，说明想学什么。学习时可以追问、回到原文，或保存自己的理解。
 
-## Windows 原生终端工作台（v0.4.0 · 开箱即用）
+## 原生终端工作台（v0.4.0 · Windows x64 开箱即用）
 
-**MAID v0.4.0 正式版**已发布于 [GitHub Releases (v0.4.0)](https://github.com/cgy0071/MAID/releases/tag/v0.4.0)，提供极轻量的 Rust 原生终端工作台（TUI），[完整 Windows 入门指南](docs/windows-workbench.zh-CN.md) 与 [Rust 源码](workbench/) 均已包含在本仓库中：
+**MAID v0.4.0 正式版**已发布于 [GitHub Releases (v0.4.0)](https://github.com/cgy0071/MAID/releases/tag/v0.4.0)，提供极轻量的 Rust 原生终端工作台（TUI），无需安装 Python、AWO 或 Herdr 即可直接运行：
 
 1. 在发布页下载 `MAID-0.4.0-windows-x64.zip` 并**完整解压**。
 2. 直接双击 `maid.exe` 启动（或在终端运行 `maid.exe --demo` 进入隔离示例，运行 `maid.exe --pty-smoke` 做本地终端自检）。
-3. 新建会话选择 **Local Shell** 即可试用，无需安装 Python、AWO、Herdr 或登录模型账号；已安装 Codex CLI、Claude Code 或 Antigravity CLI 时可直接选用。
+3. 新建会话选择 **Local Shell** 即可零门槛体验完整多窗口协作；已安装 Codex CLI、Claude Code 或 Antigravity CLI 时可直接选用对应客户端。
 
 ### 界面结构一览
 
@@ -56,7 +54,7 @@
 | `PgUp / PgDn` / 鼠标滚轮 | 滚动右侧对话与预览内容（不抢占左侧导航栏） |
 | `?` / `Q` | 打开快速指南与索引来源 / 在首页退出工作台（后台会话保持存活） |
 
-> 下文的 Python 命令行工具按需安装，用于知识库学习与搭配 AWO 的审批/审核工作流。
+> 本仓库同时提供 Python 命令行工具（`python maid.py --help`），用于与兼容的后台编排引擎（如 AWO）配合完成草稿审批、知识库学习与独立审核流程。
 
 ## 它是怎么运作的
 

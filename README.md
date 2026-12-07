@@ -4,17 +4,15 @@ English | [Chinese](README.zh-CN.md)
 
 When you juggle several coding or research projects at once, you should not have to hop across a dozen terminals to track what each AI changed. **MAID is your multi-agent project secretary**: talk to one secretary about your goals and boundaries, review a clear task draft before any work begins, and get concise, evidence-backed reports when independent review finishes.
 
-**Developer verification kit (not the MAID application):** [Run the offline migration checks](https://github.com/cgy0071/MAID/releases/tag/native-host-m3-preview.1). Download the ZIP and run a sample migration. No Python installation or account required.
-
 Study a personal PDF, Markdown note, or authorized project document with [MAID study mode](docs/study.md). Choose a source, ask follow-up questions, and open a cited passage before saving your own notes.
 
-## Windows Native Terminal Workbench (v0.4.0)
+## Native Terminal Workbench (v0.4.0 - Windows x64)
 
-**MAID v0.4.0** is published on [GitHub Releases (v0.4.0)](https://github.com/cgy0071/MAID/releases/tag/v0.4.0) as a lightweight Rust native terminal workbench (TUI). See the [Windows guide](docs/windows-workbench.md) or build from the [Rust source](workbench/):
+**MAID v0.4.0** is published on [GitHub Releases (v0.4.0)](https://github.com/cgy0071/MAID/releases/tag/v0.4.0) as a lightweight Rust native terminal workbench (TUI). No Python, AWO, or Herdr installation is required to run it:
 
 1. Download `MAID-0.4.0-windows-x64.zip` from the release page and **extract the full archive**.
 2. Double-click `maid.exe` to launch (or run `maid.exe --demo` for isolated sample projects and `maid.exe --pty-smoke` for a local terminal self-check).
-3. Choose **Local Shell** to try it without Python, AWO, Herdr, or a model account, or launch installed Codex CLI, Claude Code, or Antigravity CLI clients directly.
+3. Choose **Local Shell** to try multi-window orchestration immediately, or launch installed Codex CLI, Claude Code, or Antigravity CLI clients directly.
 
 ### Interface overview
 
@@ -56,7 +54,7 @@ When you enter a conversation, the **left sidebar stays open by default**, and t
 | `PgUp/PgDn` / Mouse wheel | Scroll the right conversation and preview pane without hijacking the sidebar |
 | `?` / `Q` | Open quick guide and index path / Detach and quit from home (sessions stay alive) |
 
-> The Python tools below are optional for study mode and AWO workflows.
+> This repository also provides the Python CLI (`python maid.py --help`) for draft-first approval workflows, read-only knowledge study, and independent review with a compatible backend such as AWO.
 
 ## How it works
 
