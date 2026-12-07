@@ -13,7 +13,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 vte = "0.11.1"
 vt100 = "0.15.2"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = ["handleapi", "jobapi2", "winnt","sddl","securitybaseapi","processthreadsapi","namedpipeapi","winbase","memoryapi","fileapi"] }
