@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.0 - Windows workbench
+
+Portable Windows x64 application with Rust source, persistent conversations, role handoff and queued task receipts. Python workflows remain optional.
+
 ## v0.2.1
 
 Document plain-language reporting to the Owner. Pair with AWO v1.1.1 for updated secretary prompts.

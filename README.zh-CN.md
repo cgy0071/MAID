@@ -8,6 +8,10 @@
 
 打开[独立知识库学习入口](docs/study.md)，选一篇 PDF、一份 Markdown 笔记或已授权项目文档，说明想学什么。学习时可以追问、回到原文，或保存自己的理解。
 
+## Windows 工作台
+
+[打开 Windows 入门指南](docs/windows-workbench.zh-CN.md)。完整解压 Windows x64 工作台 ZIP，打开 maid.exe，选 Local Shell 即可试用；不需要 Python、AWO 或模型账号。[Rust 源码](workbench/) 可以构建同一个应用。下文的 Python 工具按需安装，用于学习和 AWO 工作流。
+
 ## 它是怎么运作的
 
 ![从请求到独立审核](docs/images/maid-overview.zh-CN.svg)

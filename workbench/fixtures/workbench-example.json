@@ -1,0 +1,11 @@
+{
+  "schema": "maid.workspace.v1",
+  "secretary": {"name": "Secretary", "status": "idle"},
+  "projects": [
+    {"name": "Example app", "conversations": [
+      {"name": "Code review", "status": "working", "role": "Reviewer"},
+      {"name": "Implementation", "status": "idle", "role": "Executor"}
+    ]},
+    {"name": "Documentation", "conversations": []}
+  ]
+}

@@ -46,7 +46,7 @@ class MaidCliLanesTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name)
+        self.root = Path(self._tmp.name).resolve()
         self.lanes_file = self.root / "lanes.json"
         self.lanes_file.write_text(json.dumps(SAMPLE_LANES), encoding="utf-8")
 

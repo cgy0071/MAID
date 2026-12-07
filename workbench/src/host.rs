@@ -1,0 +1,196 @@
+//! Shared host contract for the workbench UI.
+//! Host::connect(state: &Path) -> Result<Host>; persistent connection / lease lifetime.
+//! host.list() -> Result<Vec<Info>>; Info has id, cwd, kind, name:String, secretary, alive:bool.
+//! host.create(cwd:&Path, kind:&str, secretary:bool, rows:u16, cols:u16) -> Result<Info>.
+//! host.acquire(id:&str), release(id:&str), input(id:&str,bytes:&[u8]), resize(id:&str,rows:u16,cols:u16) -> Result<()>.
+//! host.snapshot(id:&str,scroll:usize) -> Result<Snapshot>;
+//! Snapshot {data:Vec<u8> (formatted VT bytes), rows:u16, cols:u16, scroll:usize, generation:u64}.
+//! main internal command: --native-host STATE => host::serve(&state).
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use crate::session::Session;
+use serde::{Deserialize,Serialize};
+use serde_json::{json,Value};
+use std::{collections::BTreeMap,fs::File,io::{Read,Write},path::Path,sync::{Arc,Mutex,atomic::{AtomicU64,Ordering}},thread,time::Duration};
+
+#[derive(Debug,Clone,Serialize,Deserialize)]
+pub struct Info {pub id:String,pub cwd:String,pub kind:String,pub name:String,pub secretary:bool,pub alive:bool}
+#[derive(Debug,Serialize,Deserialize)]
+pub struct Snapshot{pub data:Vec<u8>,pub rows:u16,pub cols:u16,pub scroll:usize,pub generation:u64}
+struct Entry{ready:bool,token:String,info:Info,session:Session,writer:Option<u64>}
+#[derive(Default)]
+struct Hub{db:Option<rusqlite::Connection>,state:String,entries:BTreeMap<String,Entry>,next:u64}
+const MAX:usize=4*1024*1024;
+fn read_frame(f:&mut File)->Result<Value>{let mut n=[0;4];f.read_exact(&mut n)?;let n=u32::from_le_bytes(n) as usize;ensure!(n<=MAX,"Frame too large");let mut b=vec![0;n];f.read_exact(&mut b)?;Ok(serde_json::from_slice(&b)?)}
+fn send(f:&mut File,v:&Value)->Result<()>{let b=serde_json::to_vec(v)?;ensure!(b.len()<=MAX,"Frame too large");f.write_all(&(b.len() as u32).to_le_bytes())?;f.write_all(&b)?;Ok(())}
+fn dims(v:&Value)->Result<(u16,u16)>{let r=v["rows"].as_u64().unwrap_or(0);let c=v["cols"].as_u64().unwrap_or(0);ensure!((1..=200).contains(&r)&&(1..=500).contains(&c),"Unsupported terminal dimensions");Ok((r as u16,c as u16))}
+fn getinfo(e:&Entry)->Info{Info{alive:e.session.alive(),..e.info.clone()}}
+impl Hub{
+ fn db(&self)->Result<&rusqlite::Connection>{self.db.as_ref().context("Task registry unavailable")}
+ fn pump(&mut self)->Result<()>{
+    let Some(db)=&self.db else{return Ok(())};
+    for(id,e)in self.entries.iter_mut(){
+        if !e.session.alive(){db.execute("UPDATE tasks SET status='failed' WHERE to_window=? AND status IN ('queued','sent')",[id])?;continue}
+        if !e.ready || e.writer.is_some(){continue}
+        use rusqlite::OptionalExtension;
+        let pending:Option<(String,String)>=db.query_row("SELECT task_id,body FROM tasks WHERE to_window=?1 AND status='queued' AND NOT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND status='sent') ORDER BY rowid LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        if let Some((task,body))=pending{
+            db.execute("UPDATE tasks SET status='sent' WHERE task_id=?",[&task])?;
+            e.ready=false;
+            let line=if e.info.kind=="shell"{body.replace("{task_id}",&task)}else{format!("{body} [Task {task}; reply with maid reply {task} SUMMARY]")};
+            if e.session.input(format!("{line}\r").as_bytes()).is_err(){db.execute("UPDATE tasks SET status='failed' WHERE task_id=?",[task])?;}
+        }
+    }Ok(())
+ }
+ fn op(&mut self,conn:u64,v:Value)->Result<Value>{
+ let op=v["op"].as_str().unwrap_or("");
+ match op{
+ "tasks"=>{let mut query=self.db()?.prepare("SELECT task_id,from_window,to_window,auto_return,status,reply_summary FROM tasks ORDER BY rowid DESC LIMIT 256")?;
+ let items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(json!(items))}
+ "queue"=>{let src=v["from"].as_str().context("Missing source")?;let dst=v["to"].as_str().context("Missing target")?;
+ ensure!(src!=dst && self.entries.contains_key(src),"Select another native conversation");ensure!(self.entries.get(dst).is_some_and(|e|e.session.alive()),"Target is external, closed or unavailable");
+ let body=v["body"].as_str().context("Missing task")?;ensure!(!body.trim().is_empty() && body.len()<=16000 && !body.chars().any(char::is_control),"Invalid task text");
+ let db=self.db()?;let task:String=db.query_row("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return) VALUES(lower(hex(randomblob(16))),?1,?2,?3,?4) RETURNING task_id",rusqlite::params![src,dst,body,v["auto"].as_bool().unwrap_or(false)],|r|r.get(0))?;
+ self.pump()?;Ok(json!(task))}
+ "ready"=>{let e=self.entries.get_mut(v["id"].as_str().unwrap_or("")).context("Select native target")?;ensure!(e.session.alive() && e.writer.is_none(),"Window closed or input held");e.ready=true;self.pump()?;Ok(Value::Null)}
+ "reply"=>{let task=v["task"].as_str().context("Missing task")?;let msg=v["summary"].as_str().context("Missing summary")?;ensure!(!msg.trim().is_empty() && msg.len()<=4096 && !msg.chars().any(char::is_control),"Invalid summary");
+ let dst:String=self.db()?.query_row("SELECT to_window FROM tasks WHERE task_id=?",[task],|r|r.get(0))?;
+ ensure!(self.entries.get(&dst).is_some_and(|e|Some(e.token.as_str())==v["token"].as_str()),"Reply must come from the target window");
+ let n=self.db()?.execute("UPDATE tasks SET reply_summary=?1,status='done' WHERE task_id=?2 AND status='sent'",[msg,task])?;ensure!(n==1,"Task is not awaiting a reply");Ok(Value::Null)}
+ "list"=>Ok(json!(self.entries.values().map(getinfo).collect::<Vec<_>>())),
+ "close"=>{let id=v["id"].as_str().context("Select a conversation")?;
+ let entry=self.entries.get(id).context("Conversation no longer available")?;
+ ensure!(entry.writer.is_none()||entry.writer==Some(conn),"Release input in the other window before closing");
+ self.db()?.execute("UPDATE tasks SET status='failed' WHERE to_window=? AND status IN ('sent','queued')",[id])?;drop(self.entries.remove(id));Ok(Value::Null)}
+ "create"=>{let cwd=std::fs::canonicalize(v["cwd"].as_str().context("No project directory")?)?;let cwd=crate::projects::friendly_path(&cwd);let kind=v["kind"].as_str().unwrap_or("").to_ascii_lowercase();ensure!(crate::session::CLIENTS.contains(&kind.as_str()),"Unsupported client");
+ let sec=v["secretary"].as_bool().unwrap_or(false);
+ if sec {if let Some(e)=self.entries.values().find(|e|e.info.secretary&&e.session.alive()){ensure!(e.info.kind==kind && Path::new(&e.info.cwd)==cwd,"A different secretary is already running");return Ok(json!(getinfo(e)));}}
+ ensure!(self.entries.len()<256,"Session history limit reached");let (r,c)=dims(&v)?;let token:String=self.db()?.query_row("SELECT lower(hex(randomblob(32)))",[],|r|r.get(0))?;
+ let exe=std::env::current_exe()?;let bin=exe.to_string_lossy();let child_path=std::env::join_paths(std::iter::once(exe.parent().unwrap().to_owned()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())))?;let session=Session::spawn_bound(&cwd,&kind,r,c,&[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)])?;
+ self.next+=1;let n=self.next;let id=format!("native-{:x}-{:x}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),n);
+ let name=format!("{kind} #{n}");let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true};
+ self.entries.insert(id,Entry{ready:info.kind=="shell",token,info:info.clone(),session,writer:None});Ok(json!(info))}
+ _=>{let e=self.entries.get_mut(v["id"].as_str().unwrap_or("")).context("Conversation no longer available")?;
+ match op{
+ "snapshot"=>{let mut p=e.session.parser.lock().map_err(|_|anyhow!("Terminal unavailable"))?;p.set_scrollback(v["scroll"].as_u64().unwrap_or(0).min(4000) as usize);
+ let (r,c)=p.screen().size();let s=Snapshot{data:p.screen().contents_formatted(),rows:r,cols:c,scroll:p.screen().scrollback(),generation:e.session.generation.load(Ordering::Relaxed)};p.set_scrollback(0);Ok(json!(s))}
+ "acquire"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Input belongs to another window");ensure!(e.session.alive(),"Session has exited");e.writer=Some(conn);Ok(Value::Null)}
+ "release"=>{ensure!(e.writer==Some(conn),"No input lease");e.writer=None;Ok(Value::Null)}
+ "input"=>{ensure!(e.writer==Some(conn),"Read only");let b:Vec<u8>=serde_json::from_value(v["bytes"].clone())?;ensure!(b.len()<=65536,"Input too large");e.ready=false;e.session.input(&b)?;Ok(Value::Null)}
+ "resize"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Size belongs to another window");let (r,c)=dims(&v)?;e.session.resize(r,c)?;Ok(Value::Null)}
+ _=>bail!("Unknown host operation")}}}}
+ fn detach(&mut self,id:u64){for e in self.entries.values_mut(){if e.writer==Some(id){e.writer=None;}}}
+}
+
+pub struct Host{ pipe:Mutex<File> }
+impl Host{
+ #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{pipe:Mutex::new(File::open(std::env::current_exe().unwrap()).unwrap())}}
+ pub fn connect(state:&Path)->Result<Self>{
+ let name=pipe::name(state)?;if let Ok(f)=pipe::open(&name){return Ok(Self{pipe:Mutex::new(f)});}
+ #[cfg(windows)]{
+ use std::os::windows::process::CommandExt;
+ std::process::Command::new(std::env::current_exe()?).arg("--native-host").arg(state).creation_flags(0x08000000).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().context("Launch native host")?;}
+ for _ in 0..120{if let Ok(f)=pipe::open(&name){return Ok(Self{pipe:Mutex::new(f)});}thread::sleep(Duration::from_millis(25));}
+ bail!("Native host unavailable") }
+ fn rpc(&self,v:Value)->Result<Value>{let mut f=self.pipe.lock().map_err(|_|anyhow!("Host connection unavailable"))?;send(&mut f,&v)?;let r=read_frame(&mut f)?;if let Some(e)=r["error"].as_str(){bail!("{e}")} Ok(r["ok"].clone())}
+ pub fn list(&self)->Result<Vec<Info>>{Ok(serde_json::from_value(self.rpc(json!({"op":"list"}))?)?)}
+ pub fn create(&self,cwd:&Path,kind:&str,secretary:bool,rows:u16,cols:u16)->Result<Info>{Ok(serde_json::from_value(self.rpc(json!({"op":"create","cwd":cwd,"kind":kind,"secretary":secretary,"rows":rows,"cols":cols}))?)?)}
+ pub fn acquire(&self,id:&str)->Result<()>{self.rpc(json!({"op":"acquire","id":id}))?;Ok(())}
+ pub fn release(&self,id:&str)->Result<()>{self.rpc(json!({"op":"release","id":id}))?;Ok(())}
+ pub fn input(&self,id:&str,bytes:&[u8])->Result<()>{self.rpc(json!({"op":"input","id":id,"bytes":bytes}))?;Ok(())}
+ pub fn queue(&self,src:&str,dst:&str,body:&str,auto:bool)->Result<String>{Ok(serde_json::from_value(self.rpc(json!({"op":"queue","from":src,"to":dst,"body":body,"auto":auto}))?)?)}
+ pub fn tasks(&self)->Result<Vec<Value>>{Ok(serde_json::from_value(self.rpc(json!({"op":"tasks"}))?)?)}
+ pub fn ready(&self,id:&str)->Result<()>{self.rpc(json!({"op":"ready","id":id}))?;Ok(())}
+ pub fn reply(&self,id:&str,msg:&str,token:&str)->Result<()>{self.rpc(json!({"op":"reply","task":id,"summary":msg,"token":token}))?;Ok(())}
+ pub fn task(&self,id:&str,text:&str)->Result<()>{
+    ensure!(!text.trim().is_empty() && text.len()<=16000 && !text.chars().any(char::is_control),"Task must be one printable message (up to 16000 bytes)");
+    self.acquire(id)?;
+    let mut bytes=text.as_bytes().to_vec();bytes.push(13);
+    let delivery=self.input(id,&bytes);let release=self.release(id);
+    delivery.context("Delivery could not be verified; inspect the target before retrying")?;
+    release.context("Text delivered; input release not verified. Inspect target before retrying")?;
+    Ok(())
+ }
+ pub fn resize(&self,id:&str,rows:u16,cols:u16)->Result<()>{self.rpc(json!({"op":"resize","id":id,"rows":rows,"cols":cols}))?;Ok(())}
+ pub fn snapshot(&self,id:&str,scroll:usize)->Result<Snapshot>{Ok(serde_json::from_value(self.rpc(json!({"op":"snapshot","id":id,"scroll":scroll}))?)?)}
+ pub fn close(&self,id:&str)->Result<()>{self.rpc(json!({"op":"close","id":id}))?;Ok(())}
+ pub fn stop_if_idle(&self)->Result<()>{self.rpc(json!({"op":"stop-if-idle"}))?;Ok(())}
+}
+pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
+ let name=pipe::name(state)?;let mut listener=pipe::listener(&name,true)?;let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
+ db.execute_batch("CREATE TABLE IF NOT EXISTS tasks(task_id TEXT PRIMARY KEY,from_window TEXT NOT NULL,to_window TEXT NOT NULL,body TEXT NOT NULL,auto_return INTEGER NOT NULL,status TEXT DEFAULT 'queued',reply_summary TEXT DEFAULT '');UPDATE tasks SET status='failed' WHERE status IN ('queued','sent');")?;
+ let hub=Arc::new(Mutex::new(Hub{db:Some(db),state:state.to_string_lossy().into_owned(),..Default::default()}));
+ let worker=hub.clone();thread::spawn(move||loop{thread::sleep(Duration::from_millis(220));if let Ok(mut h)=worker.lock(){if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}}});let next=AtomicU64::new(1);
+ loop{pipe::accept(&listener)?;let mut f=listener;listener=pipe::listener(&name,false)?;
+ let data=hub.clone();let id=next.fetch_add(1,Ordering::Relaxed);thread::spawn(move ||{
+ while let Ok(v)=read_frame(&mut f){let mut h=match data.lock(){Ok(l)=>l,Err(_)=>break};
+ if v["op"]=="stop-if-idle"&&!h.entries.values().any(|e|e.session.alive()){let _=send(&mut f,&json!({"ok":null}));std::process::exit(0)}
+ let result=h.op(id,v);drop(h);let response=match result{Ok(v)=>json!({"ok":v}),Err(e)=>json!({"error":format!("{e:#}")})};if send(&mut f,&response).is_err(){break;}}
+ if let Ok(mut h)=data.lock(){h.detach(id);} });}
+}
+#[cfg(windows)]
+mod pipe {
+ use super::*;
+ use std::{ffi::OsStr,hash::{Hash,Hasher},os::windows::{ffi::OsStrExt,fs::OpenOptionsExt,io::{AsRawHandle,FromRawHandle,OwnedHandle}},ptr};
+ use winapi::um::{
+  winnt::{HANDLE,TOKEN_QUERY,TokenUser,TOKEN_USER,PROCESS_QUERY_LIMITED_INFORMATION},
+  processthreadsapi::{GetCurrentProcess,OpenProcess,OpenProcessToken},
+  securitybaseapi::GetTokenInformation,
+  namedpipeapi::{ConnectNamedPipe,CreateNamedPipeW},
+  winbase::{GetNamedPipeServerProcessId,LocalFree},handleapi::INVALID_HANDLE_VALUE,minwinbase::SECURITY_ATTRIBUTES};
+ use winapi::shared::sddl::{ConvertSidToStringSidW,ConvertStringSecurityDescriptorToSecurityDescriptorW};
+ fn wide(s:&str)->Vec<u16>{OsStr::new(s).encode_wide().chain(Some(0)).collect()}
+ fn sid(process:HANDLE)->Result<String>{unsafe{
+  let mut handle=ptr::null_mut();if OpenProcessToken(process,TOKEN_QUERY,&mut handle)==0{return Err(std::io::Error::last_os_error().into());}
+  let token=OwnedHandle::from_raw_handle(handle.cast());let mut n=0;
+  GetTokenInformation(token.as_raw_handle().cast(),TokenUser,ptr::null_mut(),0,&mut n);ensure!(n>0,"No token identity");
+  let mut buf=vec![0usize;(n as usize).div_ceil(std::mem::size_of::<usize>())];if GetTokenInformation(token.as_raw_handle().cast(),TokenUser,buf.as_mut_ptr().cast(),n,&mut n)==0{return Err(std::io::Error::last_os_error().into());}
+  let mut strptr=ptr::null_mut();if ConvertSidToStringSidW((*(buf.as_ptr() as *const TOKEN_USER)).User.Sid,&mut strptr)==0{return Err(std::io::Error::last_os_error().into());}
+  let mut len=0;while *strptr.add(len)!=0{len+=1;}let s=String::from_utf16_lossy(std::slice::from_raw_parts(strptr,len));LocalFree(strptr.cast());Ok(s)
+ }}
+ pub fn name(p:&Path)->Result<String>{let abs=std::path::absolute(p)?;let path=abs.canonicalize().unwrap_or(abs);let mut h=std::collections::hash_map::DefaultHasher::new();
+ path.as_os_str().to_string_lossy().to_lowercase().hash(&mut h);let sid=sid(unsafe{GetCurrentProcess()})?;Ok(format!(r"\\.\pipe\MAID-native-v2-{}-{:016x}",sid,h.finish()))}
+ pub fn open(name:&str)->Result<File>{let f=std::fs::OpenOptions::new().read(true).write(true).custom_flags(0x0010_0000).open(name)?; // SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS
+ unsafe{let mut pid=0;if GetNamedPipeServerProcessId(f.as_raw_handle().cast(),&mut pid)==0{return Err(std::io::Error::last_os_error().into());}
+ let handle=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,0,pid);if handle.is_null(){return Err(std::io::Error::last_os_error().into());}
+ let h=OwnedHandle::from_raw_handle(handle.cast());ensure!(sid(h.as_raw_handle().cast())?==sid(GetCurrentProcess())?,"Native host belongs to another Windows user");}
+ Ok(f)}
+ pub fn listener(name:&str,first:bool)->Result<File>{unsafe{
+  let owner=sid(GetCurrentProcess())?;let sddl=wide(&format!("O:{owner}D:P(A;;GA;;;{owner})"));let mut desc=ptr::null_mut();
+  if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(),1,&mut desc,ptr::null_mut())==0{return Err(std::io::Error::last_os_error().into());}
+  let mut sa=SECURITY_ATTRIBUTES{nLength:std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,lpSecurityDescriptor:desc,bInheritHandle:0};
+  let h=CreateNamedPipeW(wide(name).as_ptr(),3 | if first {0x0008_0000}else{0},8,255,65536,65536,500,&mut sa); // duplex, reject remote clients, byte mode
+  let err=std::io::Error::last_os_error();LocalFree(desc.cast());if h==INVALID_HANDLE_VALUE{return Err(err.into());}Ok(File::from_raw_handle(h.cast()))
+ }}
+ pub fn accept(f:&File)->Result<()>{if unsafe{ConnectNamedPipe(f.as_raw_handle().cast(),ptr::null_mut())}==0{let e=std::io::Error::last_os_error();if e.raw_os_error()!=Some(535){return Err(e.into())}}Ok(())}
+}
+#[cfg(not(windows))]
+mod pipe{ use super::*;pub fn name(_: &Path)->Result<String>{bail!("Native host requires Windows")}pub fn open(_: &str)->Result<File>{bail!("Windows only")}pub fn listener(_: &str,_:bool)->Result<File>{bail!("Windows only")}pub fn accept(_:&File)->Result<()>{bail!("Windows only")} }
+#[cfg(all(test,windows))]
+mod tests {
+ use super::*;
+ #[test] fn serve_fixture(){if let Some(p)=std::env::var_os("MAID_TEST_PIPE_STATE"){serve(Path::new(&p)).unwrap();}}
+ #[test] fn shared_host_reconnect_lease_history_and_secretary(){
+ let state=std::env::temp_dir().join(format!("maid-host-contract-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+ std::fs::create_dir_all(&state).unwrap();let dir=std::env::temp_dir();
+ struct Guard(std::process::Child);impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+ let mut server=Guard(std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","host::tests::serve_fixture","--nocapture"]).env("MAID_TEST_PIPE_STATE",&state).spawn().unwrap());
+ let endpoint=pipe::name(&state).unwrap();
+ let open=||{let start=std::time::Instant::now();loop{match pipe::open(&endpoint){Ok(f)=>break Host{pipe:Mutex::new(f)},Err(e)=>{assert!(start.elapsed()<Duration::from_secs(6),"Host connect failed: {e}");thread::sleep(Duration::from_millis(10));}}}};
+ let a=open();let b=open();let i=a.create(&dir,"shell",true,14,64).unwrap();
+ assert_eq!(b.create(&dir,"shell",true,14,64).unwrap().id,i.id);assert_eq!(b.list().unwrap().len(),1);
+ assert!(a.input(&i.id,b"x").is_err());a.acquire(&i.id).unwrap();assert!(b.acquire(&i.id).is_err());assert!(b.resize(&i.id,5,30).is_err());assert!(b.stop_if_idle().is_err());
+ a.input(&i.id,b"for /l %i in (1,1,22) do @echo HISTORY-%i\r").unwrap();
+ let until=std::time::Instant::now()+Duration::from_secs(5);loop{let snap=b.snapshot(&i.id,0).unwrap();if String::from_utf8_lossy(&snap.data).contains("HISTORY-22"){break;}assert!(std::time::Instant::now()<until);thread::sleep(Duration::from_millis(20));}
+ let prev=b.snapshot(&i.id,10).unwrap();assert!(prev.scroll>0);let text=String::from_utf8_lossy(&prev.data);assert!(text.contains("HISTORY-"),"{text}");
+ drop(a);let until=std::time::Instant::now()+Duration::from_secs(2);while b.acquire(&i.id).is_err(){assert!(std::time::Instant::now()<until);thread::yield_now();}
+ b.release(&i.id).unwrap();drop(b);let c=open();assert_eq!(c.list().unwrap()[0].id,i.id);
+ c.acquire(&i.id).unwrap();c.input(&i.id,b"exit\r").unwrap();
+ let until=std::time::Instant::now()+Duration::from_secs(5);while c.list().unwrap()[0].alive{assert!(std::time::Instant::now()<until);thread::sleep(Duration::from_millis(10));}
+ let live=c.create(&dir,"shell",false,14,64).unwrap();let observer=open();
+ c.acquire(&live.id).unwrap();assert!(observer.close(&live.id).is_err());
+ assert!(observer.list().unwrap().iter().any(|entry|entry.id==live.id&&entry.alive));
+ c.close(&live.id).unwrap();assert!(c.input(&live.id,b"x").is_err());assert!(observer.snapshot(&live.id,0).is_err());
+ assert!(observer.list().unwrap().iter().all(|entry|entry.id!=live.id));
+ c.stop_if_idle().unwrap();assert!(server.0.wait().unwrap().success());
+ }
+}
