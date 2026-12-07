@@ -23,18 +23,7 @@ Download `MAID-0.4.0-windows-x64.zip` from [GitHub Releases (v0.4.0)](https://gi
 
 The workbench uses a minimal **3-object split layout** (pinned Secretary, Projects, and Conversations). Main panels show only data and controls, while contextual key hints live in a dedicated 1-line footer that updates with focus:
 
-```text
-+- MAID -------------------------+ +- App / shell #1 ------------------------------------+
-|   !1 Secretary                 | | [Send task] [Open] [Role] [Transfer] [Close] [Ready]|
-| Projects (2)                   | | Running | Planner                                   |
-|   App                          | | Reply: demo-ok                                      |
-| > !1   * shell #1              | | -- Terminal preview ------------------------------- |
-|   Docs                         | | MAID local shell ready.                             |
-|     * shell #2                 | |                                                     |
-|   + Add project                | | E:\workspace\App>                                   |
-+--------------------------------+ +-----------------------------------------------------+
- Enter Open   Alt+E Role   Alt+T Transfer   Delete Close/unbind   PgUp/Dn Scroll   ? Help
-```
+![MAID v0.4.0 Windows Native Terminal Workbench live screenshot](docs/images/workbench-overview.png)
 
 When you open a conversation, the **left sidebar stays open by default**, and three border styles keep MAID controls unmistakable from live terminal output:
 - **Management & preview**: cool cyan rounded thin border with a subtle slate tint, separated from output by `-- Terminal preview --`.
