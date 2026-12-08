@@ -84,13 +84,37 @@ impl Hub{
 pub struct Host{ pipe:Mutex<File> }
 impl Host{
  #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{pipe:Mutex::new(File::open(std::env::current_exe().unwrap()).unwrap())}}
+ // The pipe identifies the state directory, not protocol compatibility.
+ fn negotiated(f:File)->Result<Self>{
+    let host=Self{pipe:Mutex::new(f)};
+    let hello=host.rpc(json!({"op":"hello","protocol":1})).context("Session host handshake failed")?;
+    ensure!(hello["service"]=="maid.sessions" && hello["protocol"]==1 && hello["ready"]==true,
+        "Incompatible session host; existing conversations were left open");
+    Ok(host)
+ }
  pub fn connect(state:&Path)->Result<Self>{
- let name=pipe::name(state)?;if let Ok(f)=pipe::open(&name){return Ok(Self{pipe:Mutex::new(f)});}
- #[cfg(windows)]{
- use std::os::windows::process::CommandExt;
- std::process::Command::new(std::env::current_exe()?).arg("--native-host").arg(state).creation_flags(0x08000000).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().context("Launch native host")?;}
- for _ in 0..120{if let Ok(f)=pipe::open(&name){return Ok(Self{pipe:Mutex::new(f)});}thread::sleep(Duration::from_millis(25));}
- bail!("Native host unavailable") }
+    let name=pipe::name(state)?;
+    for attempt in 0..120 {
+        match pipe::open(&name){
+            Ok(f)=>return Self::negotiated(f),
+            Err(e)=>match e.downcast_ref::<std::io::Error>().and_then(|io|io.raw_os_error()){
+                Some(2) if attempt==0=>{
+                    #[cfg(windows)]{
+                        use std::os::windows::process::CommandExt;
+                        std::process::Command::new(std::env::current_exe()?).arg("--native-host").arg(state)
+                            .creation_flags(0x08000000).stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                            .spawn().context("Launch native host")?;
+                    }
+                }
+                Some(2|231)=>(),
+                _=>return Err(e.context("Cannot connect to the registered session host")),
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    bail!("Session host did not become ready; no action was sent")
+ }
  fn rpc(&self,v:Value)->Result<Value>{let mut f=self.pipe.lock().map_err(|_|anyhow!("Host connection unavailable"))?;send(&mut f,&v)?;let r=read_frame(&mut f)?;if let Some(e)=r["error"].as_str(){bail!("{e}")} Ok(r["ok"].clone())}
  pub fn list(&self)->Result<Vec<Info>>{Ok(serde_json::from_value(self.rpc(json!({"op":"list"}))?)?)}
  pub fn create(&self,cwd:&Path,kind:&str,secretary:bool,rows:u16,cols:u16)->Result<Info>{Ok(serde_json::from_value(self.rpc(json!({"op":"create","cwd":cwd,"kind":kind,"secretary":secretary,"rows":rows,"cols":cols}))?)?)}
@@ -122,7 +146,15 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  let worker=hub.clone();thread::spawn(move||loop{thread::sleep(Duration::from_millis(220));if let Ok(mut h)=worker.lock(){if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}}});let next=AtomicU64::new(1);
  loop{let connected=pipe::accept(&listener)?;let mut f=listener;listener=pipe::listener(&name,false)?;if !connected{continue}
  let data=hub.clone();let id=next.fetch_add(1,Ordering::Relaxed);thread::spawn(move ||{
- while let Ok(v)=read_frame(&mut f){let mut h=match data.lock(){Ok(l)=>l,Err(_)=>break};
+ let mut negotiated=false;
+ while let Ok(v)=read_frame(&mut f){
+ if v["op"]=="hello" {
+    negotiated=v["protocol"]==1;
+    let reply=if negotiated{json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true}})}else{json!({"error":"Unsupported session protocol"})};
+    if send(&mut f,&reply).is_err() || !negotiated{break} continue
+ }
+ if !negotiated {let _=send(&mut f,&json!({"error":"Session handshake required; no action was sent"}));break}
+ let mut h=match data.lock(){Ok(l)=>l,Err(_)=>break};
  if v["op"]=="stop-if-idle"&&!h.entries.values().any(|e|e.session.alive()){let _=send(&mut f,&json!({"ok":null}));std::process::exit(0)}
  let result=h.op(id,v);drop(h);let response=match result{Ok(v)=>json!({"ok":v}),Err(e)=>json!({"error":format!("{e:#}")})};if send(&mut f,&response).is_err(){break;}}
  if let Ok(mut h)=data.lock(){h.detach(id);} });}
@@ -186,8 +218,14 @@ mod tests {
  struct Guard(std::process::Child);impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
  let mut server=Guard(std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","host::tests::serve_fixture","--nocapture"]).env("MAID_TEST_PIPE_STATE",&state).spawn().unwrap());
  let endpoint=pipe::name(&state).unwrap();
- let open=||{let start=std::time::Instant::now();loop{match pipe::open(&endpoint){Ok(f)=>break Host{pipe:Mutex::new(f)},Err(e)=>{assert!(start.elapsed()<Duration::from_secs(6),"Host connect failed: {e}");thread::sleep(Duration::from_millis(10));}}}};
- let a=open();let b=open();let i=a.create(&dir,"shell",true,14,64).unwrap();
+ let open=||{let start=std::time::Instant::now();loop{match pipe::open(&endpoint){Ok(f)=>break Host::negotiated(f).unwrap(),Err(e)=>{assert!(start.elapsed()<Duration::from_secs(6),"Host connect failed: {e}");thread::sleep(Duration::from_millis(10));}}}};
+ let a=open();
+ for request in [json!({"op":"create"}), json!({"op":"hello","protocol":999})] {
+    let mut f=pipe::open(&endpoint).unwrap();send(&mut f,&request).unwrap();
+    assert!(read_frame(&mut f).unwrap()["error"].is_string());
+ }
+ assert!(a.list().unwrap().is_empty());
+ let b=open();let i=a.create(&dir,"shell",true,14,64).unwrap();
  assert_eq!(b.create(&dir,"shell",true,14,64).unwrap().id,i.id);assert_eq!(b.list().unwrap().len(),1);
  assert!(a.input(&i.id,b"x").is_err());a.acquire(&i.id).unwrap();assert!(b.acquire(&i.id).is_err());assert!(b.resize(&i.id,5,30).is_err());assert!(b.stop_if_idle().is_err());
  a.input(&i.id,b"for /l %i in (1,1,22) do @echo HISTORY-%i\r").unwrap();
