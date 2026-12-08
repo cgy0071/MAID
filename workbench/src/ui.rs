@@ -13,6 +13,19 @@ enum ConfirmTarget { Conversation(String), Project(String,PathBuf) }
 enum Page { Send(String,String,String,usize), Home, Conversation, Help, Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool), ConfirmX(String, bool, ConfirmTarget), Attach(usize,Vec<external::Row>), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
 #[derive(Clone,Copy,Debug,PartialEq)]enum Click{Field(usize),NewTarget,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,Confirm,Cancel}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
+fn paste_draft(a:&mut App,value:&str){
+    if a.save_focus{return}
+    match &mut a.page{
+        Page::Edit(vals,j)=>{
+            let v=clean_message(&value.replace("\r\n","\n"));
+            if vals[*j].chars().count()+v.chars().count()<=800{vals[*j].push_str(&v)}
+            else{a.note="Paste exceeds 800 characters. Field unchanged.".into()}
+        },
+        Page::Send(_,_,msg,1)=>{let v=clean_message(value);if msg.len()+v.len()<=16000{msg.push_str(&v)}else{a.note="Message too long".into()}},
+        Page::SecPath(v,..)=>v.push_str(value.trim_end_matches(['\r','\n'])),
+        _=>{}
+    }
+}
 fn destination(a:&App,id:&str)->String{a.wins.iter().find(|w|w.id==id).map(|w|format!("{} / {}",if w.secretary{"Global"}else{&a.projects[w.p].0},w.name)).unwrap_or_else(||"No available window".into())}
 struct App { launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
 impl App {
@@ -374,6 +387,11 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         let dir=valid_dir(Path::new(v.trim().trim_matches('"')))?;
         a.page=match *a.address_back.take().unwrap(){Page::SecBrowse(_,_,_,orig,c)=>sec_browse(dir,orig,c)?,_=>folder(dir)?};return Ok(true)
     }}
+    // Windows may deliver a clipboard line break as Ctrl+Enter. It is text,
+    // never a request to review or save the draft.
+    if matches!(a.page,Page::Edit(..)) && k.code==K::Enter && k.modifiers.contains(Mod::CONTROL){
+        paste_draft(a," ");return Ok(true)
+    }
     if let Some((pos,count))=form_field(&a.page){
         let here=if a.save_focus{count}else{pos};
         if matches!(k.code,K::Up|K::Down|K::Tab|K::BackTab){
@@ -530,7 +548,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         if matches!(&input,Event::Mouse(m) if m.kind==MouseEventKind::Moved){continue}
         dirty=true;
         match input{
-            Event::Paste(value)=>if matches!(a.page,Page::Conversation) && a.typing{if let Some(i)=a.window(){if let Err(e)=a.host.input(&a.wins[i].id,value.as_bytes()){a.note=e.to_string()}}}else if let Page::Send(_,_,msg,1)=&mut a.page{let v=clean_message(&value);if msg.len()+v.len()<=16000{msg.push_str(&v)}else{a.note="Message too long".into()}}else if let Page::SecPath(v,_,_)=&mut a.page{v.push_str(value.trim_end_matches(['\r','\n']));},
+            Event::Paste(value)=>if matches!(a.page,Page::Conversation) && a.typing{if let Some(i)=a.window(){if let Err(e)=a.host.input(&a.wins[i].id,value.as_bytes()){a.note=e.to_string()}}}else{paste_draft(&mut a,&value)},
             Event::Key(k)=>{let step=term.size()?.height.saturating_sub(6).max(1) as usize;match key(&mut a,k,db,step){Ok(false)=>break,Err(e)=>a.note=format!("Action failed: {e}"),_=>{}}},
             Event::Mouse(m)=>match m.kind{
                 MouseEventKind::ScrollUp|MouseEventKind::ScrollDown if !matches!(a.page,Page::ConfirmX(..))=>{
@@ -715,6 +733,19 @@ mod tests{
         let text=t.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
         assert!(text.contains("END"),"typed tail hidden: {text}");
         assert!(text.contains("[ Send ]"));assert!(text.contains("[ Cancel ]"));
+    }
+    #[test]
+    fn role_clipboard_edits_only_the_focused_draft(){
+        let mut a=test_app();a.page=Page::Edit(["role".into(),"task:".into(),"note".into()],1);
+        paste_draft(&mut a,"A\r\nB");
+        key(&mut a,KeyEvent::new(K::Enter,Mod::CONTROL),Path::new("unused"),1).unwrap();
+        assert!(!a.save_focus);
+        paste_draft(&mut a,"C");
+        paste_draft(&mut a,&"x".repeat(801));
+        assert!(a.note.contains("unchanged"));
+        a.save_focus=true;paste_draft(&mut a,"ignored");
+        key(&mut a,KeyEvent::new(K::Enter,Mod::CONTROL),Path::new("unused"),1).unwrap();
+        assert!(matches!(&a.page,Page::Edit(vals,1) if vals==&["role","task:A B C","note"]));
     }
     #[test]fn project_enter_skips_hidden_conversations(){
         let mut a=test_app();a.selected=Node::Project(0);a.wins[0].visible=false;
