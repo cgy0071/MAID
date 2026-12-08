@@ -253,7 +253,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                 },
                 Some("queued")=>{let dst=destination(a,t["to"].as_str().unwrap_or(""));
                     if t["target_hint"]=="previous_receipt"{format!("Queued for {dst}: waiting for the previous task's receipt.")}
-                    else if t["target_hint"]=="waiting_for_editor"{format!("Queued for {dst}: waiting for the DSH input box. No need to resend.")}
+                    else if t["target_hint"]=="waiting_for_editor"{format!("Queued for {dst}: waiting for an empty DSH input box. No need to resend.")}
                     else if t["target_hint"]=="input_held"{format!("Queued for {dst}: input is in use. Wait for its release.")}
                     else{format!("Queued for {dst}. Only at an empty, idle prompt, click Ready once.")}},
 
