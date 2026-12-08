@@ -243,17 +243,17 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     Some("project_trust")=>format!("Open {dst}: Pi is asking whether to trust this folder."),
                     Some("provider_certificate")=>format!("Open {dst}: the client reports a certificate verification error."),
                     Some("missing_receipt_credential")=>format!("Open {dst}: the tool shell could not authenticate its receipt."),
-                    Some("approval_prompt")=>format!("Open {dst}: the client is asking for approval."),
+                    Some("approval_prompt")=>format!("Sent. Open {dst} to review the approval request. No need to resend."),
                     Some("model_error")=>format!("Open {dst}: the client reports model_not_found."),
                     _=>format!("Awaiting receipt from {dst}.")
                 }},
-                Some("failed")=>match t["failure_reason"].as_str(){
+                Some("failed")=>{let reason=match t["failure_reason"].as_str(){
                     Some("target_closed")=>"Target window was closed before a receipt arrived.",
                     Some("target_exited")=>"Target process exited before a receipt arrived.",
                     Some("host_restarted")=>"Host restarted before a receipt arrived.",
                     Some("delivery_error")=>"Could not deliver the task to the target window.",
                     _=>"No receipt. The reason was not recorded.",
-                }.into(),
+                };format!("Failed: {reason}")},
                 Some("done")=>"Receipt received.".into(),
                 _=>"Task status unavailable.".into()
             }};text.push(label);
