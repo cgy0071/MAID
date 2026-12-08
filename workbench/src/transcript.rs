@@ -47,12 +47,17 @@ fn viewport_for_width(raw: &str, color: bool, width: u16) -> Text<'static> {
     let mut text = render(raw, color);
     for line in &mut text.lines {
         if width > 0 && line.width() <= usize::from(width) { continue; }
-        while let Some(last) = line.spans.last_mut() {
-            let n = last.content.trim_end_matches(' ').len();
-            if n > 0 {
-                if n < last.content.len() { last.content.to_mut().truncate(n); }
-                break;
-            }
+        // Keep the padding that fits on this row, including its original color.
+        // When the ink itself must wrap, trim excess padding instead of adding blank rows.
+        let mut excess = line.width().saturating_sub(usize::from(width));
+        while excess > 0 {
+            let Some(last) = line.spans.last_mut() else { break };
+            let len = last.content.len();
+            let spaces = len - last.content.trim_end_matches(' ').len();
+            let remove = spaces.min(excess);
+            if remove == 0 && len != 0 { break; }
+            excess -= remove;
+            if len > remove { last.content.to_mut().truncate(len-remove); break; }
             line.spans.pop();
         }
     }
@@ -104,18 +109,18 @@ fn colored_padding_does_not_push_next_row_down() {
     Paragraph::new(viewport_for_width(&raw,true,12)).wrap(Wrap{trim:false}).render(area,&mut buf);
     assert_eq!(buf[(0,1)].symbol(),"n");
     assert_eq!(buf[(0,0)].bg,Color::Rgb(41,41,41));
-    assert_eq!(buf[(11,0)].bg,Color::Reset);
+    assert_eq!(buf[(11,0)].bg,Color::Rgb(41,41,41));
     assert_eq!(viewport_for_width("  abcdefghijklmnop",false,12).to_string(),"  abcdefghijklmnop");
 }
 #[cfg(test)]
 #[test]
-fn padding_from_wider_blank_rows_does_not_form_color_bands() {
+fn wider_blank_rows_keep_their_background_without_extra_lines() {
     use ratatui::{layout::Rect,buffer::Buffer,widgets::{Paragraph,Widget,Wrap}};
     let source = format!("\x1b[48;2;41;41;41m{0}\x1b[0m\n\x1b[38;2;10;180;90m> Prompt\x1b[0m\n\x1b[48;2;41;41;41m{0}\x1b[0m\nstatus", " ".repeat(80));
     let area = Rect::new(0,0,24,4);
     let mut buf = Buffer::empty(area);
-    Paragraph::new(viewport_for_width(&source,true,24)).wrap(Wrap{trim:false}).render(area,&mut buf);
-    for row in [0,2] { for x in 0..24 { assert_eq!(buf[(x,row)].bg,Color::Reset); } }
+    Paragraph::new(viewport_for_width(&source,true,24)).render(area,&mut buf);
+    for row in [0,2] { for x in 0..24 { assert_eq!(buf[(x,row)].bg,Color::Rgb(41,41,41)); } }
     assert_eq!(buf[(0,1)].fg,Color::Rgb(10,180,90));
     assert_eq!(buf[(0,3)].symbol(),"s");
 }
