@@ -58,7 +58,7 @@ fn hints_are_client_specific_and_leave_ambiguous_output_pending(){
 
 fn receipt_command(kind: &str, exe: &Path, task: &str) -> String {
     let path = exe.to_string_lossy();
-    if kind == "pi" {
+    if matches!(kind,"claude"|"pi") {
         let quoted = path.replace('\\', "/").replace('\'', "'\\''");
         format!("use the bash tool: '{quoted}' reply {task} 'SUMMARY'")
     } else {
@@ -70,6 +70,7 @@ fn receipt_command(kind: &str, exe: &Path, task: &str) -> String {
 #[test]
 fn receipt_paths_are_quoted_for_the_target_shell() {
     let exe = Path::new(r"D:\A B\it's here\maid.exe");
+    assert!(receipt_command("claude", exe, "abc").contains(r"'D:/A B/it'\''s here/maid.exe' reply abc"));
     assert!(receipt_command("pi", exe, "abc").contains(r"'D:/A B/it'\''s here/maid.exe' reply abc"));
     assert!(receipt_command("agy", exe, "abc").contains(r"& 'D:\A B\it''s here\maid.exe' reply abc"));
 }
