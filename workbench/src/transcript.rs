@@ -14,8 +14,25 @@ impl Perform for Transcript {
     fn execute(&mut self,b:u8){match b { b'\n'=>{self.flush();self.lines.push(Line::default())}, b'\t'=>self.run.push_str("    "), _=>() }}
     fn csi_dispatch(&mut self,params:&Params,inter:&[u8],ignore:bool,action:char){
         if ignore || !inter.is_empty() || action!='m' || !self.color{return}
-        self.flush();let mut args=params.iter().map(|p|p[0]);
-        while let Some(n)=args.next(){ match n {
+        self.flush();
+        let mut groups = params.iter();
+        while let Some(group) = groups.next() {
+            let n = group[0];
+            if group.len() > 1 {
+                // Colon subparameters belong to one SGR attribute; do not take the next attribute.
+                if n == 38 || n == 48 {
+                    let c = match &group[1..] {
+                        [5, i] if *i < 256 => Some(Color::Indexed(*i as u8)),
+                        [2,r,g,b] | [2,0,r,g,b] if *r < 256 && *g < 256 && *b < 256 =>
+                            Some(Color::Rgb(*r as u8,*g as u8,*b as u8)),
+                        _ => None,
+                    };
+                    if let Some(c)=c { self.style=if n==38 {self.style.fg(c)} else {self.style.bg(c)}; }
+                    continue;
+                }
+            }
+            let mut args = groups.by_ref().map_while(|g| if g.len()==1 {Some(g[0])} else {None});
+            match n {
             0=>self.style=Style::default(), 1=>self.style=self.style.add_modifier(Modifier::BOLD),2=>self.style=self.style.add_modifier(Modifier::DIM),22=>self.style=self.style.remove_modifier(Modifier::BOLD|Modifier::DIM),
             3=>self.style=self.style.add_modifier(Modifier::ITALIC),23=>self.style=self.style.remove_modifier(Modifier::ITALIC),4=>self.style=self.style.add_modifier(Modifier::UNDERLINED),24=>self.style=self.style.remove_modifier(Modifier::UNDERLINED),7=>self.style=self.style.add_modifier(Modifier::REVERSED),27=>self.style=self.style.remove_modifier(Modifier::REVERSED),
             30..=37|90..=97=>self.style=self.style.fg(Color::Indexed(if n<90 {(n-30) as u8}else{(n-90+8) as u8})),
@@ -85,3 +102,17 @@ fn empty_input_border_has_no_color_band() {
 }
 #[cfg(test)] mod tests{use super::*;use ratatui::{buffer::Buffer,layout::Rect,widgets::{Paragraph,Widget}};
 #[test]fn codex_snapshot(){for color in [true,false]{let text=render("\x1b[0m\x1b[48;2;41;41;41m\x1b[38;2;246;226;183mAsk Codex to do anything\x1b[0m [审核回执]\x1b]52;c;hidden\x07",color);assert_eq!(text.to_string(),"Ask Codex to do anything [审核回执]");let rect=Rect::new(0,0,60,1);let mut b=Buffer::empty(rect);Paragraph::new(text).render(rect,&mut b);assert_eq!(b[(0,0)].fg,if color{Color::Rgb(246,226,183)}else{Color::Reset});assert_eq!(b[(0,0)].bg,if color{Color::Rgb(41,41,41)}else{Color::Reset});assert_eq!(b[(25,0)].bg,Color::Reset);}}}
+#[cfg(test)]
+#[test]
+fn colon_colors_do_not_consume_neighboring_styles() {
+    let raw = "\x1b[38:2::10:90:120;48:5:33;1mA\x1b[49;22mB\x1b[38:2:200:100:50mC\x1b[0mD";
+    let text = viewport(raw, true);
+    let spans = &text.lines[0].spans;
+    assert_eq!(spans[0].style.fg, Some(Color::Rgb(10,90,120)));
+    assert_eq!(spans[0].style.bg, Some(Color::Indexed(33)));
+    assert!(spans[0].style.add_modifier.contains(Modifier::BOLD));
+    assert_eq!(spans[1].style.bg, None);
+    assert_eq!(spans[2].style.fg, Some(Color::Rgb(200,100,50)));
+    assert_eq!(spans[3].style, Style::default());
+    assert_eq!(viewport(raw,false).to_string(), "ABCD");
+}
