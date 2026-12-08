@@ -30,14 +30,21 @@ When you open a conversation, the **left sidebar stays open by default**, and th
 - **Focused read-only**: **amber double-line border** (`LIVE - READ ONLY`) over the native terminal canvas to prevent accidental typing.
 - **Focused typing**: press `Enter` for a **bright green double-line border** (`LIVE - TYPING`), `Ctrl+]` to return to read-only, and `Ctrl+B` to toggle the left sidebar.
 
+![Focused live terminal with bright green double-line border and persistent project tree](docs/images/workbench-live-typing.png)
+
 ### Key capabilities
+
+- **Click-to-dispatch tasks with automatic reply return**: click `[Send task]`, click any writable target in the left sidebar, and send messages with `{task_id}` auto-substitution and busy-window queueing. When the target runs `maid reply <task_id> <summary>`, the summary returns to the source window (`Reply: ...`) and highlights `!1` without injecting text into the source prompt.
+
+![Cross-window Send task 3-section form with click-to-select target and Auto-return](docs/images/workbench-send-task.png)
+
+- **Roles and cross-project handoff**: press `Alt+E` to edit `Role`, `Task`, and `Handoff note` in a clean 3-section form with concrete example placeholders; press `Alt+T` to transfer them across projects to an existing or newly created window (refusing silent overwrites).
+
+![Edit role and task 3-section form with distinct input wells and example placeholders](docs/images/workbench-edit-role.png)
 
 - **Persistent background host with version auto-upgrade**: live sessions keep running after you close the workbench; reopening or connecting a second frontend reattaches seamlessly with single-writer lease protection. Newer frontends automatically replace idle older hosts on launch, and idle background hosts exit automatically.
 - **Truecolor inheritance and responsive pane sizing**: child clients inherit frontend truecolor preference and resize cleanly to the live conversation pane with smooth scrolling.
-- **Unified 3-section forms with concrete examples**: Secretary setup, New conversation, Edit role & task, Transfer role, and Send task share a clean `title -> distinct input wells (with example placeholders) -> bottom action bar` layout.
 - **Free secretary folder selection**: press `S` to configure the secretary; cycle between the recommended folder and registered projects with `Left/Right`, or press `Enter` to browse any folder (`[Use this folder]`, `.. (Parent folder)`, `.. (Drives)`, and `Ctrl+L` address input).
-- **Click-to-dispatch tasks with automatic reply return**: click `[Send task]`, click any writable target in the left sidebar, and send messages with `{task_id}` auto-substitution and busy-window queueing. When the target runs `maid reply <task_id> <summary>`, the summary returns to the source window (`Reply: ...`) and highlights `!1` without injecting text into the source prompt.
-- **Roles and cross-project handoff**: press `Alt+E` to edit `Role`, `Task`, and `Handoff note`; press `Alt+T` to transfer them across projects to an existing or newly created window (refusing silent overwrites).
 - **Read-only attach and explicit confirmations**: press `A` to attach external conversations read-only (`[Unbind]` vs native `[Close]`), press `Delete` with explicit `Confirm / Cancel` actions, and press `?` to inspect shortcuts and the active `projects.json` index path.
 
 ### Shortcuts
