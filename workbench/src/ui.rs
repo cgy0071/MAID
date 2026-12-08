@@ -7,7 +7,9 @@ use std::{io::{self, IsTerminal}, path::{Path,PathBuf}, sync::{mpsc, Arc, Mutex}
 #[derive(Clone,Copy,PartialEq,Debug)]
 enum Node { AddProject, Secretary, Project(usize), Window(usize) }
 struct Win { p:usize, name:String, id:String, role:String, alive:bool, secretary:bool, external:Option<external::Row>, body:String, visible:bool, screen:Option<vt100::Parser>, size:(u16,u16) }
-enum Page { Send(String,String,String,usize), Home, Conversation, Help, Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool), ConfirmX(String, bool), Attach(usize,Vec<external::Row>), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
+#[derive(PartialEq)]
+enum ConfirmTarget { Conversation(String), Project(String,PathBuf) }
+enum Page { Send(String,String,String,usize), Home, Conversation, Help, Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool), ConfirmX(String, bool, ConfirmTarget), Attach(usize,Vec<external::Row>), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
 #[derive(Clone,Copy,Debug,PartialEq)]enum Click{Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,Confirm,Cancel}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 fn destination(a:&App,id:&str)->String{a.wins.iter().find(|w|w.id==id).map(|w|format!("{} / {}",if w.secretary{"Global"}else{&a.projects[w.p].0},w.name)).unwrap_or_else(||"No available window".into())}
@@ -19,6 +21,11 @@ impl App {
         v.push(Node::AddProject);v
     }
     fn window(&self)->Option<usize>{match self.selected{Node::Window(i)=>Some(i),Node::Secretary=>self.wins.iter().rposition(|w|w.secretary && w.alive),_=>None}}
+    fn confirm_target(&self)->Option<ConfirmTarget>{
+        if let Some(i)=self.window(){let w=self.wins.get(i)?;return w.visible.then(||ConfirmTarget::Conversation(w.id.clone()))}
+        if let Node::Project(p)=self.selected{let (key,root)=self.projects.get(p)?;return Some(ConfirmTarget::Project(key.clone(),root.clone()))}
+        None
+    }
     fn secretary_setup(&mut self){
         let(p,c)=load_secretary(&self.state,&self.index,&self.clients);
         self.folder_choices=secretary_choices(&self.index,&self.projects,&p);
@@ -135,7 +142,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         a.page=modal;
         for cell in &mut f.buffer_mut().content {cell.set_style(Style::default().add_modifier(Modifier::DIM));}
         a.buttons.clear();
-        if let Page::ConfirmX(label,yes)=&a.page {
+        if let Page::ConfirmX(label,yes,_)=&a.page {
             let (question,effect)=label.rsplit_once("? ").unwrap_or((label,""));
             let verb=question.split_whitespace().next().unwrap_or("Confirm");
             let screen=f.area();
@@ -318,7 +325,7 @@ fn browse_rows(out:&mut Vec<String>,path:&Path,i:usize,entries:&[PathBuf],h:u16)
     for(j,label)in labels.iter().enumerate().skip(start).take(limit){out.push(format!("{} {}",field(j==i),label));}
 }
 fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
-    if let Page::ConfirmX(_,yes)=&mut a.page {
+    if let Page::ConfirmX(_,yes,_)=&mut a.page {
         match action {Click::Confirm=>*yes=true,Click::Cancel=>*yes=false,_=>return Ok(())}
         key(a,KeyEvent::new(K::Enter,Mod::NONE),db,1)?;return Ok(())
     }
@@ -337,6 +344,11 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
 }
 fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     if k.kind==KeyEventKind::Release || (k.kind==KeyEventKind::Repeat && matches!(k.code,K::Enter|K::Delete)){return Ok(true)}
+    if let Page::ConfirmX(_,_,expected)=&a.page {
+        if a.confirm_target().as_ref()!=Some(expected){
+            a.page=Page::Home;a.note="Selection changed. Open a new confirmation.".into();return Ok(true)
+        }
+    }
     if matches!(a.page,Page::SecPath(..)) && k.code==K::Esc {if let Some(prev)=a.address_back.take(){a.page=*prev;return Ok(true)}}
     if matches!(a.page,Page::Home|Page::Conversation) && k.code==K::Char('k') && k.modifiers.contains(Mod::CONTROL){
         let i=a.window().context("Select a source conversation")?;
@@ -405,7 +417,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             Browse::Stay=>{}, Browse::Use=>{let dir=path.clone();let name=dir.file_name().and_then(|s|s.to_str()).unwrap_or("project");projects::add(&a.index,name,&dir)?;if !a.projects.iter().any(|(_,p)|p==&dir){a.projects.push((name.to_owned(),dir.clone()));}a.page=Page::Home;if let Some(p)=a.projects.iter().position(|(_,p)|p==&dir){a.navigate(Node::Project(p))}}},
         Page::Edit(vals,j)=>match k.code{K::Up|K::Down|K::Tab|K::BackTab=>*j=step(*j,3,k.code),K::Backspace=>{vals[*j].pop();},K::Enter=>{if let Some(i)=w{ledger::edit_fields(db,&a.wins[i].id,&a.original,vals)?;a.wins[i].role=vals[0].clone();}a.page=Page::Home;a.note="Role, task and handoff saved".into()},K::Char(c) if !c.is_control() && vals[*j].chars().count()<800=>vals[*j].push(c),_=>{}},
         Page::Attach(j,rows)=>{match k.code{K::Up|K::Down|K::Left|K::Right|K::Char(' ')=>*j=step(*j,rows.len(),k.code),K::Enter=>{let r=rows.get(*j).ok_or_else(||anyhow::anyhow!("No external conversation available"))?.clone();external::claim(&a.state,&r)?;let mut r=r;r.claimed=true;let p=a.project().unwrap();let i=upsert_external(a,db,p,r)?;a.navigate(Node::Window(i));a.page=Page::Home;a.note="Attached read only".into()},_=>{}}}
-        Page::ConfirmX(_,yes)=>{if matches!(k.code,K::Tab|K::BackTab|K::Left|K::Right){*yes=!*yes;return Ok(true)}if (k.code==K::Enter && !*yes)||matches!(k.code,K::Char('n'|'N')){a.page=Page::Home;return Ok(true)}if matches!(k.code,K::Enter|K::Char('y'|'Y')){match a.selected{
+        Page::ConfirmX(_,yes,_)=>{if matches!(k.code,K::Tab|K::BackTab|K::Left|K::Right){*yes=!*yes;return Ok(true)}if (k.code==K::Enter && !*yes)||matches!(k.code,K::Char('n'|'N')){a.page=Page::Home;return Ok(true)}if matches!(k.code,K::Enter|K::Char('y'|'Y')){match a.selected{
             Node::Project(p)=>{let dir=a.projects[p].1.clone();ensure!(!a.host.list()?.iter().any(|w|w.alive && paths_same(Path::new(&w.cwd),&dir)),"Close active native conversations before removing this project");projects::remove(&a.index,&a.projects[p].0,&dir)?;a.wins.retain(|w|w.p!=p);for w in &mut a.wins{if !w.secretary && w.p>p{w.p-=1}}a.projects.remove(p);a.navigate(Node::Secretary);a.note="Removed from index. Project files untouched.".into();}
             _=>{if let Some(i)=w{let win=&a.wins[i];if let Some(ref row)=win.external{external::unbind(&a.state,row)?;let p=win.p;a.wins[i].visible=false;a.navigate(Node::Project(p));a.page=Page::Home;a.note="Unbound. External conversation unchanged.".into();return Ok(true)}a.host.close(&win.id)?;a.wins[i].alive=false;a.note="Conversation closed.".into();}}}a.page=Page::Home;}}
         Page::TransferNew(p,c,client)=>{let(np,nc,b)=(*p,*c,*client);match k.code{K::Tab|K::BackTab|K::Up|K::Down=>*client=!b,K::Left|K::Right|K::Char(' ')=>{if b{*c=step(*c,a.clients.len(),k.code)}else{*p=step(*p,a.projects.len(),k.code)}},K::Enter=>{let i=w.unwrap();ensure!(ledger::snapshot(db,&a.wins[i].id)?==a.original,"Source changed. Reopen the transfer.");let info=a.host.create(&a.projects[np].1,&a.clients[nc],false,24,80)?;a.page=Page::Home;if let Err(e)=ledger::transfer_checked(db,&a.wins[i].id,&info.id,&a.original){if a.host.close(&info.id).is_err(){anyhow::bail!("Transfer failed: {e}. New destination still visible; close it with X.")}anyhow::bail!("Transfer failed: {e}. New destination closed.")};a.wins[i].role=String::new();a.awaiting=Some(info.id);a.note="Transferred to new conversation".into();},_=>{}}}
@@ -423,7 +435,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             k if k==K::Char('p') || k==K::Char('P') || (k==K::Enter && a.selected==Node::AddProject)=>a.page=folder(a.project().map(|p|a.projects[p].1.clone()).unwrap_or(std::env::current_dir()?))?,
             K::Enter=>if w.is_some(){a.typing=false;a.scroll=0;a.page=Page::Conversation}else if let Some(p)=a.project(){if let Some(i)=a.wins.iter().position(|v|v.p==p && v.visible && !v.secretary){a.navigate(Node::Window(i));a.page=Page::Conversation}else{a.note="Press N to create the first conversation.".into()}}else{a.secretary_setup()},
             K::Char('a'|'A') if a.project().is_some()=>{let p=a.project().unwrap();let rows=external::list(&a.state,&a.projects[p].1)?;a.page=Page::Attach(0,rows)},
-            K::Delete|K::Char('x'|'X')=>{if let Some(i)=w{a.page=Page::ConfirmX(if a.wins[i].external.is_some(){format!("Unbind {}? The external client remains open.",a.wins[i].name)}else{format!("Close {}? Its process will end.",a.wins[i].name)},false);}else if let Some(p)=a.project(){a.page=Page::ConfirmX(format!("Remove {} from index? Files stay on disk.",a.projects[p].0),false);}},
+            K::Delete|K::Char('x'|'X')=>{if let Some(i)=w{a.page=Page::ConfirmX(if a.wins[i].external.is_some(){format!("Unbind {}? The external client remains open.",a.wins[i].name)}else{format!("Close {}? Its process will end.",a.wins[i].name)},false,ConfirmTarget::Conversation(a.wins[i].id.clone()));}else if let Some(p)=a.project(){a.page=Page::ConfirmX(format!("Remove {} from index? Files stay on disk.",a.projects[p].0),false,ConfirmTarget::Project(a.projects[p].0.clone(),a.projects[p].1.clone()));}},
 
             K::Char('s'|'S')=>a.secretary_setup(),
             K::Char('n'|'N') if a.project().is_some()=>a.page=Page::New(0),
@@ -659,6 +671,17 @@ mod tests{
         let mut a=test_app();a.selected=Node::Project(0);a.wins[0].visible=false;
         key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),Path::new("unused"),1).unwrap();
         assert!(matches!(a.page,Page::Home));assert_eq!(a.selected,Node::Project(0));
+    }
+    #[test]fn confirmation_refuses_same_label_replacement_before_host_call(){
+        for project in [false,true]{
+            let mut a=test_app();if project{a.selected=Node::Project(0);}
+            let db=Path::new("unused");
+            key(&mut a,KeyEvent::new(K::Delete,Mod::NONE),db,1).unwrap();
+            if project{a.projects[0].1="different-root".into()}else{a.wins[0].id="different-instance".into()}
+            click(&mut a,db,Click::Confirm).unwrap();
+            assert!(matches!(a.page,Page::Home));assert!(a.note.contains("Selection changed"));
+            assert!(a.wins[0].alive);assert_eq!(a.projects.len(),1);
+        }
     }
     #[test]fn modal_captures_focus_and_enter_cancels_removal(){
         let mut a=test_app();a.selected=Node::Project(0);
