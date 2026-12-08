@@ -93,6 +93,8 @@ impl Hub{
             e.ready=false;
             let delivery=if e.info.kind=="codex"{
                 e.session.prompt(&format!("{body} [MAID task {task}. Use the maid_receipts reply tool exactly once, with task_id {task} and your result as summary.]"))
+            }else if e.info.kind=="dsh"{
+                e.session.prompt(&format!("{body} [MAID task {task}. Call the mcp__maid_receipts__reply tool once with task_id {task} and your result as summary.]"))
             }else if e.info.kind=="shell"{
                 e.session.input(format!("{}\r",body.replace("{task_id}",&task)).as_bytes())
             }else{

@@ -1,0 +1,11 @@
+- insert:
+    - id: maid-window-receipt
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        transport: stdio
+        serverName: maid_receipts
+        command: !!js process.env.MAID_REPLY_EXE
+        args: ['--receipt-tool']
+        env:
+          MAID_REPLY_STATE: !!js process.env.MAID_REPLY_STATE
+          MAID_REPLY_TOKEN: !!js process.env.MAID_REPLY_TOKEN

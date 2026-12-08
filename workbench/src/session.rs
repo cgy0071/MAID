@@ -14,12 +14,28 @@ fn geometry(rows: u16, cols: u16) -> PtySize {
 
 /// Only this process's terminals are managed. No enumeration or attachment to external windows.
 enum Input { Raw(Vec<u8>), Prompt(Vec<u8>) }
+struct ReceiptOverlay(std::path::PathBuf);
+impl Drop for ReceiptOverlay {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+impl ReceiptOverlay {
+    fn create(state:&Path)->Result<Self> {
+        use std::io::Write;
+        static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+        let seq=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let path=state.join(format!("dsh-receipts-{}-{stamp}-{seq}.yml",std::process::id()));
+        let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        let overlay=Self(path);
+        file.write_all(include_bytes!("dsh_receipts.yml"))?;
+        Ok(overlay)
+    }
+}
 pub struct Session {
     pub parser: Arc<Mutex<vt100::Parser>>,
     pub(crate) generation: Arc<std::sync::atomic::AtomicU64>,
     master: Box<dyn MasterPty + Send>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     tx: SyncSender<Input>,
+    _receipt_overlay: Option<ReceiptOverlay>,
     #[cfg(windows)]
     job: Option<job::Job>,
 }
@@ -47,6 +63,13 @@ impl Session {
         let mut cmd = CommandBuilder::new("/bin/sh");
         if !kind.eq_ignore_ascii_case("shell") {
             let (program,script)=launch_spec(kind)?;cmd = CommandBuilder::new(program);if let Some(script)=script{cmd.arg(script);}if kind=="openclaw"{cmd.arg("tui");}
+        }
+        let mut receipt_overlay=None;
+        if kind=="dsh" && vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
+            let state=vars.iter().find(|(k,_)|*k=="MAID_REPLY_STATE").context("Missing host state")?.1;
+            let overlay=ReceiptOverlay::create(Path::new(state))?;
+            cmd.arg("--patch");cmd.arg(&overlay.0);
+            receipt_overlay=Some(overlay);
         }
         if kind=="codex" && vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
             let image=serde_json::to_string(&std::env::current_exe()?.to_string_lossy())?;
@@ -85,7 +108,7 @@ impl Session {
         let (tx, rx) = mpsc::sync_channel::<Input>(128);
         // The guard owns the child before we attempt to create fallible threads.
         let session = Self {
-            parser, generation, master: pair.master, child: Mutex::new(child), tx,
+            parser, generation, master: pair.master, child: Mutex::new(child), tx, _receipt_overlay:receipt_overlay,
             #[cfg(windows)]
             job,
         };
