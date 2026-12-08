@@ -181,6 +181,8 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                 Some("queued")=>"Queued: waiting for the target to be ready.".into(),
                 Some("sent")=>{let dst=a.wins.iter().find(|w|t["to"]==w.id).map(|w|destination(a,&w.id)).unwrap_or_else(||"target window".into());match t["target_hint"].as_str(){
                     Some("project_trust")=>format!("Open {dst}: Pi is asking whether to trust this folder."),
+                    Some("provider_certificate")=>format!("Open {dst}: the client reports a certificate verification error."),
+                    Some("missing_receipt_credential")=>format!("Open {dst}: the tool shell could not authenticate its receipt."),
                     Some("approval_prompt")=>format!("Open {dst}: the client is asking for approval."),
                     Some("model_error")=>format!("Open {dst}: the client reports model_not_found."),
                     _=>format!("Awaiting receipt from {dst}.")

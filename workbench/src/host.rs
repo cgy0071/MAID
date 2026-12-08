@@ -34,7 +34,9 @@ fn target_hint(kind:&str, screen:&str)->Option<&'static str>{
         "codex"=>has("allow the maid_receipts mcp server to run tool") && has("allow for this session"),
         _=>false
     };
-    if kind=="pi" && exact("Trust project folder?") && has("do not trust (this session only)") {Some("project_trust")}
+    if kind=="opencode" && has("unknown certificate verification error") {Some("provider_certificate")}
+    else if kind=="dsh" && has("no maid window credential in this tool shell") {Some("missing_receipt_credential")}
+    else if kind=="pi" && exact("Trust project folder?") && has("do not trust (this session only)") {Some("project_trust")}
     else if approval {Some("approval_prompt")}
     else if kind=="pi" && tail.iter().any(|s|s.trim_start().to_ascii_lowercase().starts_with("error") && s.contains("model_not_found")) {Some("model_error")}
     else {None}
@@ -49,6 +51,9 @@ fn hints_are_client_specific_and_leave_ambiguous_output_pending(){
     assert_eq!(target_hint("codex","Allow the maid_receipts MCP server to run tool \"reply\"?\n2. Allow for this session"),Some("approval_prompt"));
     assert_eq!(target_hint("pi","Error: model_not_found"),Some("model_error"));
     assert_eq!(target_hint("pi","Please explain model_not_found"),None);
+    assert_eq!(target_hint("opencode","UnknownError: unknown certificate verification error"),Some("provider_certificate"));
+    assert_eq!(target_hint("dsh","Error: No MAID window credential in this tool shell (MAID_REPLY_TOKEN). Reply was not recorded."),Some("missing_receipt_credential"));
+    assert_eq!(target_hint("dsh","MAID_REPLY_TOKEN"),None);
 }
 
 fn receipt_command(kind: &str, exe: &Path, task: &str) -> String {
@@ -110,7 +115,7 @@ impl Hub{
  for t in &mut items {
      if t["status"]!="sent" && t["status"]!="queued" {continue}
      let Some(e)=t["to"].as_str().and_then(|id|self.entries.get(id)) else {continue};
-     if !matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {continue}
+     if !matches!(e.info.kind.as_str(),"codex"|"agy"|"pi"|"opencode"|"dsh") {continue}
      if t["status"]=="queued" && e.info.kind!="pi" {continue}
      let hint=*hints.entry(&e.info.id).or_insert_with(||{
          let parser=e.session.parser.try_lock().ok()?;
