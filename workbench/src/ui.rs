@@ -175,7 +175,11 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             let label=if t["from"]==a.wins[i].id && t["status"]=="done" && t["auto"]==true{format!("Reply: {}",t["summary"].as_str().unwrap_or(""))}
             else{match t["status"].as_str(){
                 Some("queued")=>"Queued: waiting for the target to be ready.".into(),
-                Some("sent")=>{let dst=a.wins.iter().find(|w|t["to"]==w.id).map(|w|destination(a,&w.id)).unwrap_or_else(||"target window".into());format!("Awaiting receipt from {dst}. Check the target for a prompt before retrying.")},
+                Some("sent")=>{let dst=a.wins.iter().find(|w|t["to"]==w.id).map(|w|destination(a,&w.id)).unwrap_or_else(||"target window".into());match t["target_hint"].as_str(){
+                    Some("approval_prompt")=>format!("Open {dst}: the client is asking for approval."),
+                    Some("model_error")=>format!("Open {dst}: the client reports model_not_found."),
+                    _=>format!("Awaiting receipt from {dst}.")
+                }},
                 Some("failed")=>"Delivery failed. Inspect the target before retrying.".into(),
                 Some("done")=>"Receipt received.".into(),
                 _=>"Task status unavailable.".into()

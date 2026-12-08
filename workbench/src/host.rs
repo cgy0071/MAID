@@ -24,6 +24,32 @@ fn read_frame(f:&mut File)->Result<Value>{let mut n=[0;4];f.read_exact(&mut n)?;
 fn send(f:&mut File,v:&Value)->Result<()>{let b=serde_json::to_vec(v)?;ensure!(b.len()<=MAX,"Frame too large");f.write_all(&(b.len() as u32).to_le_bytes())?;f.write_all(&b)?;Ok(())}
 fn dims(v:&Value)->Result<(u16,u16)>{let r=v["rows"].as_u64().unwrap_or(0);let c=v["cols"].as_u64().unwrap_or(0);ensure!((1..=200).contains(&r)&&(1..=500).contains(&c),"Unsupported terminal dimensions");Ok((r as u16,c as u16))}
 fn getinfo(e:&Entry)->Info{Info{alive:e.session.alive(),..e.info.clone()}}
+// Observations only: never advance the ledger or authorize an action from screen text.
+fn target_hint(kind:&str, screen:&str)->Option<&'static str>{
+    let tail:Vec<_>=screen.lines().rev().filter(|s|!s.trim().is_empty()).take(20).collect();
+    let has=|needle:&str| tail.iter().any(|s|s.to_ascii_lowercase().contains(needle));
+    let exact=|needle:&str| tail.iter().any(|s|s.trim().eq_ignore_ascii_case(needle));
+    let approval=match kind {
+        "agy"=>exact("Run this command?") && has("yes, run command") && has("no, cancel"),
+        "codex"=>has("allow the maid_receipts mcp server to run tool") && has("allow for this session"),
+        _=>false
+    };
+    if approval {Some("approval_prompt")}
+    else if kind=="pi" && tail.iter().any(|s|s.trim_start().to_ascii_lowercase().starts_with("error") && s.contains("model_not_found")) {Some("model_error")}
+    else {None}
+}
+
+#[test]
+fn hints_are_client_specific_and_leave_ambiguous_output_pending(){
+    let agy="Run this command?\n> 1. Yes, run command\n4. No, cancel";
+    assert_eq!(target_hint("agy",agy),Some("approval_prompt"));
+    assert_eq!(target_hint("shell",agy),None);
+    assert_eq!(target_hint("agy","Run this command?"),None);
+    assert_eq!(target_hint("codex","Allow the maid_receipts MCP server to run tool \"reply\"?\n2. Allow for this session"),Some("approval_prompt"));
+    assert_eq!(target_hint("pi","Error: model_not_found"),Some("model_error"));
+    assert_eq!(target_hint("pi","Please explain model_not_found"),None);
+}
+
 impl Hub{
  fn db(&self)->Result<&rusqlite::Connection>{self.db.as_ref().context("Task registry unavailable")}
  fn pump(&mut self)->Result<()>{
@@ -53,7 +79,13 @@ impl Hub{
  let op=v["op"].as_str().unwrap_or("");
  match op{
  "tasks"=>{let mut query=self.db()?.prepare("SELECT task_id,from_window,to_window,auto_return,status,reply_summary FROM tasks ORDER BY rowid DESC LIMIT 256")?;
- let items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(json!(items))}
+ let mut items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;for t in &mut items{
+     if t["status"]=="sent" {if let Some(e)=t["to"].as_str().and_then(|id|self.entries.get(id)){
+       if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi"){if let Ok(p)=e.session.parser.try_lock(){
+         if let Some(hint)=target_hint(&e.info.kind,&p.screen().contents()){t["target_hint"]=json!(hint)}
+       }}
+     }}
+ }Ok(json!(items))}
  "queue"=>{let src=v["from"].as_str().context("Missing source")?;let dst=v["to"].as_str().context("Missing target")?;
  ensure!(src!=dst && self.entries.contains_key(src),"Select another native conversation");ensure!(self.entries.get(dst).is_some_and(|e|e.session.alive()),"Target is external, closed or unavailable");
  let body=v["body"].as_str().context("Missing task")?;ensure!(!body.trim().is_empty() && body.len()<=16000 && !body.chars().any(char::is_control),"Invalid task text");
