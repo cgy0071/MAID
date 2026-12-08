@@ -42,11 +42,11 @@ impl Perform for Transcript {
     }
 }
 pub fn render(raw:&str,color:bool)->Text<'static>{let mut out=Transcript{lines:vec![Line::default()],color,..Default::default()};let mut parser=vte::Parser::new();for b in raw.bytes(){parser.advance(&mut out,b)}out.flush();Text::from(out.lines.into_iter().rev().take(240).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>())}
-// A transcript has no fixed-width canvas. Preserve styled text and indentation,
- // but never paint source-terminal padding beyond its last printable character.
-pub fn viewport(raw: &str, color: bool) -> Text<'static> {
+// Keep source backgrounds when a row fits. Trim only padding that would force reflow.
+fn viewport_for_width(raw: &str, color: bool, width: u16) -> Text<'static> {
     let mut text = render(raw, color);
     for line in &mut text.lines {
+        if width > 0 && line.width() <= usize::from(width) { continue; }
         while let Some(last) = line.spans.last_mut() {
             let n = last.content.trim_end_matches(' ').len();
             if n > 0 {
@@ -62,17 +62,36 @@ pub fn viewport(raw: &str, color: bool) -> Text<'static> {
 // Cache only the visible external transcript; scrolling changes the viewport, not the text.
 pub fn draw_cached(f: &mut ratatui::Frame, area: ratatui::layout::Rect, raw: &str, color: bool, scroll: usize) {
     use ratatui::widgets::{Paragraph, Wrap};
+    if area.is_empty() { return; }
+    type Rows = Vec<(usize, usize, Paragraph<'static>)>;
     thread_local! {
-        static CACHE: std::cell::RefCell<Option<(String, bool, Paragraph<'static>)>> = const { std::cell::RefCell::new(None) };
+        static CACHE: std::cell::RefCell<Option<(String, bool, u16, Rows)>> = const { std::cell::RefCell::new(None) };
     }
     CACHE.with(|slot| {
         let mut cache = slot.borrow_mut();
-        if !cache.as_ref().is_some_and(|(text, mode, _)| text == raw && *mode == color) {
-            *cache = Some((raw.to_owned(), color, Paragraph::new(viewport(raw,color)).wrap(Wrap{trim:false})));
+        if !cache.as_ref().is_some_and(|(s,c,w,_)| s==raw && *c==color && *w==area.width) {
+            let mut rows = Vec::new();
+            let mut top = 0;
+            for line in viewport_for_width(raw,color,area.width).lines {
+                let fits = line.width() <= area.width as usize;
+                let mut p = Paragraph::new(line);
+                if !fits { p = p.wrap(Wrap{trim:false}); }
+                let height = p.line_count(area.width).max(1);
+                rows.push((top,height,p));
+                top += height;
+            }
+            *cache = Some((raw.to_owned(),color,area.width,rows));
         }
-        let (_, _, paragraph) = cache.as_mut().unwrap();
-        *paragraph = std::mem::take(paragraph).scroll((scroll.min(u16::MAX as usize) as u16,0));
-        f.render_widget(&*paragraph, area);
+        let rows = &cache.as_ref().unwrap().3;
+        let end = scroll.saturating_add(usize::from(area.height));
+        for (top,height,p) in &rows[rows.partition_point(|(y,h,_)| y+h<=scroll)..] {
+            if *top >= end { break; }
+            let first = (*top).max(scroll);
+            let n = (top+height).min(end)-first;
+            let dest = ratatui::layout::Rect::new(area.x,area.y+(first-scroll) as u16,area.width,n as u16);
+            if first==*top { f.render_widget(p,dest); }
+            else { f.render_widget(p.clone().scroll(((first-top).min(u16::MAX as usize) as u16,0)),dest); }
+        }
     });
 }
 #[cfg(test)]
@@ -82,20 +101,20 @@ fn colored_padding_does_not_push_next_row_down() {
     let raw = format!("\x1b[48;2;41;41;41m\u{4e2d}\u{6587}{}\x1b[0m\nnext", " ".repeat(100));
     let area = Rect::new(0, 0, 12, 2);
     let mut buf = Buffer::empty(area);
-    Paragraph::new(viewport(&raw,true)).wrap(Wrap{trim:false}).render(area,&mut buf);
+    Paragraph::new(viewport_for_width(&raw,true,12)).wrap(Wrap{trim:false}).render(area,&mut buf);
     assert_eq!(buf[(0,1)].symbol(),"n");
     assert_eq!(buf[(0,0)].bg,Color::Rgb(41,41,41));
     assert_eq!(buf[(11,0)].bg,Color::Reset);
-    assert_eq!(viewport("  abcdefghijklmnop",false).to_string(),"  abcdefghijklmnop");
+    assert_eq!(viewport_for_width("  abcdefghijklmnop",false,12).to_string(),"  abcdefghijklmnop");
 }
 #[cfg(test)]
 #[test]
-fn empty_input_border_has_no_color_band() {
+fn padding_from_wider_blank_rows_does_not_form_color_bands() {
     use ratatui::{layout::Rect,buffer::Buffer,widgets::{Paragraph,Widget,Wrap}};
-    let source = "\x1b[48;2;41;41;41m    \x1b[0m  \n\x1b[38;2;10;180;90m> Prompt\x1b[0m\n\x1b[48;2;41;41;41m   \x1b[0m\nstatus";
+    let source = format!("\x1b[48;2;41;41;41m{0}\x1b[0m\n\x1b[38;2;10;180;90m> Prompt\x1b[0m\n\x1b[48;2;41;41;41m{0}\x1b[0m\nstatus", " ".repeat(80));
     let area = Rect::new(0,0,24,4);
     let mut buf = Buffer::empty(area);
-    Paragraph::new(viewport(source,true)).wrap(Wrap{trim:false}).render(area,&mut buf);
+    Paragraph::new(viewport_for_width(&source,true,24)).wrap(Wrap{trim:false}).render(area,&mut buf);
     for row in [0,2] { for x in 0..24 { assert_eq!(buf[(x,row)].bg,Color::Reset); } }
     assert_eq!(buf[(0,1)].fg,Color::Rgb(10,180,90));
     assert_eq!(buf[(0,3)].symbol(),"s");
@@ -106,7 +125,7 @@ fn empty_input_border_has_no_color_band() {
 #[test]
 fn colon_colors_do_not_consume_neighboring_styles() {
     let raw = "\x1b[38:2::10:90:120;48:5:33;1mA\x1b[49;22mB\x1b[38:2:200:100:50mC\x1b[0mD";
-    let text = viewport(raw, true);
+    let text = viewport_for_width(raw, true,80);
     let spans = &text.lines[0].spans;
     assert_eq!(spans[0].style.fg, Some(Color::Rgb(10,90,120)));
     assert_eq!(spans[0].style.bg, Some(Color::Indexed(33)));
@@ -114,5 +133,19 @@ fn colon_colors_do_not_consume_neighboring_styles() {
     assert_eq!(spans[1].style.bg, None);
     assert_eq!(spans[2].style.fg, Some(Color::Rgb(200,100,50)));
     assert_eq!(spans[3].style, Style::default());
-    assert_eq!(viewport(raw,false).to_string(), "ABCD");
+    assert_eq!(viewport_for_width(raw,false,80).to_string(), "ABCD");
+}
+
+#[cfg(test)]
+#[test]
+fn same_width_export_preserves_background_across_blank_prompt_row() {
+    use ratatui::{backend::TestBackend, Terminal};
+    let raw = format!("\x1b[48;2;41;41;41mPrompt{}\n{}\nNext{}\x1b[0m\nstatus",
+                      " ".repeat(74), " ".repeat(80), " ".repeat(76));
+    let mut term = Terminal::new(TestBackend::new(80, 4)).unwrap();
+    term.draw(|f| draw_cached(f, f.area(), &raw, true, 0)).unwrap();
+    let b = term.backend().buffer();
+    for y in 0..3 { for x in 0..80 { assert_eq!(b[(x,y)].bg, Color::Rgb(41,41,41), "({x},{y})"); } }
+    assert_eq!(b[(0,3)].symbol(), "s");
+    assert_eq!(b[(0,3)].bg, Color::Reset);
 }
