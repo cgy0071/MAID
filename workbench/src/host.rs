@@ -30,7 +30,15 @@ fn target_hint(kind:&str, screen:&str)->Option<&'static str>{
     let has=|needle:&str| tail.iter().any(|s|s.to_ascii_lowercase().contains(needle));
     let exact=|needle:&str| tail.iter().any(|s|s.trim().eq_ignore_ascii_case(needle));
     let approval=match kind {
-        "agy"=>exact("Run this command?") && has("yes, run command") && has("no, cancel"),
+        "agy"=>{
+            // Newest first: choices and cancellation belong to the current
+            // prompt only when they occur after its most recent question.
+            tail.iter().position(|s|s.trim().eq_ignore_ascii_case("Run this command?")).is_some_and(|i|{
+                let menu=&tail[..i];
+                !menu.iter().any(|s|matches!(s.trim().to_ascii_lowercase().trim_end_matches('.'),"command canceled"|"command cancelled"))
+                && ["yes, run command","no, cancel"].iter().all(|v|menu.iter().any(|s|s.to_ascii_lowercase().contains(v)))
+            })
+        },
         "codex"=>has("allow the maid_receipts mcp server to run tool") && has("allow for this session"),
         _=>false
     };
@@ -46,6 +54,9 @@ fn target_hint(kind:&str, screen:&str)->Option<&'static str>{
 fn hints_are_client_specific_and_leave_ambiguous_output_pending(){
     let agy="Run this command?\n> 1. Yes, run command\n4. No, cancel";
     assert_eq!(target_hint("agy",agy),Some("approval_prompt"));
+    assert_eq!(target_hint("agy",&format!("{agy}\nCommand canceled")),None);
+    assert_eq!(target_hint("agy",&format!("{agy}\nCommand canceled\n{agy}")),Some("approval_prompt"));
+    assert_eq!(target_hint("agy",&format!("{agy}\nRun this command?")),None);
     assert_eq!(target_hint("shell",agy),None);
     assert_eq!(target_hint("agy","Run this command?"),None);
     assert_eq!(target_hint("codex","Allow the maid_receipts MCP server to run tool \"reply\"?\n2. Allow for this session"),Some("approval_prompt"));
