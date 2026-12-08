@@ -21,7 +21,7 @@ impl Body {
         self.label(label);
         let base=if on{self.active()}else if self.color{Style::default().bg(Color::Rgb(18,26,33))}else{Style::default()};
         let lines=wrap(&if value.is_empty(){hint.into()}else{format!("{value}{}",if on{"▏"}else{""})},self.width.saturating_sub(2).max(1));
-        let start=if on{lines.len().saturating_sub(height)}else{0};
+        let start=if on && !value.is_empty(){lines.len().saturating_sub(height)}else{0};
         for i in 0..height{
             let prefix=if on && i==0{"▸ "}else{"│ "};
             let content=lines.get(start+i).map(String::as_str).unwrap_or("");
@@ -97,13 +97,15 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
     let line=|f:&mut Frame,y|f.render_widget(Paragraph::new("─".repeat(area.width as usize)).style(b.muted()),Rect::new(area.x,y,area.width,1));
     let end=area.bottom()-1;
     if area.height>=3{f.render_widget(Paragraph::new(title).style(theme.add_modifier(Modifier::BOLD)),Rect::new(area.x,area.y,area.width,1));}
-    if area.height>=4{line(f,area.y+1);}
+    let title_rows=if area.height>=7{line(f,area.y+1);2}else{1};
     if area.height>=2{line(f,end-1);}
-    let body_y=area.y.saturating_add(2);
+    let body_y=area.y.saturating_add(title_rows);
     let room=usize::from(end.saturating_sub(1).saturating_sub(body_y));
     let first=b.rows.iter().position(|row|row.focus).unwrap_or(0);
     let last=b.rows.iter().rposition(|row|row.focus).unwrap_or(0);
-    let start=(last+1).saturating_sub(room).min(first.saturating_sub(1)).min(b.rows.len().saturating_sub(room));
+    // Keep the field label only if a row remains after the focused content.
+    let anchor=if last-first+1<room{first.saturating_sub(1)}else{last};
+    let start=(last+1).saturating_sub(room).min(anchor).min(b.rows.len().saturating_sub(room));
     for (i,row) in b.rows.iter().skip(start).take(room).enumerate(){
         let y=body_y+i as u16;
         f.render_widget(Paragraph::new(row.line.clone()).style(row.style),Rect::new(area.x,y,area.width,1));

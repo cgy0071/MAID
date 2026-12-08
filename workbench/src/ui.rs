@@ -705,6 +705,16 @@ mod tests{
         assert!(matches!(&a.page,Page::Send(_,_,s,1) if s=="检查缓存"));
         click(&mut a,Path::new("unused"),Click::Cancel).unwrap();assert!(matches!(a.page,Page::Home));
     }
+    #[test]
+    fn eight_row_send_form_keeps_typed_tail_visible() {
+        let mut a=test_app();
+        a.page=Page::Send("a".into(),"b".into(),format!("{} END","word ".repeat(80)),1);
+        let mut t=Terminal::new(TestBackend::new(46,8)).unwrap();
+        t.draw(|f|{draw(f,&mut a);}).unwrap();
+        let text=t.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
+        assert!(text.contains("END"),"typed tail hidden: {text}");
+        assert!(text.contains("[ Send ]"));assert!(text.contains("[ Cancel ]"));
+    }
     #[test]fn project_enter_skips_hidden_conversations(){
         let mut a=test_app();a.selected=Node::Project(0);a.wins[0].visible=false;
         key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),Path::new("unused"),1).unwrap();
