@@ -50,6 +50,24 @@ fn hints_are_client_specific_and_leave_ambiguous_output_pending(){
     assert_eq!(target_hint("pi","Please explain model_not_found"),None);
 }
 
+fn receipt_command(kind: &str, exe: &Path, task: &str) -> String {
+    let path = exe.to_string_lossy();
+    if kind == "pi" {
+        let quoted = path.replace('\\', "/").replace('\'', "'\\''");
+        format!("use the bash tool: '{quoted}' reply {task} 'SUMMARY'")
+    } else {
+        let quoted = path.replace('\'', "''");
+        format!("run in PowerShell: & '{quoted}' reply {task} 'SUMMARY'")
+    }
+}
+
+#[test]
+fn receipt_paths_are_quoted_for_the_target_shell() {
+    let exe = Path::new(r"D:\A B\it's here\maid.exe");
+    assert!(receipt_command("pi", exe, "abc").contains(r"'D:/A B/it'\''s here/maid.exe' reply abc"));
+    assert!(receipt_command("agy", exe, "abc").contains(r"& 'D:\A B\it''s here\maid.exe' reply abc"));
+}
+
 impl Hub{
  fn db(&self)->Result<&rusqlite::Connection>{self.db.as_ref().context("Task registry unavailable")}
  fn pump(&mut self)->Result<()>{
@@ -68,8 +86,8 @@ impl Hub{
                 e.session.input(format!("{}\r",body.replace("{task_id}",&task)).as_bytes())
             }else{
                 let exe=std::env::current_exe()?;
-                let path=exe.to_string_lossy().replace('\'',"''");
-                e.session.prompt(&format!("{body} [MAID task {task}. When finished, run in PowerShell: & '{path}' reply {task} 'SUMMARY' (replace SUMMARY with your result).]"))
+                let receipt=receipt_command(&e.info.kind,&exe,&task);
+                e.session.prompt(&format!("{body} [MAID task {task}. When finished, {receipt} (replace SUMMARY with your result as one quoted argument).]"))
             };
             if delivery.is_err(){db.execute("UPDATE tasks SET status='failed' WHERE task_id=?",[task])?;}
         }
