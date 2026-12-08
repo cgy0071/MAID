@@ -6,14 +6,14 @@ English | [Chinese](README.zh-CN.md)
 
 When juggling multiple coding or research projects, you should not have to hop across a dozen terminals to track what each AI changed. MAID offers two modes that work independently or together:
 
-- **Windows Native Terminal Workbench (v0.4.0, start here)**: a fast single-binary Rust TUI. Extract and run with **no Python, AWO, or Herdr required** to manage a pinned secretary, multiple projects, and persistent background sessions.
+- **Windows Native Terminal Workbench (v0.4.1, start here)**: a fast single-binary Rust TUI. Extract and run with **no Python, AWO, or Herdr required** to manage a pinned secretary, multiple projects, and persistent background sessions.
 - **Optional Python CLI & AWO Workflows**: for **read-only knowledge study** ([study](docs/study.md)), **draft-first approval gates**, and **independent review with evidence IDs**, paired with a compatible backend such as [AWO](https://github.com/cgy0071/agent-workflow-orchestrator).
 
 ---
 
-## 1. Windows Native Terminal Workbench (v0.4.0)
+## 1. Windows Native Terminal Workbench (v0.4.1)
 
-Download `MAID-0.4.0-windows-x64.zip` from [GitHub Releases (v0.4.0)](https://github.com/cgy0071/MAID/releases/tag/v0.4.0):
+Download `MAID-0.4.1-windows-x64.zip` from [GitHub Releases (v0.4.1)](https://github.com/cgy0071/MAID/releases/tag/v0.4.1):
 
 1. **Extract the full ZIP** and double-click `maid.exe` (or run `maid.exe --demo` for isolated examples and `maid.exe --pty-smoke` for a local terminal self-check).
 2. Choose **Local Shell** to try multi-window orchestration immediately without Python, AWO, Herdr, or a model account, or launch installed Codex CLI, Claude Code, or Antigravity CLI clients directly.
@@ -23,7 +23,7 @@ Download `MAID-0.4.0-windows-x64.zip` from [GitHub Releases (v0.4.0)](https://gi
 
 The workbench uses a minimal **3-object split layout** (pinned Secretary, Projects, and Conversations). Main panels show only data and controls, while contextual key hints live in a dedicated 1-line footer that updates with focus:
 
-![MAID v0.4.0 Windows Native Terminal Workbench live screenshot](docs/images/workbench-overview.png)
+![MAID v0.4.1 Windows Native Terminal Workbench live screenshot](docs/images/workbench-overview.png)
 
 When you open a conversation, the **left sidebar stays open by default**, and three border styles keep MAID controls unmistakable from live terminal output:
 - **Management & preview**: cool cyan rounded thin border with a subtle slate tint, separated from output by `-- Terminal preview --`.
@@ -32,11 +32,13 @@ When you open a conversation, the **left sidebar stays open by default**, and th
 
 ### Key capabilities
 
-- **Persistent background host**: live sessions keep running after you close the workbench; reopening or connecting a second frontend reattaches seamlessly with single-writer lease protection.
+- **Persistent background host with version auto-upgrade**: live sessions keep running after you close the workbench; reopening or connecting a second frontend reattaches seamlessly with single-writer lease protection. Newer frontends automatically replace idle older hosts on launch, and idle background hosts exit automatically.
+- **Truecolor inheritance and responsive pane sizing**: child clients inherit frontend truecolor preference and resize cleanly to the live conversation pane with smooth scrolling.
+- **Unified 3-section forms with concrete examples**: Secretary setup, New conversation, Edit role & task, Transfer role, and Send task share a clean `title -> distinct input wells (with example placeholders) -> bottom action bar` layout.
 - **Free secretary folder selection**: press `S` to configure the secretary; cycle between the recommended folder and registered projects with `Left/Right`, or press `Enter` to browse any folder (`[Use this folder]`, `.. (Parent folder)`, `.. (Drives)`, and `Ctrl+L` address input).
 - **Click-to-dispatch tasks with automatic reply return**: click `[Send task]`, click any writable target in the left sidebar, and send messages with `{task_id}` auto-substitution and busy-window queueing. When the target runs `maid reply <task_id> <summary>`, the summary returns to the source window (`Reply: ...`) and highlights `!1` without injecting text into the source prompt.
 - **Roles and cross-project handoff**: press `Alt+E` to edit `Role`, `Task`, and `Handoff note`; press `Alt+T` to transfer them across projects to an existing or newly created window (refusing silent overwrites).
-- **Read-only attach and safety confirmations**: press `A` to attach external conversations read-only (`[Unbind]` vs native `[Close]`), press `Delete` with confirmation, and press `?` to inspect shortcuts and the active `projects.json` index path.
+- **Read-only attach and explicit confirmations**: press `A` to attach external conversations read-only (`[Unbind]` vs native `[Close]`), press `Delete` with explicit `Confirm / Cancel` actions, and press `?` to inspect shortcuts and the active `projects.json` index path.
 
 ### Shortcuts
 
