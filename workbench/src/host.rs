@@ -36,8 +36,14 @@ impl Hub{
         if let Some((task,body))=pending{
             db.execute("UPDATE tasks SET status='sent' WHERE task_id=?",[&task])?;
             e.ready=false;
-            let line=if e.info.kind=="shell"{body.replace("{task_id}",&task)}else{format!("{body} [Task {task}; reply with maid reply {task} SUMMARY]")};
-            if e.session.input(format!("{line}\r").as_bytes()).is_err(){db.execute("UPDATE tasks SET status='failed' WHERE task_id=?",[task])?;}
+            let delivery=if e.info.kind=="shell"{
+                e.session.input(format!("{}\r",body.replace("{task_id}",&task)).as_bytes())
+            }else{
+                let exe=std::env::current_exe()?;
+                let path=exe.to_string_lossy().replace('\'',"''");
+                e.session.prompt(&format!("{body} [MAID task {task}. When finished, run in PowerShell: & '{path}' reply {task} 'SUMMARY' (replace SUMMARY with your result).]"))
+            };
+            if delivery.is_err(){db.execute("UPDATE tasks SET status='failed' WHERE task_id=?",[task])?;}
         }
     }Ok(())
  }

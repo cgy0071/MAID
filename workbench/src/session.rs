@@ -13,12 +13,13 @@ fn geometry(rows: u16, cols: u16) -> PtySize {
 }
 
 /// Only this process's terminals are managed. No enumeration or attachment to external windows.
+enum Input { Raw(Vec<u8>), Prompt(Vec<u8>) }
 pub struct Session {
     pub parser: Arc<Mutex<vt100::Parser>>,
     pub(crate) generation: Arc<std::sync::atomic::AtomicU64>,
     master: Box<dyn MasterPty + Send>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
-    tx: SyncSender<Vec<u8>>,
+    tx: SyncSender<Input>,
     #[cfg(windows)]
     job: Option<job::Job>,
 }
@@ -72,7 +73,7 @@ impl Session {
         let state = Arc::clone(&parser);
         let generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let rev = Arc::clone(&generation);
-        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(128);
+        let (tx, rx) = mpsc::sync_channel::<Input>(128);
         // The guard owns the child before we attempt to create fallible threads.
         let session = Self {
             parser, generation, master: pair.master, child: Mutex::new(child), tx,
@@ -97,7 +98,13 @@ impl Session {
         })?;
         thread::Builder::new().name("maid-pty-input".into()).spawn(move || {
             while let Ok(chunk) = rx.recv() {
-                if writer.write_all(&chunk).and_then(|_| writer.flush()).is_err() { break; }
+                let (bytes,submit)=match chunk {Input::Raw(bytes)=>(bytes,false),Input::Prompt(bytes)=>(bytes,true)};
+                if writer.write_all(&bytes).and_then(|_| writer.flush()).is_err() { break; }
+                if submit {
+                    // Burst-aware clients treat Enter in the text burst as a pasted newline.
+                    thread::sleep(std::time::Duration::from_millis(180));
+                    if writer.write_all(b"\r").and_then(|_|writer.flush()).is_err(){break}
+                }
             }
         })?;
         Ok(session)
@@ -114,8 +121,14 @@ impl Session {
     }
 
     pub fn input(&self, bytes: &[u8]) -> Result<()> {
+        self.enqueue(Input::Raw(bytes.to_vec()))
+    }
+
+    pub fn prompt(&self, text:&str)->Result<()> { self.enqueue(Input::Prompt(text.as_bytes().to_vec())) }
+
+    fn enqueue(&self, input:Input)->Result<()> {
         if !self.alive() { anyhow::bail!("Session has exited"); }
-        self.tx.try_send(bytes.to_vec()).map_err(|e| match e {
+        self.tx.try_send(input).map_err(|e| match e {
             mpsc::TrySendError::Full(_) => anyhow!("Session input is busy; retry"),
             mpsc::TrySendError::Disconnected(_) => anyhow!("Session input has closed"),
         })
