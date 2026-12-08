@@ -122,7 +122,7 @@ fn main() -> Result<()> {
         Some("--pty-smoke") => smoke(),
         Some("--workspace") => browse(&rows(&std::fs::read_to_string(args.next().ok_or_else(|| anyhow::anyhow!("Missing JSON path"))?)?)?),
         Some("--version"|"-V")=>{println!("MAID {}",env!("CARGO_PKG_VERSION"));Ok(())},
-        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\\nmaid [--demo | --index FILE] [--roles-db FILE]\\nmaid --pty-smoke | --version\\nmaid reply TASK_ID SUMMARY (inside the receiving session)\\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
+        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --pty-smoke | --version\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
         first => {
             let mut rest: Vec<_> = first.map(String::from).into_iter().chain(args).collect();
             if let Some(command)=rest.first(){if !command.starts_with("-") || command=="--thread"{return startup::legacy(&env::current_exe()?, &rest);}}
