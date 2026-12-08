@@ -19,6 +19,11 @@ impl App {
         v.push(Node::AddProject);v
     }
     fn window(&self)->Option<usize>{match self.selected{Node::Window(i)=>Some(i),Node::Secretary=>self.wins.iter().rposition(|w|w.secretary && w.alive),_=>None}}
+    fn secretary_setup(&mut self){
+        let(p,c)=load_secretary(&self.state,&self.index,&self.clients);
+        self.folder_choices=secretary_choices(&self.index,&self.projects,&p);
+        self.page=Page::Setup(p,c,false);
+    }
     fn project(&self)->Option<usize>{match self.selected{Node::Project(p)=>Some(p),Node::Window(i)=>Some(self.wins[i].p),_=>None}}
     fn targets(&self,i:usize)->Vec<usize>{self.wins.iter().enumerate().filter(|(j,w)|*j!=i && !w.secretary && w.visible && w.alive).map(|(j,_)|j).collect()}
     fn top_scroll(&self)->bool{matches!(self.selected,Node::Project(_)) || self.window().is_some_and(|i|self.wins[i].external.is_some())}
@@ -72,6 +77,7 @@ fn actions(page:&Page, node:Node, save:bool, typing:bool, writable:bool)->&'stat
     match page {
         Page::Home=>match node {
             Node::AddProject=>&[("Enter","Add project"),("?","Help")],
+            Node::Secretary if !writable=>&[("Enter","Setup"),("P","Project"),("?","Help")],
             Node::Secretary=>&[("S","Setup"),("P","Project"),("Enter","Open"),("?","Help")],
             Node::Project(_)=>&[("N","New"),("A","Attach"),("Delete","Remove"),("?","Help")],
             Node::Window(_)=>&[("Enter","Open"),("Alt+E","Role"),("Alt+T","Transfer"),("Delete","Close/unbind")],
@@ -413,11 +419,11 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             K::Char('q'|'Q')=>return Ok(false),K::Char('?')=>a.page=Page::Help,
             K::Up|K::Down=>{let nodes=a.tree();let i=nodes.iter().position(|n|n==&a.selected).unwrap_or(0);a.navigate(nodes[if k.code==K::Up{i.saturating_sub(1)}else{(i+1).min(nodes.len()-1)}])},
             k if k==K::Char('p') || k==K::Char('P') || (k==K::Enter && a.selected==Node::AddProject)=>a.page=folder(a.project().map(|p|a.projects[p].1.clone()).unwrap_or(std::env::current_dir()?))?,
-            K::Enter=>if w.is_some(){a.typing=false;a.scroll=0;a.page=Page::Conversation}else if let Some(p)=a.project(){if let Some(i)=a.wins.iter().position(|v|v.p==p){a.navigate(Node::Window(i));a.page=Page::Conversation}else{a.note="Press N to create the first conversation.".into()}}else{a.note="Secretary is not running. Press S for setup.".into()},
+            K::Enter=>if w.is_some(){a.typing=false;a.scroll=0;a.page=Page::Conversation}else if let Some(p)=a.project(){if let Some(i)=a.wins.iter().position(|v|v.p==p && v.visible && !v.secretary){a.navigate(Node::Window(i));a.page=Page::Conversation}else{a.note="Press N to create the first conversation.".into()}}else{a.secretary_setup()},
             K::Char('a'|'A') if a.project().is_some()=>{let p=a.project().unwrap();let rows=external::list(&a.state,&a.projects[p].1)?;a.page=Page::Attach(0,rows)},
             K::Delete|K::Char('x'|'X')=>{if let Some(i)=w{a.page=Page::ConfirmX(if a.wins[i].external.is_some(){format!("Unbind {}? The external client remains open.",a.wins[i].name)}else{format!("Close {}? Its process will end.",a.wins[i].name)},false);}else if let Some(p)=a.project(){a.page=Page::ConfirmX(format!("Remove {} from index? Files stay on disk.",a.projects[p].0),false);}},
 
-            K::Char('s'|'S')=>{let(p,c)=load_secretary(&a.state,&a.index,&a.clients);a.folder_choices=secretary_choices(&a.index,&a.projects,&p);a.page=Page::Setup(p,c,false)},
+            K::Char('s'|'S')=>a.secretary_setup(),
             K::Char('n'|'N') if a.project().is_some()=>a.page=Page::New(0),
             K::Char('e'|'E') if k.modifiers==Mod::ALT && w.is_some()=>{a.original=ledger::snapshot(db,&a.wins[w.unwrap()].id)?;a.page=Page::Edit(a.original.clone(),0)},
             K::Char('t'|'T') if k.modifiers==Mod::ALT && w.is_some()=>{let i=w.unwrap();a.original=ledger::snapshot(db,&a.wins[i].id)?;ensure!(a.original.iter().any(|v|!v.is_empty()),"Assign a role or task with Alt+E first");a.page=Page::Transfer(0)},
@@ -645,7 +651,12 @@ mod tests{
         assert!(!content.contains("old terminal frame"));
         assert!(!content.contains("[Send task]"));assert!(!content.contains("[Close]"));
         key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),Path::new("unused"),1).unwrap();
-        assert!(matches!(a.page,Page::Home));
+        assert!(matches!(a.page,Page::Setup(..)));
+    }
+    #[test]fn project_enter_skips_hidden_conversations(){
+        let mut a=test_app();a.selected=Node::Project(0);a.wins[0].visible=false;
+        key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),Path::new("unused"),1).unwrap();
+        assert!(matches!(a.page,Page::Home));assert_eq!(a.selected,Node::Project(0));
     }
     #[test]fn modal_captures_focus_and_enter_cancels_removal(){
         let mut a=test_app();a.selected=Node::Project(0);
