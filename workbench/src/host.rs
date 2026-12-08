@@ -17,6 +17,24 @@ pub struct Info {pub id:String,pub cwd:String,pub kind:String,pub name:String,pu
 #[derive(Debug,Serialize,Deserialize)]
 pub struct Snapshot{pub data:Vec<u8>,pub rows:u16,pub cols:u16,pub scroll:usize,pub generation:u64}
 struct Entry{ready:bool,token:String,info:Info,session:Session,writer:Option<u64>}
+
+// DSH can print a launcher notice well before its interactive editor exists.
+// An explicit Ready is still required; this predicate can only delay delivery.
+fn dsh_editor_visible(screen:&str)->bool{
+    screen.lines().any(|line|{
+        let row=line.trim();
+        ["│","┃"].iter().any(|edge|row.strip_prefix(edge).and_then(|s|s.strip_suffix(edge))
+            .is_some_and(|s|s.trim_start().starts_with('❯')))
+    })
+}
+
+#[test]
+fn dsh_launcher_is_not_a_task_destination_until_the_editor_is_visible(){
+    assert!(!dsh_editor_visible(""));
+    assert!(!dsh_editor_visible("[dsh-tui] note: the profile is already v0.19.0"));
+    assert!(!dsh_editor_visible("❯ shell prompt"));
+    assert!(dsh_editor_visible("╭────────╮\n│ ❯ 说点什么，或输入 / 看命令… │\n╰────────╯"));
+}
 #[derive(Default)]
 struct Hub{db:Option<rusqlite::Connection>,state:String,entries:BTreeMap<String,Entry>,next:u64}
 const MAX:usize=4*1024*1024;
@@ -96,6 +114,10 @@ impl Hub{
         use rusqlite::OptionalExtension;
         let pending:Option<(String,String)>=db.query_row("SELECT task_id,body FROM tasks WHERE to_window=?1 AND status='queued' AND NOT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND status='sent') ORDER BY rowid LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((task,body))=pending{
+            if e.info.kind=="dsh" {
+                let Ok(p)=e.session.parser.try_lock() else{continue};
+                if !dsh_editor_visible(&p.screen().contents()){continue}
+            }
             // An Enter intended to submit a task must not confirm Pi's trust dialog.
             if e.info.kind=="pi" {
                 let Ok(p)=e.session.parser.try_lock() else {continue};
@@ -134,6 +156,10 @@ impl Hub{
      if t["status"]=="queued" && awaiting.contains(&e.info.id){t["target_hint"]=json!("previous_receipt");continue}
      if t["status"]=="queued" && e.writer.is_some(){t["target_hint"]=json!("input_held");continue}
      if !matches!(e.info.kind.as_str(),"codex"|"agy"|"pi"|"opencode"|"dsh") {continue}
+     if t["status"]=="queued" && e.info.kind=="dsh" && e.ready {
+         if e.session.parser.try_lock().ok().is_some_and(|p|!dsh_editor_visible(&p.screen().contents())){t["target_hint"]=json!("waiting_for_editor")}
+         continue
+     }
      if t["status"]=="queued" && e.info.kind!="pi" {continue}
      let hint=*hints.entry(&e.info.id).or_insert_with(||{
          let parser=e.session.parser.try_lock().ok()?;
