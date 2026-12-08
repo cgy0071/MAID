@@ -174,8 +174,13 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         if let Some(i)=w{for t in a.envelopes.iter().filter(|t|t["to"]==a.wins[i].id || t["from"]==a.wins[i].id).take(2){
             let label=if t["from"]==a.wins[i].id && t["status"]=="done" && t["auto"]==true{format!("Reply: {}",t["summary"].as_str().unwrap_or(""))}
             else{match t["status"].as_str(){
+                Some("queued") if t["target_hint"]=="project_trust"=>{
+                    let dst=destination(a,t["to"].as_str().unwrap_or(""));
+                    format!("Queued: open {dst} to choose project trust, then mark ready.")
+                },
                 Some("queued")=>"Queued: waiting for the target to be ready.".into(),
                 Some("sent")=>{let dst=a.wins.iter().find(|w|t["to"]==w.id).map(|w|destination(a,&w.id)).unwrap_or_else(||"target window".into());match t["target_hint"].as_str(){
+                    Some("project_trust")=>format!("Open {dst}: Pi is asking whether to trust this folder."),
                     Some("approval_prompt")=>format!("Open {dst}: the client is asking for approval."),
                     Some("model_error")=>format!("Open {dst}: the client reports model_not_found."),
                     _=>format!("Awaiting receipt from {dst}.")

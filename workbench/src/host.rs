@@ -34,7 +34,8 @@ fn target_hint(kind:&str, screen:&str)->Option<&'static str>{
         "codex"=>has("allow the maid_receipts mcp server to run tool") && has("allow for this session"),
         _=>false
     };
-    if approval {Some("approval_prompt")}
+    if kind=="pi" && exact("Trust project folder?") && has("do not trust (this session only)") {Some("project_trust")}
+    else if approval {Some("approval_prompt")}
     else if kind=="pi" && tail.iter().any(|s|s.trim_start().to_ascii_lowercase().starts_with("error") && s.contains("model_not_found")) {Some("model_error")}
     else {None}
 }
@@ -78,6 +79,11 @@ impl Hub{
         use rusqlite::OptionalExtension;
         let pending:Option<(String,String)>=db.query_row("SELECT task_id,body FROM tasks WHERE to_window=?1 AND status='queued' AND NOT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND status='sent') ORDER BY rowid LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((task,body))=pending{
+            // An Enter intended to submit a task must not confirm Pi's trust dialog.
+            if e.info.kind=="pi" {
+                let Ok(p)=e.session.parser.try_lock() else {continue};
+                if target_hint("pi",&p.screen().contents())==Some("project_trust"){e.ready=false;continue}
+            }
             db.execute("UPDATE tasks SET status='sent' WHERE task_id=?",[&task])?;
             e.ready=false;
             let delivery=if e.info.kind=="codex"{
@@ -98,7 +104,7 @@ impl Hub{
  match op{
  "tasks"=>{let mut query=self.db()?.prepare("SELECT task_id,from_window,to_window,auto_return,status,reply_summary FROM tasks ORDER BY rowid DESC LIMIT 256")?;
  let mut items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;for t in &mut items{
-     if t["status"]=="sent" {if let Some(e)=t["to"].as_str().and_then(|id|self.entries.get(id)){
+     if t["status"]=="sent" || t["status"]=="queued" {if let Some(e)=t["to"].as_str().and_then(|id|self.entries.get(id)){
        if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi"){if let Ok(p)=e.session.parser.try_lock(){
          if let Some(hint)=target_hint(&e.info.kind,&p.screen().contents()){t["target_hint"]=json!(hint)}
        }}
