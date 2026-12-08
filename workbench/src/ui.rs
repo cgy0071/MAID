@@ -254,8 +254,10 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     if form_field(&a.page).is_some(){if a.save_focus{for t in &mut text{if t.starts_with("> "){t.replace_range(..2,"  ");}}}text.push(format!("{} [ Save / Confirm ]",field(a.save_focus)));}
     let mut offset=0;
-    if w.is_some() && matches!(a.page,Page::Home|Page::Conversation){
-        let mut x=0;for (label,action) in [("[Send task]",Click::SendTask),("[Open]",Click::Open),("[Role]",Click::Role),("[Transfer]",Click::Transfer),("[Close]",Click::Close),("[Ready]",Click::Ready)]{
+    if let Some(i)=w.filter(|_|matches!(a.page,Page::Home|Page::Conversation)){
+        let external=a.wins[i].external.is_some();
+        let mut x=0;for (label,action) in [("[Send task]",Click::SendTask),("[Open]",Click::Open),("[Role]",Click::Role),("[Transfer]",Click::Transfer),(if external{"[Unbind]"}else{"[Close]"},Click::Close),("[Ready]",Click::Ready)]{
+            if action==Click::Ready && (external || !a.wins[i].alive){continue}
             let n=label.len() as u16;if n>inside.width{continue}if x+n>inside.width{x=0;offset+=1;}if offset>=inside.height.saturating_sub(1){break}
             let rect=Rect::new(inside.x+x,inside.y+offset,n,1);f.render_widget(Paragraph::new(label).style(themed(a.color,Color::Cyan)),rect);a.buttons.push((rect,action));x+=n+1;
         }offset+=1;
