@@ -4,6 +4,10 @@ Open the MAID repository's Releases page and choose the Windows workbench ZIP (n
 
 Choose **+ Add project**, pick a folder and open a **Local Shell** with **N**. Enter opens the conversation read-only; Enter again enables typing. Ctrl+] releases input. Esc returns to the tree. Closing the frontend leaves active sessions in the local host; reopening the same installation reconnects. Press ? for help.
 
+**Secretary and session controls.** Select Secretary and press Enter: if the secretary is running, its conversation opens read-only; otherwise, its setup opens. Closing a native conversation (**Close**) ends its process. Unlinking an external window (**Unbind**) leaves that client open; use **A** on its project to attach it again. **Delete** on a project removes only its listing and keeps its files.
+
+The confirmation dialog starts on **Cancel**. Enter alone cancels. To proceed, click the named action (**Close**, **Unbind** or **Remove**), or select it with Left/Right and press Enter.
+
 For a separate sample workspace use `maid --demo`. It keeps its sample projects beside the executable in maid-demo-data. Ordinary first launch creates maid-data unless you explicitly configure another index. Keep the installation in a private user-writable directory. Close sessions before removing the workbench; back up your local data before changing versions.
 
 **Try a round trip.** Create two Local Shell conversations in the demo. Select the first, click Send task, choose the second, enable Auto-return, and enter exactly `maid reply {task_id} demo-ok`. Confirm Send. The receiving shell runs that command and the source sees the returned summary. Use synthetic shells: text sent to a shell is an executable command. A locked destination waits; a partially typed command must not be interrupted. `maid --pty-smoke` checks the terminal without a model.

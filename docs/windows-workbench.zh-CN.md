@@ -4,6 +4,10 @@
 
 选「+ Add project」添加目录，按 N 新建 Local Shell。Enter 打开只读会话，再按 Enter 开始输入，Ctrl+] 交还输入权，Esc 返回左栏。关闭前端不会关闭正在运行的会话；从同一安装目录重开即可找回。按 ? 查看帮助。
 
+**秘书与会话。** 选中 Secretary，按 Enter：秘书运行时会打开只读对话，未运行时会打开设置。**Close** 会结束本机会话的进程；**Unbind** 只解除外部窗口与 MAID 的关联，原客户端继续运行。要重新接入，选中项目后按 **A**。在项目上按 **Delete** 只移除登记，磁盘文件保留。
+
+确认弹窗默认选中 **Cancel（取消）**，直接按 Enter 就会取消。要执行操作，请点击 **Close（关闭）**、**Unbind（解绑）** 或 **Remove（移除）**，也可以用左右键选中所需按钮，再按 Enter。
+
 用 `maid --demo` 打开独立示例。示例数据保存在程序旁的 maid-demo-data；普通首次启动默认在 maid-data 建空项目索引。将程序放在个人可写目录；升级前备份数据，卸载前先关闭活动会话。
 
 **试一次任务回执：**在示例里建两个 Local Shell，从第一个点 Send task，选第二个，开启 Auto-return，内容填 `maid reply {task_id} demo-ok`，确认发送。第二个 Shell 执行后，第一个会话便能看到摘要。只用练习 Shell 测试：发给 Shell 的文字会被当作命令执行。另一前端正在输入时任务会等待。也可运行 `maid --pty-smoke` 单独验证终端。
