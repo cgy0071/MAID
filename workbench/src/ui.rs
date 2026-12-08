@@ -1,3 +1,4 @@
+#[path="forms.rs"] mod forms;
 use crate::{ledger, projects, external, host::{Host, Info}};
 use anyhow::{ensure, Context, Result};
 use crossterm::{event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode as K, KeyEvent, KeyEventKind, KeyModifiers as Mod, MouseEventKind}, execute, terminal::*};
@@ -10,7 +11,7 @@ struct Win { p:usize, name:String, id:String, role:String, alive:bool, secretary
 #[derive(PartialEq)]
 enum ConfirmTarget { Conversation(String), Project(String,PathBuf) }
 enum Page { Send(String,String,String,usize), Home, Conversation, Help, Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool), ConfirmX(String, bool, ConfirmTarget), Attach(usize,Vec<external::Row>), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,Confirm,Cancel}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{Field(usize),NewTarget,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,Confirm,Cancel}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 fn destination(a:&App,id:&str)->String{a.wins.iter().find(|w|w.id==id).map(|w|format!("{} / {}",if w.secretary{"Global"}else{&a.projects[w.p].0},w.name)).unwrap_or_else(||"No available window".into())}
 struct App { launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
@@ -207,19 +208,17 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         inside.height-=1;
         f.render_widget(Paragraph::new(a.note.as_str()).style(themed(a.color,Color::Yellow)),Rect::new(inside.x,inside.y+inside.height,inside.width,1));
     }
+    if forms::render(f,a,inside){
+        footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,false),a.color);
+        return (inner,shown)
+    }
     let mut text=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Send(_,id,msg,j)=>{text.push("Send task".into());text.push(format!("{} To: {}",field(*j==0),destination(a,id)));text.push(format!("{} Task / Message: {}",field(*j==1),msg));text.push(format!("{} [ Use task ]",field(*j==2)));text.push(format!("{} [ Use handoff note ]",field(*j==3)));text.push(format!("{} Auto-return: [{}]",field(*j==4),if a.auto_return{"on"}else{"off"}));text.push(format!("{} [ Send ]",field(*j==5)));}
         Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Up / Down: select a project or conversation.","N: start a client in the selected project.","P: browse and register a folder. S: configure secretary.","Enter: view conversation (read only).","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: attach read-only external conversations. Delete: close, unbind or remove.","Conversations open beside the project tree. Ctrl+B hides or shows it; Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Ready: confirm the target is at an empty idle prompt to release one queued task.","Wheel or PgUp/PgDn: scroll conversation.","Read only: Enter to type. Ctrl+] returns to read only.","Esc: return. Q: quit from home."].map(String::from));},
-        Page::New(j)=>{text.extend(["New conversation".into(),format!("> Client: {}",choices(&a.clients,*j))]);},
-        Page::Setup(dir,c,on_client)=>{let i=remember_folder(&mut a.folder_choices,dir);text.extend(["Secretary setup".into(),picker(if i==0{"Working folder (recommended)"}else{"Working folder"},!*on_client,&dir.display().to_string(),i,a.folder_choices.len()),format!("{} Client: {}",field(*on_client),choices(&a.clients,*c))]);}
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
-        Page::SecPath(value,_,_)=>{text.extend(["Folder address".into(),format!("> {value}_")]);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
-        Page::Edit(vals,j)=>{text.push("Edit role and task".into());for(n,label) in ["Role","Task","Handoff note"].iter().enumerate(){text.push(format!("{} {}: {}",if n==*j{">"}else{" "},label,vals[n]))}}
-        Page::Transfer(j)=>{text.push("Transfer role".into());for(k,v)in ["Role","Task","Handoff"].iter().zip(&a.original){text.push(format!("{}: {}",k,v));}if let Some(i)=w{let targets=a.targets(i);if let Some(t)=targets.get(*j){text.push(picker("To",true,&format!("{} / {}",a.projects[a.wins[*t].p].0,a.wins[*t].name),*j,targets.len()));}}},
-        Page::TransferNew(p,c,field)=>{text.push("Create destination and transfer".into());for(k,v)in ["Role","Task","Handoff"].iter().zip(&a.original){text.push(format!("{}: {}",k,v));}text.push(picker("Project",!*field,&a.projects[*p].0,*p,a.projects.len()));text.push(format!("{} Client: {}",if *field{">"}else{" "},choices(&a.clients,*c)));}
+        Page::Send(..)|Page::New(..)|Page::Setup(..)|Page::Edit(..)|Page::Transfer(..)|Page::TransferNew(..)|Page::SecPath(..)=>unreachable!(),
         Page::Attach(j,rows)=>{text.push("Attach an external conversation | read only".into());if rows.is_empty(){text.push("No adapter has shared any conversations for this project.".into());}for(i,v)in rows.iter().enumerate().skip(j.saturating_sub(2)).take(10){text.push(format!("{} {} | {} | {}",if i==*j{">"}else{" "},v.name,v.status,if v.claimed{"attached"}else{"available"}));}}
         Page::ConfirmX(..)=>unreachable!(),
         Page::Conversation=>screen=w.is_some(),
@@ -262,7 +261,6 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             }};text.push(label);
         }}
     }
-    if form_field(&a.page).is_some(){if a.save_focus{for t in &mut text{if t.starts_with("> "){t.replace_range(..2,"  ");}}}text.push(format!("{} [ Save / Confirm ]",field(a.save_focus)));}
     let mut offset=0;
     if let Some(i)=w.filter(|_|matches!(a.page,Page::Home|Page::Conversation)){
         let external=a.wins[i].external.is_some();
@@ -275,10 +273,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     for t in text{let style=if t.starts_with("> "){if a.color{Style::default().fg(Color::White).bg(Color::Rgb(43,79,91)).add_modifier(Modifier::BOLD)}else{Style::default().add_modifier(Modifier::REVERSED)}}else{themed(a.color,Color::White)};let par=Paragraph::new(t.clone()).style(style).wrap(Wrap{trim:false});let count=(Line::from(t.as_str()).width().div_ceil(inside.width.max(1) as usize).max(1)) as u16;
         let height=count.min(inside.height.saturating_sub(offset));if height==0{break}
         let rect=Rect::new(inside.x,inside.y+offset,inside.width,height);
-        let name=t.trim_start_matches(['>',' ']);
-        let action=if form_field(&a.page).is_some() && name=="[ Save / Confirm ]"{Some(Click::Submit)}else if matches!(a.page,Page::Send(..)){match name{
-            v if v.starts_with("To: ")=>Some(Click::Target),v if v.starts_with("Task / Message: ")=>Some(Click::Message),"[ Use task ]"=>Some(Click::ImportTask),"[ Use handoff note ]"=>Some(Click::ImportNote),v if v.starts_with("Auto-return:")=>Some(Click::Auto),"[ Send ]"=>Some(Click::Submit),_=>None}}else{None};
-        if let Some(action)=action{a.buttons.push((rect,action));}f.render_widget(par,rect);offset+=height;}
+        f.render_widget(par,rect);offset+=height;}
     if screen {
         if !full && inside.height.saturating_sub(offset)>=2{
             let width=usize::from(inside.width);
@@ -305,7 +300,6 @@ fn step(i:usize,n:usize,k:K)->usize {
 }
 fn choices(values:&[String],i:usize)->String{values.iter().enumerate().map(|(j,v)|if i==j{format!("[{v}]")}else{v.clone()}).collect::<Vec<_>>().join("  ")}
 fn field(active:bool)->&'static str{if active{">"}else{" "}}
-fn picker(field_name:&str,active:bool,value:&str,i:usize,n:usize)->String{format!("{} {}: < {} > ({}/{})",field(active),field_name,value,if n==0{0}else{i+1},n)}
 fn form_field(p:&Page)->Option<(usize,usize)>{match p{Page::Setup(_,_,b)|Page::TransferNew(_,_,b)=>Some((*b as usize,2)),Page::New(_)|Page::Transfer(_)=>Some((0,1)),Page::Edit(_,i)=>Some((*i,3)),_=>None}}
 #[derive(Debug,PartialEq)]
 enum Browse { Stay, Move(usize), Open(PathBuf), Drives, Use }
@@ -332,11 +326,18 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         match action {Click::Confirm=>*yes=true,Click::Cancel=>*yes=false,_=>return Ok(())}
         key(a,KeyEvent::new(K::Enter,Mod::NONE),db,1)?;return Ok(())
     }
+    if action==Click::Cancel {key(a,KeyEvent::new(K::Esc,Mod::NONE),db,1)?;return Ok(())}
+    if let Click::Field(i)=action{
+        a.save_focus=false;
+        match &mut a.page{Page::Setup(_,_,b)|Page::TransferNew(_,_,b)=>*b=i==1,Page::Edit(_,j)=>*j=i,_=>{}}
+        return Ok(())
+    }
+    if action==Click::NewTarget{a.save_focus=false;key(a,KeyEvent::new(K::Char('n'),Mod::NONE),db,1)?;return Ok(())}
     if action==Click::Ready{let i=a.window().context("Select a native conversation")?;a.host.ready(&a.wins[i].id)?;a.note="Window marked idle for the next queued task".into();return Ok(())}
     if let Page::Send(_,_,_,j)=&mut a.page{
         *j=match action{Click::Target=>0,Click::Message=>1,Click::ImportTask=>2,Click::ImportNote=>3,Click::Auto=>4,Click::Submit=>5,_=>return Ok(())};
         if *j<2{return Ok(())}
-    }else if action==Click::Submit{a.save_focus=true;}
+    }else if action==Click::Submit{a.save_focus=form_field(&a.page).is_some();}
     else if action!=Click::SendTask && matches!(a.page,Page::Conversation){
         if action==Click::Open{return Ok(())}
         if a.typing{let i=a.window().context("No active conversation")?;a.host.release(&a.wins[i].id)?;a.typing=false;}
@@ -388,7 +389,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     match &mut a.page {
         Page::Send(src,dst,msg,j)=>{match k.code{
             K::Up|K::Down|K::Tab|K::BackTab=>*j=step(*j,6,k.code),
-            K::Left|K::Right if *j==0=>{let ids:Vec<_>=a.wins.iter().filter(|v|v.visible && v.alive && v.external.is_none() && v.id!=*src).map(|v|&v.id).collect();if !ids.is_empty(){let k=step(ids.iter().position(|id|**id==*dst).unwrap_or(0),ids.len(),k.code);*dst=ids[k].clone();}},
+            K::Left|K::Right|K::Char(' ') if *j==0=>{let ids:Vec<_>=a.wins.iter().filter(|v|v.visible && v.alive && v.external.is_none() && v.id!=*src).map(|v|&v.id).collect();if !ids.is_empty(){let k=step(ids.iter().position(|id|**id==*dst).unwrap_or(0),ids.len(),k.code);*dst=ids[k].clone();}},
             // Win32 console input reports pasted LF as Ctrl+Enter, not Event::Paste.
             K::Enter if *j==1 && k.modifiers.contains(Mod::CONTROL)=>{if msg.len()<16000{msg.push(' ')}},
             K::Backspace if *j==1=>{msg.pop();},K::Char(c) if *j==1 && !c.is_control() && msg.len()+c.len_utf8()<=16000=>msg.push(c),
@@ -669,6 +670,40 @@ mod tests{
         assert!(!content.contains("[Send task]"));assert!(!content.contains("[Close]"));
         key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),Path::new("unused"),1).unwrap();
         assert!(matches!(a.page,Page::Setup(..)));
+    }
+    #[test]
+    fn forms_reserve_action_band_under_short_and_wide_content() {
+        for (width,height) in [(120,32),(80,24),(46,12)] {
+            for color in [true,false] {
+                let mut a=test_app();a.color=color;a.clients=vec!["shell".into(),"codex".into()];
+                for (page,verb) in [(Page::Send("a".into(),"b".into(),"long ".repeat(2000),1),"Send"),
+                    (Page::Setup("docs".into(),0,false),"Save"),(Page::New(0),"Start"),
+                    (Page::Edit(["role".into(),"task".repeat(100),"note".into()],1),"Save"),
+                    (Page::Transfer(0),"Transfer"),(Page::TransferNew(0,0,true),"Transfer"),(Page::SecPath("docs".into(),Default::default(),0),"Use path")] {
+                    a.page=page;let mut t=Terminal::new(TestBackend::new(width,height)).unwrap();
+                    t.draw(|f|{draw(f,&mut a);}).unwrap();
+                    let buttons=&a.buttons;
+                    let submit=buttons.iter().find(|b|b.1==Click::Submit).unwrap().0;
+                    let cancel=buttons.iter().find(|b|b.1==Click::Cancel).unwrap().0;
+                    assert_eq!(submit.y,cancel.y);assert!(submit.right()<cancel.left());assert_eq!(submit.y,height-3);
+                    let buf=t.backend().buffer();
+                    let label=(submit.x..submit.right()).map(|x|buf[(x,submit.y)].symbol()).collect::<String>();
+                    assert!(label.contains(verb));assert_eq!(buf[(submit.x,submit.y-1)].symbol(),"─");
+                    for (rect,action) in buttons {if !matches!(action,Click::Cancel|Click::Submit){assert!(rect.bottom()<submit.y);}}
+                }
+            }
+        }
+    }
+    #[test]
+    fn quick_fill_then_cancel_never_dispatches_and_shares_one_row(){
+        let mut a=test_app();a.original=["role".into(),"检查缓存".into(),"交接".into()];
+        a.page=Page::Send("a".into(),"b".into(),"draft".into(),1);
+        let mut t=Terminal::new(TestBackend::new(80,24)).unwrap();t.draw(|f|{draw(f,&mut a);}).unwrap();
+        let hit=|action|a.buttons.iter().find(|b|b.1==action).unwrap().0;
+        assert_eq!(hit(Click::ImportTask).y,hit(Click::ImportNote).y);assert!(hit(Click::ImportTask).right()<hit(Click::ImportNote).x);
+        click(&mut a,Path::new("unused"),Click::ImportTask).unwrap();
+        assert!(matches!(&a.page,Page::Send(_,_,s,1) if s=="检查缓存"));
+        click(&mut a,Path::new("unused"),Click::Cancel).unwrap();assert!(matches!(a.page,Page::Home));
     }
     #[test]fn project_enter_skips_hidden_conversations(){
         let mut a=test_app();a.selected=Node::Project(0);a.wins[0].visible=false;

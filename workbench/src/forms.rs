@@ -1,0 +1,122 @@
+//! Shared form layout. Only the field viewport scrolls; actions never move.
+use super::*;
+
+struct Row { line:Line<'static>, hits:Vec<(u16,u16,Click)>, focus:bool, style:Style }
+struct Body { rows:Vec<Row>, width:u16, color:bool }
+impl Body {
+    fn row(&mut self,line:Line<'static>,focus:bool,style:Style,hit:Option<Click>){
+        self.rows.push(Row{line,hits:hit.map(|h|vec![(0,self.width,h)]).unwrap_or_default(),focus,style});
+    }
+    fn gap(&mut self){self.row(Line::default(),false,Style::default(),None)}
+    fn muted(&self)->Style{themed(self.color,Color::Rgb(151,174,186))}
+    fn active(&self)->Style{if self.color{Style::default().fg(Color::White).bg(Color::Rgb(43,79,91))}else{Style::default().add_modifier(Modifier::REVERSED)}}
+    fn label(&mut self,label:&str){self.row(Line::from(Span::styled(label.to_owned(),self.muted())),false,Style::default(),None)}
+    fn value(&mut self,label:&str,value:&str,on:bool,hit:Option<Click>){
+        self.label(label);
+        for line in wrap(value,self.width.saturating_sub(2).max(1)){
+            self.row(Line::from(format!("{} {line}",if on{">"}else{" "})),on,if on{self.active()}else{themed(self.color,Color::White)},hit);
+        }
+    }
+    fn input(&mut self,label:&str,value:&str,hint:&str,on:bool,hit:Option<Click>,height:usize){
+        self.label(label);
+        let base=if on{self.active()}else if self.color{Style::default().bg(Color::Rgb(18,26,33))}else{Style::default()};
+        let lines=wrap(&if value.is_empty(){hint.into()}else{format!("{value}{}",if on{"▏"}else{""})},self.width.saturating_sub(2).max(1));
+        let start=if on{lines.len().saturating_sub(height)}else{0};
+        for i in 0..height{
+            let prefix=if on && i==0{"▸ "}else{"│ "};
+            let content=lines.get(start+i).map(String::as_str).unwrap_or("");
+            let cursor=if on && value.is_empty() && i==0{"▏"}else{""};
+            let style=if value.is_empty(){self.muted()}else{themed(self.color,Color::White)};
+            self.row(Line::from(vec![Span::raw(format!("{prefix}{cursor}")),Span::styled(content.to_owned(),style)]),on,base,hit);
+        }
+    }
+    fn chips(&mut self,items:&[(&str,Click,bool)]){
+        let mut spans=Vec::new();let mut x=0;let mut hits=vec![];let mut focused=false;
+        for &(label,action,on) in items{
+            let n=Line::from(label).width() as u16;
+            spans.push(Span::styled(label.to_owned(),if on{self.active()}else{self.muted()}));
+            if x<self.width{hits.push((x,n.min(self.width-x),action));}
+            x+=n+1;spans.push(Span::raw(" "));focused|=on;
+        }
+        self.rows.push(Row{line:Line::from(spans),hits,focus:focused,style:Style::default()});
+    }
+}
+fn wrap(s:&str,w:u16)->Vec<String>{
+    let mut rows=vec![];for line in s.split('\n'){
+        let span=Span::raw(line);let mut row=String::new();let mut used=0;
+        for g in span.styled_graphemes(Style::default()){
+            let n=Span::raw(g.symbol).width();
+            if used+n>usize::from(w) && !row.is_empty(){rows.push(std::mem::take(&mut row));used=0;}
+            row.push_str(g.symbol);used+=n;
+        }rows.push(row);
+    }rows
+}
+pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
+    let pad=if r.width>=42{2}else{0};
+    let area=Rect::new(r.x+pad,r.y,r.width.saturating_sub(2*pad),r.height);
+    let mut b=Body{rows:vec![],width:area.width,color:a.color};
+    let editing=!a.save_focus;
+    let (title,submit,primary)=match &a.page{
+        Page::Send(_,dst,msg,j)=>{
+            b.value("To",&destination(a,dst),*j==0,Some(Click::Target));b.gap();
+            b.input("Message",msg,"(type or paste message...)",*j==1,Some(Click::Message),usize::from(area.height.saturating_sub(13).clamp(1,5)));
+            let labels=if area.width<25{("[Task]","[Handoff]")}else{("[Use task]","[Use handoff]")};
+            b.chips(&[(labels.0,Click::ImportTask,*j==2),(labels.1,Click::ImportNote,*j==3)]);b.gap();
+            b.value("Auto-return",if a.auto_return{"[ON]  off"}else{"on  [OFF]"},*j==4,Some(Click::Auto));
+            ("Send task","Send",*j==5)
+        }
+        Page::Setup(dir,c,client)=>{
+            let i=remember_folder(&mut a.folder_choices,dir);
+            b.value(if i==0{"Working folder (recommended)"}else{"Working folder"},&format!("< {} > ({}/{})",dir.display(),i+1,a.folder_choices.len()),editing && !client,Some(Click::Field(0)));b.gap();
+            b.value("Client",&choices(&a.clients,*c),editing && *client,Some(Click::Field(1)));
+            ("Secretary setup","Save",a.save_focus)
+        }
+        Page::New(i)=>{b.value("Client",&choices(&a.clients,*i),editing,Some(Click::Field(0)));("New conversation","Start",a.save_focus)}
+        Page::Edit(vals,j)=>{for(i,(label,hint))in [("Role","(role name...)"),("Task","(task description...)"),("Handoff note","(handoff note...)")].iter().enumerate(){if i>0{b.gap()}b.input(label,&vals[i],hint,editing && *j==i,Some(Click::Field(i)),if i>0 && area.height>=19{2}else{1});}("Edit role and task","Save",a.save_focus)}
+        Page::SecPath(v,..)=>{b.input("Path",v,"(type or paste folder path...)",true,None,2);("Folder address","Use path",false)}
+        Page::Transfer(_)|Page::TransferNew(..)=>{
+            for(k,v)in ["Role","Task","Handoff note"].iter().zip(&a.original){
+                let summary=wrap(v,area.width.saturating_sub(16).max(1));
+                b.row(Line::from(vec![Span::styled(format!("{k}: "),b.muted()),Span::raw(format!("{}{}",summary[0],if summary.len()>1{"…"}else{""}))]),false,Style::default(),None);
+            }b.gap();
+            if let Page::Transfer(j)=&a.page{
+                let targets=a.window().map(|i|a.targets(i)).unwrap_or_default();
+                let to=targets.get(*j).map(|&i|destination(a,&a.wins[i].id)).unwrap_or_else(||"No existing target".into());
+                b.value("To",&to,editing,Some(Click::Field(0)));b.chips(&[("[New target]",Click::NewTarget,false)]);
+                ("Transfer role","Transfer",a.save_focus)
+            }else if let Page::TransferNew(p,c,client)=&a.page{
+                b.value("Project",&a.projects[*p].0,editing && !client,Some(Click::Field(0)));b.gap();
+                b.value("Client",&choices(&a.clients,*c),editing && *client,Some(Click::Field(1)));
+                ("Transfer to new conversation","Transfer",a.save_focus)
+            }else{unreachable!()}
+        }
+        _=>return false
+    };
+    if area.width==0 || area.height==0{return true}
+    let theme=themed(a.color,Color::Rgb(100,196,215));
+    let line=|f:&mut Frame,y|f.render_widget(Paragraph::new("─".repeat(area.width as usize)).style(b.muted()),Rect::new(area.x,y,area.width,1));
+    let end=area.bottom()-1;
+    if area.height>=3{f.render_widget(Paragraph::new(title).style(theme.add_modifier(Modifier::BOLD)),Rect::new(area.x,area.y,area.width,1));}
+    if area.height>=4{line(f,area.y+1);}
+    if area.height>=2{line(f,end-1);}
+    let body_y=area.y.saturating_add(2);
+    let room=usize::from(end.saturating_sub(1).saturating_sub(body_y));
+    let first=b.rows.iter().position(|row|row.focus).unwrap_or(0);
+    let last=b.rows.iter().rposition(|row|row.focus).unwrap_or(0);
+    let start=(last+1).saturating_sub(room).min(first.saturating_sub(1)).min(b.rows.len().saturating_sub(room));
+    for (i,row) in b.rows.iter().skip(start).take(room).enumerate(){
+        let y=body_y+i as u16;
+        f.render_widget(Paragraph::new(row.line.clone()).style(row.style),Rect::new(area.x,y,area.width,1));
+        for &(x,w,h) in &row.hits{a.buttons.push((Rect::new(area.x+x,y,w,1),h));}
+    }
+    let compact=area.width<(submit.len()+15)as u16;
+    let mut x=area.x;
+    for (name,action) in [(submit,Click::Submit),("Cancel",Click::Cancel)]{
+        let s=if compact{format!("[{name}]")}else{format!("[ {name} ]")};
+        let n=(s.len() as u16).min(area.right().saturating_sub(x));if n==0{break}
+        let rect=Rect::new(x,end,n,1);
+        let style=if action==Click::Cancel{b.muted()}else if primary{b.active().add_modifier(Modifier::BOLD|Modifier::REVERSED)}else{theme.add_modifier(Modifier::BOLD)};
+        f.render_widget(Paragraph::new(s).style(style),rect);a.buttons.push((rect,action));x+=n+1;
+    }
+    true
+}
