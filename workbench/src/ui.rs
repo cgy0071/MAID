@@ -238,7 +238,10 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     let dst=destination(a,t["to"].as_str().unwrap_or(""));
                     format!("Queued: open {dst} to choose project trust, then mark ready.")
                 },
-                Some("queued")=>"Queued: waiting for the target to be ready.".into(),
+                Some("queued")=>{let dst=destination(a,t["to"].as_str().unwrap_or(""));
+                    if t["target_hint"]=="input_held"{format!("Queued for {dst}: input is in use. Wait for its release.")}
+                    else{format!("Queued for {dst}. Only at an empty, idle prompt, click Ready once.")}},
+
                 Some("sent")=>{let dst=a.wins.iter().find(|w|t["to"]==w.id).map(|w|destination(a,&w.id)).unwrap_or_else(||"target window".into());match t["target_hint"].as_str(){
                     Some("project_trust")=>format!("Open {dst}: Pi is asking whether to trust this folder."),
                     Some("provider_certificate")=>format!("Open {dst}: the client reports a certificate verification error."),

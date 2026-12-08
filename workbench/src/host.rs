@@ -117,6 +117,7 @@ impl Hub{
  for t in &mut items {
      if t["status"]!="sent" && t["status"]!="queued" {continue}
      let Some(e)=t["to"].as_str().and_then(|id|self.entries.get(id)) else {continue};
+     if t["status"]=="queued" && e.writer.is_some(){t["target_hint"]=json!("input_held");continue}
      if !matches!(e.info.kind.as_str(),"codex"|"agy"|"pi"|"opencode"|"dsh") {continue}
      if t["status"]=="queued" && e.info.kind!="pi" {continue}
      let hint=*hints.entry(&e.info.id).or_insert_with(||{
