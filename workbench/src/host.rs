@@ -36,7 +36,9 @@ impl Hub{
         if let Some((task,body))=pending{
             db.execute("UPDATE tasks SET status='sent' WHERE task_id=?",[&task])?;
             e.ready=false;
-            let delivery=if e.info.kind=="shell"{
+            let delivery=if e.info.kind=="codex"{
+                e.session.prompt(&format!("{body} [MAID task {task}. Use the maid_receipts reply tool exactly once, with task_id {task} and your result as summary.]"))
+            }else if e.info.kind=="shell"{
                 e.session.input(format!("{}\r",body.replace("{task_id}",&task)).as_bytes())
             }else{
                 let exe=std::env::current_exe()?;
@@ -94,6 +96,7 @@ impl Host { pub fn warning(&self)->Option<&'static str>{self.skew.then_some(SKEW
 impl Host{
  #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{skew:false,pipe:Mutex::new(File::open(std::env::current_exe().unwrap()).unwrap())}}
  // The pipe identifies the state directory, not protocol compatibility.
+ pub(crate) fn negotiated_existing(state:&Path)->Result<Self>{Self::negotiated(pipe::open(&pipe::name(state)?)?)}
  fn negotiated(f:File)->Result<Self>{
     let mut host=Self{skew:false,pipe:Mutex::new(f)};
     let hello=host.rpc(json!({"op":"hello","protocol":1})).context("Session host handshake failed")?;

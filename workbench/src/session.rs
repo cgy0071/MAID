@@ -48,6 +48,14 @@ impl Session {
         if !kind.eq_ignore_ascii_case("shell") {
             let (program,script)=launch_spec(kind)?;cmd = CommandBuilder::new(program);if let Some(script)=script{cmd.arg(script);}if kind=="openclaw"{cmd.arg("tui");}
         }
+        if kind=="codex" && vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
+            let image=serde_json::to_string(&std::env::current_exe()?.to_string_lossy())?;
+            for setting in [format!("mcp_servers.maid_receipts.command={image}"),
+                r#"mcp_servers.maid_receipts.args=["--receipt-tool"]"#.into(),
+                r#"mcp_servers.maid_receipts.env_vars=["MAID_REPLY_STATE","MAID_REPLY_TOKEN"]"#.into()] {
+                cmd.arg("-c");cmd.arg(setting);
+            }
+        }
         match color { Some(true)=>{cmd.env_remove("NO_COLOR");}, Some(false)=>{cmd.env("NO_COLOR","1");}, None=>() }
         for &(k,v) in vars{cmd.env(k,v);}
         cmd.cwd(crate::projects::friendly_path(cwd));
@@ -73,6 +81,7 @@ impl Session {
         let state = Arc::clone(&parser);
         let generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let rev = Arc::clone(&generation);
+        let input_generation = Arc::clone(&generation);
         let (tx, rx) = mpsc::sync_channel::<Input>(128);
         // The guard owns the child before we attempt to create fallible threads.
         let session = Self {
@@ -102,7 +111,19 @@ impl Session {
                 if writer.write_all(&bytes).and_then(|_| writer.flush()).is_err() { break; }
                 if submit {
                     // Burst-aware clients treat Enter in the text burst as a pasted newline.
-                    thread::sleep(std::time::Duration::from_millis(180));
+                    // ConPTY may still be feeding a long burst after WriteFile returns.
+                    // Allow the editor to settle before a single submit, off the UI thread.
+                    let start=std::time::Instant::now();
+                    let mut last=start;
+                    let mut generation=input_generation.load(std::sync::atomic::Ordering::Relaxed);
+                    loop {
+                        thread::sleep(std::time::Duration::from_millis(40));
+                        let next=input_generation.load(std::sync::atomic::Ordering::Relaxed);
+                        if next!=generation { generation=next; last=std::time::Instant::now(); }
+                        if start.elapsed()>=std::time::Duration::from_secs(4)
+                            || (start.elapsed()>=std::time::Duration::from_millis(1200)
+                                && last.elapsed()>=std::time::Duration::from_millis(200)) {break}
+                    }
                     if writer.write_all(b"\r").and_then(|_|writer.flush()).is_err(){break}
                 }
             }
@@ -124,7 +145,12 @@ impl Session {
         self.enqueue(Input::Raw(bytes.to_vec()))
     }
 
-    pub fn prompt(&self, text:&str)->Result<()> { self.enqueue(Input::Prompt(text.as_bytes().to_vec())) }
+    pub fn prompt(&self, text:&str)->Result<()> {
+        let parser=self.parser.lock().map_err(|_|anyhow!("Terminal state unavailable"))?;
+        let bytes=prompt_frame(text, parser.screen().bracketed_paste())?;
+        drop(parser);
+        self.enqueue(Input::Prompt(bytes))
+    }
 
     fn enqueue(&self, input:Input)->Result<()> {
         if !self.alive() { anyhow::bail!("Session has exited"); }
@@ -137,6 +163,24 @@ impl Session {
     pub fn alive(&self) -> bool {
         self.child.lock().ok().and_then(|mut c| c.try_wait().ok()).is_some_and(|status| status.is_none())
     }
+}
+
+// Respect the input mode negotiated by the child; do not include the submit key in the paste.
+fn prompt_frame(text:&str, bracketed:bool)->Result<Vec<u8>> {
+    ensure!(!text.chars().any(char::is_control), "Task text cannot include terminal controls");
+    if bracketed { Ok(format!("\x1b[200~{text}\x1b[201~").into_bytes()) }
+    else { Ok(text.as_bytes().to_vec()) }
+}
+
+#[test]
+fn task_input_respects_client_paste_mode() {
+    let mut vt=vt100::Parser::new(4,20,0);
+    for (mode, expected) in [(b"\x1b[?2004h".as_slice(), b"\x1b[200~hello\x1b[201~".as_slice()),
+                             (b"\x1b[?2004l".as_slice(), b"hello".as_slice())] {
+        vt.process(mode);
+        assert_eq!(prompt_frame("hello",vt.screen().bracketed_paste()).unwrap(),expected);
+    }
+    assert!(prompt_frame("test\x1b[201~",true).is_err());
 }
 
 pub const CLIENTS: &[&str] = &["shell","codex","claude","agy","dsh","grok","opencode","pi","gemini","openclaw","hermes","mcode","kimi","omp","codebuddy","qodercli"];

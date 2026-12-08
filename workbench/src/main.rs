@@ -1,3 +1,4 @@
+mod receipt_tool;
 mod startup;
 mod external;
 mod transcript;
@@ -109,7 +110,8 @@ fn main() -> Result<()> {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
         Some("--client-startup-smoke") => m2_probe::clients(),
-        Some("reply")=>{let id=args.next().ok_or_else(||anyhow::anyhow!("Usage: maid reply TASK_ID SUMMARY"))?;let msg=args.collect::<Vec<_>>().join(" ");let state=env::var("MAID_REPLY_STATE")?;host::Host::connect(std::path::Path::new(&state))?.reply(&id,&msg,&env::var("MAID_REPLY_TOKEN")?)?;println!("Reply recorded.");Ok(())},
+        Some("--receipt-tool")=>receipt_tool::serve(),
+        Some("reply")=>{let id=args.next().ok_or_else(||anyhow::anyhow!("Usage: maid reply TASK_ID SUMMARY"))?;let msg=args.collect::<Vec<_>>().join(" ");let state=env::var("MAID_REPLY_STATE").map_err(|_|anyhow::anyhow!("No MAID host location in this tool shell (MAID_REPLY_STATE). Reply was not recorded."))?;let token=env::var("MAID_REPLY_TOKEN").map_err(|_|anyhow::anyhow!("No MAID window credential in this tool shell (MAID_REPLY_TOKEN). Reply was not recorded."))?;host::Host::connect(std::path::Path::new(&state))?.reply(&id,&msg,&token)?;println!("Reply recorded.");Ok(())},
         Some("--m4-queue-smoke")=>m2_probe::queue_loop(),
         Some("--m4-send-smoke") => m2_probe::task_send(),
         Some("--m3-smoke") => m2_probe::lifecycle(),
