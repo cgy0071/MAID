@@ -747,6 +747,22 @@ mod tests{
         key(&mut a,KeyEvent::new(K::Enter,Mod::CONTROL),Path::new("unused"),1).unwrap();
         assert!(matches!(&a.page,Page::Edit(vals,1) if vals==&["role","task:A B C","note"]));
     }
+    #[test]
+    fn twenty_column_forms_keep_both_actions_readable_and_clickable() {
+        let mut a=test_app();
+        for (page,label) in [(Page::Send("a".into(),"b".into(),"draft".into(),1),"Send"),
+            (Page::New(0),"Start"),(Page::Setup("sample".into(),0,false),"Save"),
+            (Page::Edit(Default::default(),0),"Save"),(Page::Transfer(0),"Transfer")] {
+            a.page=page;let mut t=Terminal::new(TestBackend::new(20,8)).unwrap();
+            t.draw(|f|{draw(f,&mut a);}).unwrap();
+            for (action,word) in [(Click::Submit,label),(Click::Cancel,"Cancel")]{
+                let r=a.buttons.iter().find(|v|v.1==action).expect("missing action").0;
+                let visible=(r.x..r.right()).map(|x|t.backend().buffer()[(x,r.y)].symbol()).collect::<String>();
+                assert!(visible.contains(word),"{visible} should show {word}");
+            }
+            click(&mut a,Path::new("unused"),Click::Cancel).unwrap();assert!(matches!(a.page,Page::Home));
+        }
+    }
     #[test]fn project_enter_skips_hidden_conversations(){
         let mut a=test_app();a.selected=Node::Project(0);a.wins[0].visible=false;
         key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),Path::new("unused"),1).unwrap();

@@ -98,9 +98,15 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
     let end=area.bottom()-1;
     if area.height>=3{f.render_widget(Paragraph::new(title).style(theme.add_modifier(Modifier::BOLD)),Rect::new(area.x,area.y,area.width,1));}
     let title_rows=if area.height>=7{line(f,area.y+1);2}else{1};
-    if area.height>=2{line(f,end-1);}
+    // Measure both buttons before reserving the footer; never allocate Cancel
+    // whatever columns happen to be left after the primary action.
+    let width=usize::from(area.width);
+    let compact=width<submit.len()+"Cancel".len()+9;
+    let stacked=compact && width<submit.len()+"Cancel".len()+5 && area.height>=2;
+    let actions_y=end-u16::from(stacked);
+    if actions_y>area.y{line(f,actions_y-1);}
     let body_y=area.y.saturating_add(title_rows);
-    let room=usize::from(end.saturating_sub(1).saturating_sub(body_y));
+    let room=usize::from(actions_y.saturating_sub(1).saturating_sub(body_y));
     let first=b.rows.iter().position(|row|row.focus).unwrap_or(0);
     let last=b.rows.iter().rposition(|row|row.focus).unwrap_or(0);
     // Keep the field label only if a row remains after the focused content.
@@ -111,14 +117,14 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
         f.render_widget(Paragraph::new(row.line.clone()).style(row.style),Rect::new(area.x,y,area.width,1));
         for &(x,w,h) in &row.hits{a.buttons.push((Rect::new(area.x+x,y,w,1),h));}
     }
-    let compact=area.width<(submit.len()+15)as u16;
     let mut x=area.x;
     for (name,action) in [(submit,Click::Submit),("Cancel",Click::Cancel)]{
-        let s=if compact{format!("[{name}]")}else{format!("[ {name} ]")};
+        let s=if stacked && name.len()+2>width{name.to_owned()}else if compact{format!("[{name}]")}else{format!("[ {name} ]")};
         let n=(s.len() as u16).min(area.right().saturating_sub(x));if n==0{break}
-        let rect=Rect::new(x,end,n,1);
+        let rect=Rect::new(x,if action==Click::Submit{actions_y}else{end},n,1);
         let style=if action==Click::Cancel{b.muted()}else if primary{b.active().add_modifier(Modifier::BOLD|Modifier::REVERSED)}else{theme.add_modifier(Modifier::BOLD)};
-        f.render_widget(Paragraph::new(s).style(style),rect);a.buttons.push((rect,action));x+=n+1;
+        f.render_widget(Paragraph::new(s).style(style),rect);a.buttons.push((rect,action));
+        if !stacked{x+=n+1;}
     }
     true
 }
