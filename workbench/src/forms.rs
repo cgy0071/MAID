@@ -64,7 +64,7 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
     let (title,submit,primary)=match &a.page{
         Page::Send(_,dst,msg,j)=>{
             b.value("To",&destination(a,dst),*j==0,Some(Click::Target));b.gap();
-            b.input("Message",msg,"(type or paste message...)",*j==1,Some(Click::Message),usize::from(area.height.saturating_sub(13).clamp(1,5)));
+            b.input("Message",msg,"e.g. Run checks and reply: maid reply {task_id} <summary>",*j==1,Some(Click::Message),usize::from(area.height.saturating_sub(13).clamp(1,5)));
             let labels=if area.width<25{("[Task]","[Handoff]")}else{("[Use task]","[Use handoff]")};
             b.chips(&[(labels.0,Click::ImportTask,*j==2),(labels.1,Click::ImportNote,*j==3)]);b.gap();
             b.value("Auto-return",if a.auto_return{"[ON]  off"}else{"on  [OFF]"},*j==4,Some(Click::Auto));
@@ -77,7 +77,7 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
             ("Secretary setup","Save",a.save_focus)
         }
         Page::New(i)=>{b.value("Client",&choices(&a.clients,*i),editing,Some(Click::Field(0)));("New conversation","Start",a.save_focus)}
-        Page::Edit(vals,j)=>{for(i,(label,hint))in [("Role","(role name...)"),("Task","(task description...)"),("Handoff note","(handoff note...)")].iter().enumerate(){if i>0{b.gap()}b.input(label,&vals[i],hint,editing && *j==i,Some(Click::Field(i)),if i>0 && area.height>=19{2}else{1});}("Edit role and task","Save",a.save_focus)}
+        Page::Edit(vals,j)=>{for(i,(label,hint))in [("Role","e.g. Planner, Executor, Reviewer, Researcher"),("Task","e.g. Implement API cache and run unit tests"),("Handoff note","e.g. Done: parser fixed. Next: verify edge cases before merge")].iter().enumerate(){if i>0{b.gap()}b.input(label,&vals[i],hint,editing && *j==i,Some(Click::Field(i)),if i>0 && area.height>=19{2}else{1});}("Edit role and task","Save",a.save_focus)}
         Page::SecPath(v,..)=>{b.input("Path",v,"(type or paste folder path...)",true,None,2);("Folder address","Use path",false)}
         Page::Transfer(_)|Page::TransferNew(..)=>{
             for(k,v)in ["Role","Task","Handoff note"].iter().zip(&a.original){
