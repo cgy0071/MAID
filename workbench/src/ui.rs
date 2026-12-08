@@ -8,7 +8,7 @@ use std::{io::{self, IsTerminal}, path::{Path,PathBuf}, sync::{mpsc, Arc, Mutex}
 enum Node { AddProject, Secretary, Project(usize), Window(usize) }
 struct Win { p:usize, name:String, id:String, role:String, alive:bool, secretary:bool, external:Option<external::Row>, body:String, visible:bool, screen:Option<vt100::Parser>, size:(u16,u16) }
 enum Page { Send(String,String,String,usize), Home, Conversation, Help, Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool), ConfirmX(String), Attach(usize,Vec<external::Row>), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,Confirm,Cancel}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 fn destination(a:&App,id:&str)->String{a.wins.iter().find(|w|w.id==id).map(|w|format!("{} / {}",if w.secretary{"Global"}else{&a.projects[w.p].0},w.name)).unwrap_or_else(||"No available window".into())}
 struct App { folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
@@ -157,7 +157,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         Page::Transfer(j)=>{text.push("Transfer role".into());for(k,v)in ["Role","Task","Handoff"].iter().zip(&a.original){text.push(format!("{}: {}",k,v));}if let Some(i)=w{let targets=a.targets(i);if let Some(t)=targets.get(*j){text.push(picker("To",true,&format!("{} / {}",a.projects[a.wins[*t].p].0,a.wins[*t].name),*j,targets.len()));}}},
         Page::TransferNew(p,c,field)=>{text.push("Create destination and transfer".into());for(k,v)in ["Role","Task","Handoff"].iter().zip(&a.original){text.push(format!("{}: {}",k,v));}text.push(picker("Project",!*field,&a.projects[*p].0,*p,a.projects.len()));text.push(format!("{} Client: {}",if *field{">"}else{" "},choices(&a.clients,*c)));}
         Page::Attach(j,rows)=>{text.push("Attach an external conversation | read only".into());if rows.is_empty(){text.push("No adapter has shared any conversations for this project.".into());}for(i,v)in rows.iter().enumerate().skip(j.saturating_sub(2)).take(10){text.push(format!("{} {} | {} | {}",if i==*j{">"}else{" "},v.name,v.status,if v.claimed{"attached"}else{"available"}));}}
-        Page::ConfirmX(label)=>{text.push(label.clone());}
+        Page::ConfirmX(label)=>{text.push("> Press Enter to confirm or Esc to cancel".into());text.push(label.clone());text.push("[ Confirm ]".into());text.push("[ Cancel ]".into());}
         Page::Conversation=>screen=w.is_some(),
         Page::Home=>match a.selected{
             Node::AddProject=>text.extend(index_info(&a.index)),
@@ -184,7 +184,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         let height=count.min(inside.height.saturating_sub(offset));if height==0{break}
         let rect=Rect::new(inside.x,inside.y+offset,inside.width,height);
         let name=t.trim_start_matches(['>',' ']);
-        let action=if form_field(&a.page).is_some() && name=="[ Save / Confirm ]"{Some(Click::Submit)}else if matches!(a.page,Page::Send(..)){match name{
+        let action=if matches!(a.page,Page::ConfirmX(_)){match name{"[ Confirm ]"=>Some(Click::Confirm),"[ Cancel ]"=>Some(Click::Cancel),_=>None}}else if form_field(&a.page).is_some() && name=="[ Save / Confirm ]"{Some(Click::Submit)}else if matches!(a.page,Page::Send(..)){match name{
             v if v.starts_with("To: ")=>Some(Click::Target),v if v.starts_with("Task / Message: ")=>Some(Click::Message),"[ Use task ]"=>Some(Click::ImportTask),"[ Use handoff note ]"=>Some(Click::ImportNote),v if v.starts_with("Auto-return:")=>Some(Click::Auto),"[ Send ]"=>Some(Click::Submit),_=>None}}else{None};
         if let Some(action)=action{a.buttons.push((rect,action));}f.render_widget(par,rect);offset+=height;}
     if screen {
@@ -246,7 +246,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         if a.typing{let i=a.window().context("No active conversation")?;a.host.release(&a.wins[i].id)?;a.typing=false;}
         a.folded=false;a.page=Page::Home;
     }
-    let code=match action{Click::Role=>K::Char('e'),Click::Transfer=>K::Char('t'),Click::Close=>K::Delete,Click::SendTask=>K::Char('k'),_=>K::Enter};
+    let code=match action{Click::Cancel=>K::Esc,Click::Role=>K::Char('e'),Click::Transfer=>K::Char('t'),Click::Close=>K::Delete,Click::SendTask=>K::Char('k'),_=>K::Enter};
     key(a,KeyEvent::new(code,if matches!(action,Click::Role|Click::Transfer){Mod::ALT}else if action==Click::SendTask{Mod::CONTROL}else{Mod::NONE}),db,1)?;Ok(())
 }
 fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
