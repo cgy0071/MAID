@@ -142,6 +142,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let mut toolbar_rows=1u16;let mut used=0u16;
     for len in [11u16,6,6,10,7,7] {if len>inside.width{continue}if used+len>inside.width{toolbar_rows+=1;used=0}used+=len+1;}
     a.launch_size=(inside.height.saturating_sub(toolbar_rows).max(1),inside.width.max(1));
+    if let Some(msg)=a.host.warning(){let n=(msg.len().div_ceil(inside.width.max(1) as usize) as u16).min(inside.height); f.render_widget(Paragraph::new(msg).style(themed(a.color,Color::Yellow)).wrap(Wrap{trim:false}),Rect::new(inside.x,inside.y,inside.width,n));inside.y+=n;inside.height-=n;}
     if !a.note.is_empty() && inside.height>2{
         inside.height-=1;
         f.render_widget(Paragraph::new(a.note.as_str()).style(themed(a.color,Color::Yellow)),Rect::new(inside.x,inside.y+inside.height,inside.width,1));

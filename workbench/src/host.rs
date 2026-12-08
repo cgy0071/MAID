@@ -81,43 +81,46 @@ impl Hub{
  fn detach(&mut self,id:u64){for e in self.entries.values_mut(){if e.writer==Some(id){e.writer=None;}}}
 }
 
-pub struct Host{ pipe:Mutex<File> }
+const BUILD:&str=env!("MAID_BUILD");
+pub struct Host{ pipe:Mutex<File>, pub(crate) skew:bool }
+const SKEW_NOTE:&str="Different background host: finish and close active sessions, then reopen MAID to upgrade.";
+impl Host { pub fn warning(&self)->Option<&'static str>{self.skew.then_some(SKEW_NOTE)} }
 impl Host{
- #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{pipe:Mutex::new(File::open(std::env::current_exe().unwrap()).unwrap())}}
+ #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{skew:false,pipe:Mutex::new(File::open(std::env::current_exe().unwrap()).unwrap())}}
  // The pipe identifies the state directory, not protocol compatibility.
  fn negotiated(f:File)->Result<Self>{
-    let host=Self{pipe:Mutex::new(f)};
+    let mut host=Self{skew:false,pipe:Mutex::new(f)};
     let hello=host.rpc(json!({"op":"hello","protocol":1})).context("Session host handshake failed")?;
     ensure!(hello["service"]=="maid.sessions" && hello["protocol"]==1 && hello["ready"]==true,
         "Incompatible session host; existing conversations were left open");
+    host.skew=hello["build"].as_str()!=Some(BUILD);
     Ok(host)
  }
  pub fn connect(state:&Path)->Result<Self>{
-    Self::open_endpoint(state,true)
+    Self::connect_with(state,|state|{
+        #[cfg(windows)] {use std::os::windows::process::CommandExt;
+        std::process::Command::new(std::env::current_exe()?).arg("--native-host").arg(state)
+        .creation_flags(0x08000000).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()?;}
+        Ok(())
+    })
  }
- fn connect_after_idle(state:&Path)->Result<Self>{Self::open_endpoint(state,false)}
- fn open_endpoint(state:&Path,upgrade:bool)->Result<Self>{
+ fn connect_with(state:&Path,mut launch:impl FnMut(&Path)->Result<()>)->Result<Self>{
+    let mut launched=false; let mut retiring=false;
     let name=pipe::name(state)?;
-    for attempt in 0..120 {
+    for _ in 0..120 {
         match pipe::open(&name){
             Ok(f)=>{
                 let host=Self::negotiated(f)?;
-                if upgrade && attempt==0 && host.rpc(json!({"op":"hello","protocol":1}))?["client_color"]!=true
-                    && host.list()?.iter().all(|w|!w.alive) && host.stop_if_idle().is_ok(){
-                    drop(host); thread::sleep(Duration::from_millis(100)); return Self::connect_after_idle(state);
+                if host.skew {
+                    if retiring { drop(host);thread::sleep(Duration::from_millis(25));continue }
+                    if host.list()?.iter().all(|w|!w.alive) && host.stop_if_idle().is_ok(){
+                       retiring=true; drop(host);thread::sleep(Duration::from_millis(25));continue
+                    }
                 }
                 return Ok(host)
             },
             Err(e)=>match e.downcast_ref::<std::io::Error>().and_then(|io|io.raw_os_error()){
-                Some(2) if attempt==0=>{
-                    #[cfg(windows)]{
-                        use std::os::windows::process::CommandExt;
-                        std::process::Command::new(std::env::current_exe()?).arg("--native-host").arg(state)
-                            .creation_flags(0x08000000).stdin(std::process::Stdio::null())
-                            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-                            .spawn().context("Launch native host")?;
-                    }
-                }
+                Some(2) if !launched=>{ launch(state)?;launched=true; }
                 Some(2|231)=>(),
                 _=>return Err(e.context("Cannot connect to the registered session host")),
             }
@@ -128,7 +131,7 @@ impl Host{
  }
  fn rpc(&self,v:Value)->Result<Value>{let mut f=self.pipe.lock().map_err(|_|anyhow!("Host connection unavailable"))?;send(&mut f,&v)?;let r=read_frame(&mut f)?;if let Some(e)=r["error"].as_str(){bail!("{e}")} Ok(r["ok"].clone())}
  pub fn list(&self)->Result<Vec<Info>>{Ok(serde_json::from_value(self.rpc(json!({"op":"list"}))?)?)}
- pub fn create(&self,cwd:&Path,kind:&str,secretary:bool,rows:u16,cols:u16)->Result<Info>{Ok(serde_json::from_value(self.rpc(json!({"op":"create","color":std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"kind":kind,"secretary":secretary,"rows":rows,"cols":cols}))?)?)}
+ pub fn create(&self,cwd:&Path,kind:&str,secretary:bool,rows:u16,cols:u16)->Result<Info>{ensure!(!self.skew,SKEW_NOTE);Ok(serde_json::from_value(self.rpc(json!({"op":"create","color":std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"kind":kind,"secretary":secretary,"rows":rows,"cols":cols}))?)?)}
  pub fn acquire(&self,id:&str)->Result<()>{self.rpc(json!({"op":"acquire","id":id}))?;Ok(())}
  pub fn release(&self,id:&str)->Result<()>{self.rpc(json!({"op":"release","id":id}))?;Ok(())}
  pub fn input(&self,id:&str,bytes:&[u8])->Result<()>{self.rpc(json!({"op":"input","id":id,"bytes":bytes}))?;Ok(())}
@@ -150,25 +153,39 @@ impl Host{
  pub fn close(&self,id:&str)->Result<()>{self.rpc(json!({"op":"close","id":id}))?;Ok(())}
  pub fn stop_if_idle(&self)->Result<()>{self.rpc(json!({"op":"stop-if-idle"}))?;Ok(())}
 }
+fn reported_build()->&'static str{
+ #[cfg(test)] if std::env::var_os("MAID_LEGACY_FIXTURE").is_some(){return "previous-test-build"}
+ BUILD
+}
+fn idle_timeout()->Duration{
+ #[cfg(test)] if std::env::var_os("MAID_SHORT_IDLE_FIXTURE").is_some(){return Duration::from_millis(450)}
+ Duration::from_secs(45)
+}
 pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  let name=pipe::name(state)?;let mut listener=pipe::listener(&name,true)?;let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
  db.execute_batch("CREATE TABLE IF NOT EXISTS tasks(task_id TEXT PRIMARY KEY,from_window TEXT NOT NULL,to_window TEXT NOT NULL,body TEXT NOT NULL,auto_return INTEGER NOT NULL,status TEXT DEFAULT 'queued',reply_summary TEXT DEFAULT '');UPDATE tasks SET status='failed' WHERE status IN ('queued','sent');")?;
  let hub=Arc::new(Mutex::new(Hub{db:Some(db),state:state.to_string_lossy().into_owned(),..Default::default()}));
- let worker=hub.clone();thread::spawn(move||loop{thread::sleep(Duration::from_millis(220));if let Ok(mut h)=worker.lock(){if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}}});let next=AtomicU64::new(1);
- loop{let connected=pipe::accept(&listener)?;let mut f=listener;listener=pipe::listener(&name,false)?;if !connected{continue}
+ let clients=Arc::new(Mutex::new((0usize,std::time::Instant::now())));
+ let observers=clients.clone();
+ let worker=hub.clone();thread::spawn(move||loop{thread::sleep(Duration::from_millis(220));if let Ok(mut h)=worker.lock(){let mut c=observers.lock().unwrap();
+ if c.0!=0 || h.entries.values().any(|e|e.session.alive()){c.1=std::time::Instant::now()}
+ else if c.1.elapsed()>=idle_timeout(){std::process::exit(0)}drop(c);
+ if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}}});let next=AtomicU64::new(1);
+ loop{let connected=pipe::accept(&listener)?;let mut f=listener;if connected{clients.lock().unwrap().0+=1;}listener=pipe::listener(&name,false)?;if !connected{continue}
+ let active=clients.clone();
  let data=hub.clone();let id=next.fetch_add(1,Ordering::Relaxed);thread::spawn(move ||{
  let mut negotiated=false;
  while let Ok(v)=read_frame(&mut f){
  if v["op"]=="hello" {
     negotiated=v["protocol"]==1;
-    let reply=if negotiated{json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true}})}else{json!({"error":"Unsupported session protocol"})};
+    let reply=if negotiated{json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true,"build":reported_build(),"version":env!("CARGO_PKG_VERSION")}})}else{json!({"error":"Unsupported session protocol"})};
     if send(&mut f,&reply).is_err() || !negotiated{break} continue
  }
  if !negotiated {let _=send(&mut f,&json!({"error":"Session handshake required; no action was sent"}));break}
  let mut h=match data.lock(){Ok(l)=>l,Err(_)=>break};
  if v["op"]=="stop-if-idle"&&!h.entries.values().any(|e|e.session.alive()){let _=send(&mut f,&json!({"ok":null}));std::process::exit(0)}
  let result=h.op(id,v);drop(h);let response=match result{Ok(v)=>json!({"ok":v}),Err(e)=>json!({"error":format!("{e:#}")})};if send(&mut f,&response).is_err(){break;}}
- if let Ok(mut h)=data.lock(){h.detach(id);} });}
+ if let Ok(mut h)=data.lock(){h.detach(id);} let mut c=active.lock().unwrap();c.0-=1;c.1=std::time::Instant::now(); });}
 }
 #[cfg(windows)]
 mod pipe {
@@ -223,7 +240,39 @@ mod tests {
     send(&mut client,&json!("next")).unwrap();
     assert_eq!(read_frame(&mut {second}).unwrap(),json!("next"));
  } #[test] fn serve_fixture(){if let Some(p)=std::env::var_os("MAID_TEST_PIPE_STATE"){serve(Path::new(&p)).unwrap();}}
- #[test] fn shared_host_reconnect_lease_history_and_secretary(){
+ fn fixture(state:&Path,old:bool)->std::process::Child{
+    let mut cmd=std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact","host::tests::serve_fixture","--nocapture"]).env("MAID_TEST_PIPE_STATE",state).env("MAID_SHORT_IDLE_FIXTURE","1");
+    if old{cmd.env("MAID_LEGACY_FIXTURE","1");}
+    cmd.spawn().unwrap()
+ }
+ fn ready(state:&Path)->Host{let deadline=std::time::Instant::now()+Duration::from_secs(5);
+    loop{if let Ok(f)=pipe::open(&pipe::name(state).unwrap()){return Host::negotiated(f).unwrap()}
+    assert!(std::time::Instant::now()<deadline);thread::sleep(Duration::from_millis(15));}}
+ #[test] fn skew_keeps_live_child_then_upgrades_empty_host(){
+    let state=std::env::temp_dir().join(format!("maid-skew-test-{}",std::process::id()));
+    std::fs::create_dir_all(&state).unwrap();let mut old=fixture(&state,true);
+    let admin=ready(&state);let info=admin.rpc(json!({"op":"create","kind":"shell","secretary":false,"cwd":state,"rows":16,"cols":60})).unwrap();
+    let view=Host::connect_with(&state,|_|panic!("must retain live host")).unwrap();
+    assert!(view.warning().unwrap().contains("close active sessions"));
+    assert!(view.create(&state,"shell",false,16,60).is_err());assert_eq!(view.list().unwrap().len(),1);
+    view.close(info["id"].as_str().unwrap()).unwrap();drop(view);drop(admin);
+    let mut replacement=None;
+    let upgraded=Host::connect_with(&state,|p|{assert!(replacement.is_none());replacement=Some(fixture(p,false));Ok(())}).unwrap();
+    assert!(old.wait().unwrap().success());assert!(upgraded.warning().is_none());assert!(upgraded.list().unwrap().is_empty());
+    upgraded.stop_if_idle().unwrap();assert!(replacement.unwrap().wait().unwrap().success());
+ }
+ #[test] fn idle_host_exits_only_after_last_session_and_frontend(){
+    let state=std::env::temp_dir().join(format!("maid-idle-test-{}",std::process::id()));
+    std::fs::create_dir_all(&state).unwrap();let mut child=fixture(&state,false);let h=ready(&state);
+    thread::sleep(Duration::from_millis(900));assert!(child.try_wait().unwrap().is_none());
+    let session=h.create(&state,"shell",false,16,60).unwrap();drop(h);
+    thread::sleep(Duration::from_millis(900));let h=ready(&state);assert_eq!(h.list().unwrap()[0].id,session.id);
+    h.close(&session.id).unwrap();drop(h);
+    let deadline=std::time::Instant::now()+Duration::from_secs(4);
+    loop{if let Some(exit)=child.try_wait().unwrap(){assert!(exit.success());break}
+       assert!(std::time::Instant::now()<deadline);thread::sleep(Duration::from_millis(20));}
+ } #[test] fn shared_host_reconnect_lease_history_and_secretary(){
  let state=std::env::temp_dir().join(format!("maid-host-contract-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
  std::fs::create_dir_all(&state).unwrap();let dir=std::env::temp_dir();
  struct Guard(std::process::Child);impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
