@@ -18,7 +18,7 @@ impl App {
         for p in 0..self.projects.len(){v.push(Node::Project(p));v.extend(self.wins.iter().enumerate().filter(|(_,w)|w.p==p && w.visible && !w.secretary).map(|(i,_)|Node::Window(i)));}
         v.push(Node::AddProject);v
     }
-    fn window(&self)->Option<usize>{match self.selected{Node::Window(i)=>Some(i),Node::Secretary=>self.wins.iter().rposition(|w|w.secretary && w.alive).or_else(||self.wins.iter().rposition(|w|w.secretary)),_=>None}}
+    fn window(&self)->Option<usize>{match self.selected{Node::Window(i)=>Some(i),Node::Secretary=>self.wins.iter().rposition(|w|w.secretary && w.alive),_=>None}}
     fn project(&self)->Option<usize>{match self.selected{Node::Project(p)=>Some(p),Node::Window(i)=>Some(self.wins[i].p),_=>None}}
     fn targets(&self,i:usize)->Vec<usize>{self.wins.iter().enumerate().filter(|(j,w)|*j!=i && !w.secretary && w.visible && w.alive).map(|(j,_)|j).collect()}
     fn top_scroll(&self)->bool{matches!(self.selected,Node::Project(_)) || self.window().is_some_and(|i|self.wins[i].external.is_some())}
@@ -212,7 +212,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         Page::Conversation=>screen=w.is_some(),
         Page::Home=>match a.selected{
             Node::AddProject=>text.extend(index_info(&a.index)),
-            Node::Secretary=>{if let Some(i)=w{text.push(format!("{} | {}",a.wins[i].name,if a.wins[i].alive{"running"}else{"exited"}));screen=true;}else{text.push("No secretary started.".into())}}
+            Node::Secretary=>{if let Some(i)=w{text.push(format!("{} | {}",a.wins[i].name,if a.wins[i].alive{"running"}else{"exited"}));screen=true;}else{text.push("Secretary is not running.".into())}}
             Node::Project(p)=>{let rows:Vec<_>=a.wins.iter().filter(|w|w.p==p && w.visible && !w.secretary).collect();text.push(projects::friendly_path(&a.projects[p].1).display().to_string());text.push(format!("{} conversations | {} running",rows.len(),rows.iter().filter(|w|w.alive).count()));let cap=inside.height.saturating_sub(6).max(1) as usize; let off=a.scroll.min(rows.len().saturating_sub(1)); for win in rows.iter().skip(off).take(cap){text.push(format!("{}   {}   {}",win.name,if win.alive{"running"}else{"ended"},if win.role.is_empty(){"unassigned"}else{&win.role}))}if rows.len()>cap{text.push(format!("{}-{}/{}",off+1,(off+cap).min(rows.len()),rows.len()));}},
             Node::Window(i)=>{let win=&a.wins[i];text.push(format!("{} | {}",if win.alive{"Running"}else{"Exited"},if win.role.is_empty(){"unassigned"}else{win.role.as_str()}));screen=true;}
         }
@@ -413,7 +413,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             K::Char('q'|'Q')=>return Ok(false),K::Char('?')=>a.page=Page::Help,
             K::Up|K::Down=>{let nodes=a.tree();let i=nodes.iter().position(|n|n==&a.selected).unwrap_or(0);a.navigate(nodes[if k.code==K::Up{i.saturating_sub(1)}else{(i+1).min(nodes.len()-1)}])},
             k if k==K::Char('p') || k==K::Char('P') || (k==K::Enter && a.selected==Node::AddProject)=>a.page=folder(a.project().map(|p|a.projects[p].1.clone()).unwrap_or(std::env::current_dir()?))?,
-            K::Enter=>if w.is_some(){a.typing=false;a.scroll=0;a.page=Page::Conversation}else if let Some(p)=a.project(){if let Some(i)=a.wins.iter().position(|v|v.p==p){a.navigate(Node::Window(i));a.page=Page::Conversation}else{a.note="Press N to create the first conversation.".into()}}else{a.note="No native secretary connected.".into()},
+            K::Enter=>if w.is_some(){a.typing=false;a.scroll=0;a.page=Page::Conversation}else if let Some(p)=a.project(){if let Some(i)=a.wins.iter().position(|v|v.p==p){a.navigate(Node::Window(i));a.page=Page::Conversation}else{a.note="Press N to create the first conversation.".into()}}else{a.note="Secretary is not running. Press S for setup.".into()},
             K::Char('a'|'A') if a.project().is_some()=>{let p=a.project().unwrap();let rows=external::list(&a.state,&a.projects[p].1)?;a.page=Page::Attach(0,rows)},
             K::Delete|K::Char('x'|'X')=>{if let Some(i)=w{a.page=Page::ConfirmX(if a.wins[i].external.is_some(){format!("Unbind {}? The external client remains open.",a.wins[i].name)}else{format!("Close {}? Its process will end.",a.wins[i].name)},false);}else if let Some(p)=a.project(){a.page=Page::ConfirmX(format!("Remove {} from index? Files stay on disk.",a.projects[p].0),false);}},
 
@@ -457,11 +457,11 @@ fn sec_browse(dir:PathBuf,original:PathBuf,c:usize)->Result<Page>{let dir=valid_
 fn drive_picker(original:PathBuf,c:usize)->Page{let roots=(b'A'..=b'Z').map(|v|PathBuf::from(format!("{}:/",v as char))).filter(|p|p.is_dir()).collect();Page::SecBrowse(PathBuf::new(),0,roots,original,c)}
 fn load_secretary(state:&Path,index:&Path,clients:&[String])->(PathBuf,usize){let data=std::fs::read(state.join("secretary.json")).ok().and_then(|v|serde_json::from_slice::<serde_json::Value>(&v).ok()).unwrap_or_default();let dir=data["cwd"].as_str().map(Path::new).map(Path::to_path_buf).unwrap_or_else(||recommended_dir(index));(dir,clients.iter().position(|c|Some(c.as_str())==data["client"].as_str()).unwrap_or(0))}
 enum Update{Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),Error(String)}
-fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Tasks(v)=>a.envelopes=v,Update::External(path,items)=>{if let Some(p)=a.projects.iter().position(|(_,root)|root==&path){for w in &mut a.wins{if w.p==p && w.external.is_some(){w.visible=false;}}for(r,body)in items{apply_external(a,db,p,r,body)?;}for w in &mut a.wins{if w.p==p && w.external.is_some() && !w.visible{w.body.clear();}}if let Some(i)=a.window(){if !a.wins[i].visible{a.navigate(Node::Project(p));a.page=Page::Home;a.note="External binding changed. Refresh with A.".into();}}}},Update::Error(e)=>a.note=e,Update::List(items)=>{for row in items{
+fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Tasks(v)=>a.envelopes=v,Update::External(path,items)=>{if let Some(p)=a.projects.iter().position(|(_,root)|root==&path){for w in &mut a.wins{if w.p==p && w.external.is_some(){w.visible=false;}}for(r,body)in items{apply_external(a,db,p,r,body)?;}for w in &mut a.wins{if w.p==p && w.external.is_some() && !w.visible{w.body.clear();}}if let Some(i)=a.window(){if !a.wins[i].visible{a.navigate(Node::Project(p));a.page=Page::Home;a.note="External binding changed. Refresh with A.".into();}}}},Update::Error(e)=>a.note=e,Update::List(items)=>{let previous=if a.selected==Node::Secretary{a.window()}else{None};for row in items{
     if let Some(w)=a.wins.iter_mut().find(|w|w.id==row.id){w.alive=row.alive;continue}
     let p=if row.secretary{usize::MAX}else if let Some(p)=a.projects.iter().position(|(_,p)|paths_same(p,Path::new(&row.cwd))){p}else{continue};
     let role=ledger::role(db,&row.id)?;a.wins.push(Win{p,name:row.name,id:row.id.clone(),role,alive:row.alive,secretary:row.secretary,external:None,body:String::new(),visible:true,screen:None,size:(24,80)});
-    }if let Some(i)=a.wins.iter().position(|w|Some(&w.id)==a.awaiting.as_ref()){let sec=a.wins[i].secretary;a.navigate(if sec{Node::Secretary}else{Node::Window(i)});a.awaiting=None;a.page=Page::Conversation;}}
+    }if previous.is_some() && previous!=a.window() && matches!(a.page,Page::Conversation|Page::ConfirmX(..)){a.typing=false;a.folded=false;a.scroll=0;a.page=Page::Home;}if let Some(i)=a.wins.iter().position(|w|Some(&w.id)==a.awaiting.as_ref() && w.alive){let sec=a.wins[i].secretary;a.navigate(if sec{Node::Secretary}else{Node::Window(i)});a.awaiting=None;a.page=Page::Conversation;}}
     Update::Screen(id,request,s)=>{if let Some(i)=a.window(){if a.wins[i].id==id && a.scroll==request{let mut p=vt100::Parser::new(s.rows.max(1),s.cols.max(1),0);p.process(&s.data);a.wins[i].screen=Some(p);a.scroll=s.scroll;}}}
     }Ok(())}
 pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:bool)->Result<()>{
@@ -634,6 +634,19 @@ mod tests{
         for y in 0..3 { assert_eq!(b[(2,y)].symbol(), "|"); }
     }
     #[test]fn narrow_reader_ignores_terminal_padding(){let mut p=vt100::Parser::new(3,24,0);p.process(b"\x1b[48;2;41;41;41mhello                  \x1b[0m\r\nnext");let mut t=Terminal::new(TestBackend::new(8,3)).unwrap();t.draw(|f|grid(f,f.area(),p.screen(),true,false)).unwrap();let b=t.backend().buffer();assert_eq!(b[(0,0)].symbol(),"h");assert_eq!(b[(0,1)].symbol(),"n");assert_eq!(b[(7,0)].bg,Color::Reset);}
+    #[test]fn closed_secretary_shows_no_cached_terminal_or_live_actions(){
+        let mut a=test_app();a.selected=Node::Secretary;
+        a.wins[0].secretary=true;a.wins[0].alive=false;
+        let mut p=vt100::Parser::new(24,80,0);p.process(b"old terminal frame");a.wins[0].screen=Some(p);
+        let mut t=Terminal::new(TestBackend::new(100,24)).unwrap();
+        t.draw(|f|{draw(f,&mut a);}).unwrap();
+        let content=t.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
+        assert!(content.contains("Secretary is not running."));
+        assert!(!content.contains("old terminal frame"));
+        assert!(!content.contains("[Send task]"));assert!(!content.contains("[Close]"));
+        key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),Path::new("unused"),1).unwrap();
+        assert!(matches!(a.page,Page::Home));
+    }
     #[test]fn modal_captures_focus_and_enter_cancels_removal(){
         let mut a=test_app();a.selected=Node::Project(0);
         let db=Path::new("unused");
