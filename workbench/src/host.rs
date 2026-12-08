@@ -120,7 +120,7 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  db.execute_batch("CREATE TABLE IF NOT EXISTS tasks(task_id TEXT PRIMARY KEY,from_window TEXT NOT NULL,to_window TEXT NOT NULL,body TEXT NOT NULL,auto_return INTEGER NOT NULL,status TEXT DEFAULT 'queued',reply_summary TEXT DEFAULT '');UPDATE tasks SET status='failed' WHERE status IN ('queued','sent');")?;
  let hub=Arc::new(Mutex::new(Hub{db:Some(db),state:state.to_string_lossy().into_owned(),..Default::default()}));
  let worker=hub.clone();thread::spawn(move||loop{thread::sleep(Duration::from_millis(220));if let Ok(mut h)=worker.lock(){if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}}});let next=AtomicU64::new(1);
- loop{pipe::accept(&listener)?;let mut f=listener;listener=pipe::listener(&name,false)?;
+ loop{let connected=pipe::accept(&listener)?;let mut f=listener;listener=pipe::listener(&name,false)?;if !connected{continue}
  let data=hub.clone();let id=next.fetch_add(1,Ordering::Relaxed);thread::spawn(move ||{
  while let Ok(v)=read_frame(&mut f){let mut h=match data.lock(){Ok(l)=>l,Err(_)=>break};
  if v["op"]=="stop-if-idle"&&!h.entries.values().any(|e|e.session.alive()){let _=send(&mut f,&json!({"ok":null}));std::process::exit(0)}
@@ -161,14 +161,25 @@ mod pipe {
   let h=CreateNamedPipeW(wide(name).as_ptr(),3 | if first {0x0008_0000}else{0},8,255,65536,65536,500,&mut sa); // duplex, reject remote clients, byte mode
   let err=std::io::Error::last_os_error();LocalFree(desc.cast());if h==INVALID_HANDLE_VALUE{return Err(err.into());}Ok(File::from_raw_handle(h.cast()))
  }}
- pub fn accept(f:&File)->Result<()>{if unsafe{ConnectNamedPipe(f.as_raw_handle().cast(),ptr::null_mut())}==0{let e=std::io::Error::last_os_error();if e.raw_os_error()!=Some(535){return Err(e.into())}}Ok(())}
+ pub fn accept(f:&File)->Result<bool>{if unsafe{ConnectNamedPipe(f.as_raw_handle().cast(),ptr::null_mut())}==0{let e=std::io::Error::last_os_error();return match e.raw_os_error(){Some(535)=>Ok(true),Some(232)|Some(109)|Some(233)=>Ok(false),_=>Err(e.into())}}Ok(true)}
 }
 #[cfg(not(windows))]
-mod pipe{ use super::*;pub fn name(_: &Path)->Result<String>{bail!("Native host requires Windows")}pub fn open(_: &str)->Result<File>{bail!("Windows only")}pub fn listener(_: &str,_:bool)->Result<File>{bail!("Windows only")}pub fn accept(_:&File)->Result<()>{bail!("Windows only")} }
+mod pipe{ use super::*;pub fn name(_: &Path)->Result<String>{bail!("Native host requires Windows")}pub fn open(_: &str)->Result<File>{bail!("Windows only")}pub fn listener(_: &str,_:bool)->Result<File>{bail!("Windows only")}pub fn accept(_:&File)->Result<bool>{bail!("Windows only")} }
 #[cfg(all(test,windows))]
 mod tests {
  use super::*;
- #[test] fn serve_fixture(){if let Some(p)=std::env::var_os("MAID_TEST_PIPE_STATE"){serve(Path::new(&p)).unwrap();}}
+ #[test] fn abandoned_client_before_accept_keeps_next_connection_usable(){
+    let name=format!(r"\\.\pipe\MAID-abandoned-test-{}",std::process::id());
+    let first=pipe::listener(&name,true).unwrap();
+    drop(pipe::open(&name).unwrap());
+    assert!(!pipe::accept(&first).unwrap());
+    let second=pipe::listener(&name,false).unwrap();
+    drop(first);
+    let mut client=pipe::open(&name).unwrap();
+    assert!(pipe::accept(&second).unwrap());
+    send(&mut client,&json!("next")).unwrap();
+    assert_eq!(read_frame(&mut {second}).unwrap(),json!("next"));
+ } #[test] fn serve_fixture(){if let Some(p)=std::env::var_os("MAID_TEST_PIPE_STATE"){serve(Path::new(&p)).unwrap();}}
  #[test] fn shared_host_reconnect_lease_history_and_secretary(){
  let state=std::env::temp_dir().join(format!("maid-host-contract-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
  std::fs::create_dir_all(&state).unwrap();let dir=std::env::temp_dir();
