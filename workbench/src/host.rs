@@ -103,12 +103,20 @@ impl Hub{
  let op=v["op"].as_str().unwrap_or("");
  match op{
  "tasks"=>{let mut query=self.db()?.prepare("SELECT task_id,from_window,to_window,auto_return,status,reply_summary FROM tasks ORDER BY rowid DESC LIMIT 256")?;
- let mut items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;for t in &mut items{
-     if t["status"]=="sent" || t["status"]=="queued" {if let Some(e)=t["to"].as_str().and_then(|id|self.entries.get(id)){
-       if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi"){if let Ok(p)=e.session.parser.try_lock(){
-         if let Some(hint)=target_hint(&e.info.kind,&p.screen().contents()){t["target_hint"]=json!(hint)}
-       }}
-     }}
+ let mut items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+ // All tasks for a window observe the same frame in this response. Never retain
+ // a screen observation across requests: a trust dialog may already be gone.
+ let mut hints=BTreeMap::new();
+ for t in &mut items {
+     if t["status"]!="sent" && t["status"]!="queued" {continue}
+     let Some(e)=t["to"].as_str().and_then(|id|self.entries.get(id)) else {continue};
+     if !matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {continue}
+     if t["status"]=="queued" && e.info.kind!="pi" {continue}
+     let hint=*hints.entry(&e.info.id).or_insert_with(||{
+         let parser=e.session.parser.try_lock().ok()?;
+         target_hint(&e.info.kind,&parser.screen().contents())
+     });
+     if let Some(h)=hint {if t["status"]=="sent" || h=="project_trust" {t["target_hint"]=json!(h)}}
  }Ok(json!(items))}
  "queue"=>{let src=v["from"].as_str().context("Missing source")?;let dst=v["to"].as_str().context("Missing target")?;
  ensure!(src!=dst && self.entries.contains_key(src),"Select another native conversation");ensure!(self.entries.get(dst).is_some_and(|e|e.session.alive()),"Target is external, closed or unavailable");
