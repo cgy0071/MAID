@@ -42,12 +42,20 @@ fn grid(f:&mut Frame,area:Rect,s:&vt100::Screen,color:bool,preview:bool) {
             let end=(0..cols).rev().find(|&x|s.cell(y,x).is_some_and(|c|!c.contents().trim_end_matches(' ').is_empty()||c.is_wide_continuation())).map_or(0,|x|x+1);
             let mut line=Vec::new();let mut dx=0;
             for x in 0..end {let Some(c)=s.cell(y,x)else{continue};if c.is_wide_continuation(){continue}
-                let w=if c.is_wide(){2}else{1};if dx+w>area.width{visual.push(std::mem::take(&mut line));dx=0}
+                let w=if c.is_wide() && area.width>1{2}else{1};if dx+w>area.width{visual.push(std::mem::take(&mut line));dx=0}
                 line.push((dx,c));dx+=w;
             }visual.push(line);
         }
         let start=visual.len().saturating_sub(area.height as usize);
-        for(y,row)in visual.iter().skip(start).enumerate(){for(dx,c)in row{if *dx<area.width{paint(f,area.x+*dx,area.y+y as u16,c,color)}}}return;
+        for (y, row) in visual.iter().skip(start).enumerate() {
+            for &(dx, cell) in row {
+                let (x, y) = (area.x + dx, area.y + y as u16);
+                paint(f, x, y, cell, color);
+                // A two-column glyph must never consume the adjacent panel's border.
+                if cell.is_wide() && area.width == 1 { f.buffer_mut()[(x,y)].set_symbol("?"); }
+            }
+        }
+        return;
     }
     for y in 0..area.height.min(rows.saturating_sub(first)){for x in 0..area.width.min(cols){
         let Some(c)=s.cell(y+first,x)else{continue};if c.is_wide_continuation() || (c.is_wide() && x+1>=area.width){continue}
@@ -561,6 +569,20 @@ mod tests{
         let mut t=Terminal::new(TestBackend::new(7,3)).unwrap();
         t.draw(|f|grid(f,f.area(),p.screen(),true,false)).unwrap();let b=t.backend().buffer();
         assert_eq!(b[(0,0)].symbol(),"A");assert_eq!(b[(6,0)].symbol(),"G");assert_eq!(b[(0,1)].symbol(),"H");assert_eq!(b[(6,1)].symbol(),"N");
+    }
+    #[test]
+    fn one_column_reader_preserves_border_and_line_count() {
+        let mut p = vt100::Parser::new(3, 10, 0);
+        p.process("中A".as_bytes());
+        let mut t = Terminal::new(TestBackend::new(3, 3)).unwrap();
+        t.draw(|f| {
+            for y in 0..3 { f.buffer_mut()[(2,y)].set_symbol("|"); }
+            grid(f, Rect::new(1,0,1,3), p.screen(), true, false);
+        }).unwrap();
+        let b = t.backend().buffer();
+        assert_eq!(b[(1,0)].symbol(), "?");
+        assert_eq!(b[(1,1)].symbol(), "A");
+        for y in 0..3 { assert_eq!(b[(2,y)].symbol(), "|"); }
     }
     #[test]fn narrow_reader_ignores_terminal_padding(){let mut p=vt100::Parser::new(3,24,0);p.process(b"\x1b[48;2;41;41;41mhello                  \x1b[0m\r\nnext");let mut t=Terminal::new(TestBackend::new(8,3)).unwrap();t.draw(|f|grid(f,f.area(),p.screen(),true,false)).unwrap();let b=t.backend().buffer();assert_eq!(b[(0,0)].symbol(),"h");assert_eq!(b[(0,1)].symbol(),"n");assert_eq!(b[(7,0)].bg,Color::Reset);}
     #[test]fn typing_letters_cannot_open_role_actions_from_preview(){
