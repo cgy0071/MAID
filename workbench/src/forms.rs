@@ -33,7 +33,12 @@ impl Body {
     fn chips(&mut self,items:&[(&str,Click,bool)]){
         let mut spans=Vec::new();let mut x=0;let mut hits=vec![];let mut focused=false;
         for &(label,action,on) in items{
+            let label=if Line::from(label).width()>usize::from(self.width){label.trim_matches(|c|c=='[' || c==']')}else{label};
             let n=Line::from(label).width() as u16;
+            if x>0 && x+n>self.width{
+                self.rows.push(Row{line:Line::from(std::mem::take(&mut spans)),hits:std::mem::take(&mut hits),focus:focused,style:Style::default()});
+                x=0;focused=false;
+            }
             spans.push(Span::styled(label.to_owned(),if on{self.active()}else{self.muted()}));
             if x<self.width{hits.push((x,n.min(self.width-x),action));}
             x+=n+1;spans.push(Span::raw(" "));focused|=on;

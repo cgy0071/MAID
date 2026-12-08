@@ -725,6 +725,18 @@ mod tests{
         click(&mut a,Path::new("unused"),Click::Cancel).unwrap();assert!(matches!(a.page,Page::Home));
     }
     #[test]
+    fn narrow_quick_fill_note_stays_visible_and_clickable() {
+        let mut a=test_app();a.original[2]="handoff sample".into();
+        a.page=Page::Send("a".into(),"b".into(),"draft".into(),3);
+        let mut t=Terminal::new(TestBackend::new(20,8)).unwrap();
+        t.draw(|f|{draw(f,&mut a);}).unwrap();
+        let rect=a.buttons.iter().find(|v|v.1==Click::ImportNote).unwrap().0;
+        let visible=(rect.x..rect.right()).map(|x|t.backend().buffer()[(x,rect.y)].symbol()).collect::<String>();
+        assert!(visible.contains("Handoff"));
+        click(&mut a,Path::new("unused"),Click::ImportNote).unwrap();
+        assert!(matches!(&a.page,Page::Send(_,_,s,1) if s=="handoff sample"));
+    }
+    #[test]
     fn eight_row_send_form_keeps_typed_tail_visible() {
         let mut a=test_app();
         a.page=Page::Send("a".into(),"b".into(),format!("{} END","word ".repeat(80)),1);
