@@ -113,10 +113,13 @@ impl Hub{
  let mut items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?,"failure_reason":r.get::<_,String>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
  // All tasks for a window observe the same frame in this response. Never retain
  // a screen observation across requests: a trust dialog may already be gone.
+ let mut sent=self.db()?.prepare("SELECT DISTINCT to_window FROM tasks WHERE status='sent'")?;
+ let awaiting=sent.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
  let mut hints=BTreeMap::new();
  for t in &mut items {
      if t["status"]!="sent" && t["status"]!="queued" {continue}
      let Some(e)=t["to"].as_str().and_then(|id|self.entries.get(id)) else {continue};
+     if t["status"]=="queued" && awaiting.contains(&e.info.id){t["target_hint"]=json!("previous_receipt");continue}
      if t["status"]=="queued" && e.writer.is_some(){t["target_hint"]=json!("input_held");continue}
      if !matches!(e.info.kind.as_str(),"codex"|"agy"|"pi"|"opencode"|"dsh") {continue}
      if t["status"]=="queued" && e.info.kind!="pi" {continue}
@@ -131,7 +134,10 @@ impl Hub{
  let body=v["body"].as_str().context("Missing task")?;ensure!(!body.trim().is_empty() && body.len()<=16000 && !body.chars().any(char::is_control),"Invalid task text");
  let db=self.db()?;let task:String=db.query_row("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return) VALUES(lower(hex(randomblob(16))),?1,?2,?3,?4) RETURNING task_id",rusqlite::params![src,dst,body,v["auto"].as_bool().unwrap_or(false)],|r|r.get(0))?;
  self.pump()?;Ok(json!(task))}
- "ready"=>{let e=self.entries.get_mut(v["id"].as_str().unwrap_or("")).context("Select native target")?;ensure!(e.session.alive() && e.writer.is_none(),"Window closed or input held");e.ready=true;self.pump()?;Ok(Value::Null)}
+ "ready"=>{let id=v["id"].as_str().unwrap_or("");
+ let awaiting:bool=self.db()?.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=? AND status='sent')",[id],|r|r.get(0))?;
+ ensure!(!awaiting,"Previous task is awaiting a receipt. Ready was not recorded.");
+ let e=self.entries.get_mut(id).context("Select native target")?;ensure!(e.session.alive() && e.writer.is_none(),"Window closed or input held");e.ready=true;self.pump()?;Ok(Value::Null)}
  "reply"=>{let task=v["task"].as_str().context("Missing task")?;let msg=v["summary"].as_str().context("Missing summary")?;ensure!(!msg.trim().is_empty() && msg.len()<=4096 && !msg.chars().any(char::is_control),"Invalid summary");
  let dst:String=self.db()?.query_row("SELECT to_window FROM tasks WHERE task_id=?",[task],|r|r.get(0))?;
  ensure!(self.entries.get(&dst).is_some_and(|e|Some(e.token.as_str())==v["token"].as_str()),"Reply must come from the target window");
@@ -254,6 +260,7 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  if !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name='failure_reason')",[],|r|r.get::<_,bool>(0))? {
      db.execute("ALTER TABLE tasks ADD COLUMN failure_reason TEXT NOT NULL DEFAULT ''",[])?;
  }
+ db.execute_batch("CREATE INDEX IF NOT EXISTS tasks_awaiting_receipt ON tasks(to_window) WHERE status='sent'")?;
  db.execute("UPDATE tasks SET status='failed',failure_reason='host_restarted' WHERE status IN ('queued','sent')",[])?;
  let hub=Arc::new(Mutex::new(Hub{db:Some(db),state:state.to_string_lossy().into_owned(),..Default::default()}));
  let clients=Arc::new(Mutex::new((0usize,std::time::Instant::now())));

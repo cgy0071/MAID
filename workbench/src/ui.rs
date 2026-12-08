@@ -238,7 +238,8 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     format!("Queued: open {dst} to choose project trust, then mark ready.")
                 },
                 Some("queued")=>{let dst=destination(a,t["to"].as_str().unwrap_or(""));
-                    if t["target_hint"]=="input_held"{format!("Queued for {dst}: input is in use. Wait for its release.")}
+                    if t["target_hint"]=="previous_receipt"{format!("Queued for {dst}: waiting for the previous task's receipt.")}
+                    else if t["target_hint"]=="input_held"{format!("Queued for {dst}: input is in use. Wait for its release.")}
                     else{format!("Queued for {dst}. Only at an empty, idle prompt, click Ready once.")}},
 
                 Some("sent")=>{let dst=a.wins.iter().find(|w|t["to"]==w.id).map(|w|destination(a,&w.id)).unwrap_or_else(||"target window".into());match t["target_hint"].as_str(){
