@@ -65,7 +65,7 @@ impl Hub{
  let sec=v["secretary"].as_bool().unwrap_or(false);
  if sec {if let Some(e)=self.entries.values().find(|e|e.info.secretary&&e.session.alive()){ensure!(e.info.kind==kind && Path::new(&e.info.cwd)==cwd,"A different secretary is already running");return Ok(json!(getinfo(e)));}}
  ensure!(self.entries.len()<256,"Session history limit reached");let (r,c)=dims(&v)?;let token:String=self.db()?.query_row("SELECT lower(hex(randomblob(32)))",[],|r|r.get(0))?;
- let exe=std::env::current_exe()?;let bin=exe.to_string_lossy();let child_path=std::env::join_paths(std::iter::once(exe.parent().unwrap().to_owned()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())))?;let session=Session::spawn_bound(&cwd,&kind,r,c,&[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)])?;
+ let exe=std::env::current_exe()?;let bin=exe.to_string_lossy();let child_path=std::env::join_paths(std::iter::once(exe.parent().unwrap().to_owned()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())))?;let session=Session::spawn_bound(&cwd,&kind,r,c,v["color"].as_bool(),&[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)])?;
  self.next+=1;let n=self.next;let id=format!("native-{:x}-{:x}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),n);
  let name=format!("{kind} #{n}");let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true};
  self.entries.insert(id,Entry{ready:info.kind=="shell",token,info:info.clone(),session,writer:None});Ok(json!(info))}
@@ -93,10 +93,21 @@ impl Host{
     Ok(host)
  }
  pub fn connect(state:&Path)->Result<Self>{
+    Self::open_endpoint(state,true)
+ }
+ fn connect_after_idle(state:&Path)->Result<Self>{Self::open_endpoint(state,false)}
+ fn open_endpoint(state:&Path,upgrade:bool)->Result<Self>{
     let name=pipe::name(state)?;
     for attempt in 0..120 {
         match pipe::open(&name){
-            Ok(f)=>return Self::negotiated(f),
+            Ok(f)=>{
+                let host=Self::negotiated(f)?;
+                if upgrade && attempt==0 && host.rpc(json!({"op":"hello","protocol":1}))?["client_color"]!=true
+                    && host.list()?.iter().all(|w|!w.alive) && host.stop_if_idle().is_ok(){
+                    drop(host); thread::sleep(Duration::from_millis(100)); return Self::connect_after_idle(state);
+                }
+                return Ok(host)
+            },
             Err(e)=>match e.downcast_ref::<std::io::Error>().and_then(|io|io.raw_os_error()){
                 Some(2) if attempt==0=>{
                     #[cfg(windows)]{
@@ -117,7 +128,7 @@ impl Host{
  }
  fn rpc(&self,v:Value)->Result<Value>{let mut f=self.pipe.lock().map_err(|_|anyhow!("Host connection unavailable"))?;send(&mut f,&v)?;let r=read_frame(&mut f)?;if let Some(e)=r["error"].as_str(){bail!("{e}")} Ok(r["ok"].clone())}
  pub fn list(&self)->Result<Vec<Info>>{Ok(serde_json::from_value(self.rpc(json!({"op":"list"}))?)?)}
- pub fn create(&self,cwd:&Path,kind:&str,secretary:bool,rows:u16,cols:u16)->Result<Info>{Ok(serde_json::from_value(self.rpc(json!({"op":"create","cwd":cwd,"kind":kind,"secretary":secretary,"rows":rows,"cols":cols}))?)?)}
+ pub fn create(&self,cwd:&Path,kind:&str,secretary:bool,rows:u16,cols:u16)->Result<Info>{Ok(serde_json::from_value(self.rpc(json!({"op":"create","color":std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"kind":kind,"secretary":secretary,"rows":rows,"cols":cols}))?)?)}
  pub fn acquire(&self,id:&str)->Result<()>{self.rpc(json!({"op":"acquire","id":id}))?;Ok(())}
  pub fn release(&self,id:&str)->Result<()>{self.rpc(json!({"op":"release","id":id}))?;Ok(())}
  pub fn input(&self,id:&str,bytes:&[u8])->Result<()>{self.rpc(json!({"op":"input","id":id,"bytes":bytes}))?;Ok(())}
@@ -150,7 +161,7 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  while let Ok(v)=read_frame(&mut f){
  if v["op"]=="hello" {
     negotiated=v["protocol"]==1;
-    let reply=if negotiated{json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true}})}else{json!({"error":"Unsupported session protocol"})};
+    let reply=if negotiated{json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true}})}else{json!({"error":"Unsupported session protocol"})};
     if send(&mut f,&reply).is_err() || !negotiated{break} continue
  }
  if !negotiated {let _=send(&mut f,&json!({"error":"Session handshake required; no action was sent"}));break}

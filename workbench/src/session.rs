@@ -28,9 +28,9 @@ impl Session {
         Self::spawn_kind(cwd,"shell",rows,cols)
     }
     pub fn spawn_kind(cwd: &Path, kind: &str, rows:u16, cols:u16) -> Result<Self> {
-        Self::spawn_bound(cwd,kind,rows,cols,&[])
+        Self::spawn_bound(cwd,kind,rows,cols,None,&[])
     }
-    pub fn spawn_bound(cwd:&Path,kind:&str,rows:u16,cols:u16,vars:&[(&str,&str)])->Result<Self>{
+    pub fn spawn_bound(cwd:&Path,kind:&str,rows:u16,cols:u16,color:Option<bool>,vars:&[(&str,&str)])->Result<Self>{
         ensure!(cwd.is_dir(), "Project folder is not available");
         let size = geometry(rows, cols);
         let pair = native_pty_system().openpty(size).context("Open local terminal")?;
@@ -47,6 +47,7 @@ impl Session {
         if !kind.eq_ignore_ascii_case("shell") {
             let (program,script)=launch_spec(kind)?;cmd = CommandBuilder::new(program);if let Some(script)=script{cmd.arg(script);}if kind=="openclaw"{cmd.arg("tui");}
         }
+        match color { Some(true)=>{cmd.env_remove("NO_COLOR");}, Some(false)=>{cmd.env("NO_COLOR","1");}, None=>() }
         for &(k,v) in vars{cmd.env(k,v);}
         cmd.cwd(crate::projects::friendly_path(cwd));
         cmd.env("TERM", "xterm-256color");

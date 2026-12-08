@@ -11,7 +11,7 @@ enum Page { Send(String,String,String,usize), Home, Conversation, Help, Edit([St
 #[derive(Clone,Copy,Debug,PartialEq)]enum Click{Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,Confirm,Cancel}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 fn destination(a:&App,id:&str)->String{a.wins.iter().find(|w|w.id==id).map(|w|format!("{} / {}",if w.secretary{"Global"}else{&a.projects[w.p].0},w.name)).unwrap_or_else(||"No available window".into())}
-struct App { folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
+struct App { launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
 impl App {
     fn tree(&self)->Vec<Node> {
         let mut v=vec![Node::Secretary];
@@ -139,6 +139,9 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let heading=format!(" {badge} |{}",title);
     let accent=themed(a.color,if editing{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
     let b=if full{Block::default().borders(Borders::ALL).border_type(BorderType::Double).border_style(accent).title(Span::styled(heading,accent))}else{panel(&title,a.color)};let mut inside=b.inner(right);f.render_widget(b,right);
+    let mut toolbar_rows=1u16;let mut used=0u16;
+    for len in [11u16,6,6,10,7,7] {if len>inside.width{continue}if used+len>inside.width{toolbar_rows+=1;used=0}used+=len+1;}
+    a.launch_size=(inside.height.saturating_sub(toolbar_rows).max(1),inside.width.max(1));
     if !a.note.is_empty() && inside.height>2{
         inside.height-=1;
         f.render_widget(Paragraph::new(a.note.as_str()).style(themed(a.color,Color::Yellow)),Rect::new(inside.x,inside.y+inside.height,inside.width,1));
@@ -297,13 +300,13 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
                 let label=destination(a,&target.id);a.page=Page::Home;a.note=format!("Task registered for {label}: {task}");},
             K::Enter=>*j=if *j==0{1}else{5},_=>{}
         }}
-        Page::New(j)=>{let mut ix=*j;match k.code{K::Left|K::Right|K::Char(' ')=>ix=step(ix,a.clients.len(),k.code),K::Enter=>{let p=a.project().unwrap();let info=a.host.create(&a.projects[p].1,&a.clients[ix],false,24,80)?;a.awaiting=Some(info.id);a.page=Page::Home;return Ok(true)},_=>{}}a.page=Page::New(ix)}
+        Page::New(j)=>{let mut ix=*j;match k.code{K::Left|K::Right|K::Char(' ')=>ix=step(ix,a.clients.len(),k.code),K::Enter=>{let p=a.project().unwrap();let info=a.host.create(&a.projects[p].1,&a.clients[ix],false,a.launch_size.0,a.launch_size.1)?;a.awaiting=Some(info.id);a.page=Page::Home;return Ok(true)},_=>{}}a.page=Page::New(ix)}
         Page::Setup(dir,c,on_client)=>{match k.code{
             K::Up|K::Down|K::Tab|K::BackTab=>*on_client=!*on_client,
             K::Left|K::Right|K::Char(' ')=>{if *on_client{*c=step(*c,a.clients.len(),k.code)}else{cycle_folder(&mut a.folder_choices,dir,k.code);}},
             K::Char('i'|'I') if !*on_client=>a.page=Page::SecPath(String::new(),dir.clone(),*c),
             K::Char('b'|'B')|K::Enter if !*on_client=>a.page=sec_browse(if !dir.is_dir(){a.index.parent().unwrap_or(dir).to_owned()}else{dir.clone()},dir.clone(),*c)?,
-            K::Enter=>{let cwd=prepare_secretary_dir(dir,&a.index)?;let kind=&a.clients[*c];let info=a.host.create(&cwd,kind,true,24,80)?;save_secretary(&a.state,&cwd,kind)?;a.awaiting=Some(info.id);a.page=Page::Home},_=>{}}}
+            K::Enter=>{let cwd=prepare_secretary_dir(dir,&a.index)?;let kind=&a.clients[*c];let info=a.host.create(&cwd,kind,true,a.launch_size.0,a.launch_size.1)?;save_secretary(&a.state,&cwd,kind)?;a.awaiting=Some(info.id);a.page=Page::Home},_=>{}}}
         Page::SecBrowse(dir,j,rows,original,c)=>match browse_key(dir,*j,rows,k.code){
             Browse::Move(i)=>*j=i,Browse::Open(p)=>a.page=sec_browse(p,original.clone(),*c)?,
             Browse::Drives=>a.page=drive_picker(original.clone(),*c),
@@ -409,7 +412,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         let selected=demand.lock().unwrap().clone();
         if let Some((id,scroll))=selected{if let Ok(s)=reader.snapshot(&id,scroll){let stamp=(id.clone(),scroll,s.generation,s.rows,s.cols);if prev.as_ref()!=Some(&stamp){prev=Some(stamp);if tx.send(Update::Screen(id,scroll,s)).is_err(){break}}}}else{prev=None}
         std::thread::park_timeout(Duration::from_millis(75));}});
-    let mut geometry=None;let mut a=App{folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
+    let mut retry_resize=Instant::now();let mut geometry=None;let mut a=App{launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
 
     let mut pending=None; let mut dirty=true; let mut hit=(Rect::default(),Vec::new());
     loop{
@@ -418,7 +421,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         if dirty { term.draw(|f|{hit=draw(f,&mut a)})?; dirty=false; }
         *watch.lock().unwrap()=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
         {let next=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));let mut demand=want.lock().unwrap();if *demand!=next{*demand=next;drop(demand);snapshots.thread().unpark();}}
-        let desired=a.window().filter(|&i|a.wins[i].external.is_none()).filter(|_|matches!(a.page,Page::Conversation|Page::Home)).map(|i|{let w=&a.wins[i];(w.id.clone(),w.size,a.typing)}); if geometry!=desired{if let Some((ref id,(r,c),_))=desired{let _=a.host.resize(id,r,c);}geometry=desired;}
+        let desired=a.window().filter(|&i|a.wins[i].external.is_none()).filter(|_|matches!(a.page,Page::Conversation|Page::Home)).map(|i|{let w=&a.wins[i];(w.id.clone(),w.size,a.typing)}); if geometry!=desired && Instant::now()>=retry_resize{if let Some((ref id,(r,c),_))=desired{if a.host.resize(id,r,c).is_ok(){geometry=desired;}else{retry_resize=Instant::now()+Duration::from_millis(500);}}else{geometry=None;}}
         let input=if let Some(e)=pending.take(){e}else{if !event::poll(Duration::from_millis(12))?{continue}event::read()?};
         if matches!(&input,Event::Mouse(m) if m.kind==MouseEventKind::Moved){continue}
         dirty=true;
@@ -462,7 +465,7 @@ mod tests{
         assert_eq!(browse_key(&p,0,&rows,K::Enter),Browse::Use);
         for (dir,label) in [(root,".. (Drives)"),(p.as_path(),".. (Parent folder)")]{let mut items=vec![];browse_rows(&mut items,dir,1,&rows,20);assert!(items[0].contains("Use this folder"));assert_eq!(items[1],format!("> {label}"));}
     }
-    fn test_app()->App{App{folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),role:String::new(),alive:true,secretary:false,external:None,body:String::new(),visible:true,screen:None,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,note:String::new(),color:true}}
+    fn test_app()->App{App{launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),role:String::new(),alive:true,secretary:false,external:None,body:String::new(),visible:true,screen:None,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,note:String::new(),color:true}}
     #[test]fn external_enter_survives_inventory_refresh_and_revocation(){
         let mut a=test_app();let path=a.projects[0].1.clone();let db=Path::new("unused-fixture.sqlite");
         let row=external::Row{project:path.clone(),source:"demo".into(),id:"fixture".into(),instance:"one".into(),name:"Example".into(),status:"idle".into(),claimed:true};
