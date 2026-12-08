@@ -584,4 +584,32 @@ mod secretary_folder_tests{
         assert!(!base.join("projects.json").exists());
         std::fs::remove_file(base.join("secretary.json")).unwrap();std::fs::remove_dir(dir).unwrap();std::fs::remove_dir(base).unwrap();
     }
+    #[test]
+    fn terminal_snapshot_preserves_midword_color_through_repaints() {
+        let mut host = vt100::Parser::new(4, 32, 0);
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(32, 4)).unwrap();
+        let frames: &[&[u8]] = &[
+            b"pre\x1b[38;2;1;82;163;48;5;39mview\x1b[0m tail",
+            "\x1b[2;1H中\x1b[38;5;123m文\x1b[0m!".as_bytes(),
+            b"\x1b[1;4H\x1b[38;5;99;48;2;11;22;33mX\x1b[0mY",
+        ];
+        for (i, bytes) in frames.iter().enumerate() {
+            host.process(bytes);
+            let mut reader = vt100::Parser::new(4, 32, 0);
+            reader.process(&host.screen().contents_formatted());
+            for preview in [false, true] {
+                term.draw(|f|grid(f, f.area(), reader.screen(), true, preview)).unwrap();
+                for y in 0..4 { for x in 0..32 {
+                    let c = host.screen().cell(y, x).unwrap();
+                    if c.is_wide_continuation() { continue; }
+                    let actual = &term.backend().buffer()[(x,y)];
+                    let glyph = c.contents();
+                    let expected = if glyph.is_empty() { " " } else { &glyph };
+                    assert_eq!((actual.symbol(), actual.fg, actual.bg),
+                        (expected, col(c.fgcolor()), col(c.bgcolor())),
+                        "frame {i}, preview {preview}, cell ({x},{y})");
+                }}
+            }
+        }
+    }
 }
