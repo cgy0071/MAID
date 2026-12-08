@@ -27,7 +27,7 @@ fn paste_draft(a:&mut App,value:&str){
     }
 }
 fn destination(a:&App,id:&str)->String{a.wins.iter().find(|w|w.id==id).map(|w|format!("{} / {}",if w.secretary{"Global"}else{&a.projects[w.p].0},w.name)).unwrap_or_else(||"No available window".into())}
-struct App { launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
+struct App { launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, cancel_focus:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
 impl App {
     fn tree(&self)->Vec<Node> {
         let mut v=vec![Node::Secretary];
@@ -106,13 +106,14 @@ fn actions(page:&Page, node:Node, save:bool, typing:bool, writable:bool)->&'stat
         Page::Conversation if typing=>&[("Ctrl+]","Read only"),("Ctrl+B","Sidebar"),("Esc","Back")],
         Page::Conversation if writable=>&[("Enter","Type"),("Ctrl+B","Sidebar"),("Esc","Back"),("PgUp/Dn","Scroll")],
         Page::Conversation=>&[("Ctrl+B","Sidebar"),("Esc","Back"),("PgUp/Dn","Scroll")],
+        Page::Send(_,_,_,5)=>&[("←→","Button"),("Enter","Select"),("Esc","Cancel")],
         Page::Send(..)=>&[("↑↓","Field"),("←→","Target"),("Enter","Select"),("Esc","Cancel")],
         Page::Help=>&[("Esc","Back")],
         Page::Folder(..)|Page::SecBrowse(..)=>&[("↑↓","Move"),("←","Parent"),("Enter","Open"),("Ctrl+L","Path"),("Esc","Back")],
         Page::SecPath(..)=>&[("Enter","Use path"),("Esc","Cancel")],
         Page::ConfirmX(..)=>&[("Enter","Confirm"),("Esc","Cancel")],
         Page::Attach(..)=>&[("↑↓","Move"),("Enter","Attach"),("Esc","Back")],
-        _ if save=>&[("Enter","Confirm"),("↑↓","Field"),("Esc","Cancel")],
+        _ if save=>&[("←→","Button"),("Enter","Select"),("Esc","Cancel")],
         Page::Setup(_,_,false)=>&[("Enter","Browse"),("↑↓","Field"),("←→","Project"),("Esc","Back")],
         Page::Transfer(_)=>&[("←→","Target"),("↑↓","Field"),("N","New target"),("Esc","Back")],
         Page::Edit(..)=>&[("↑↓","Field"),("Enter","Review"),("Esc","Cancel")],
@@ -340,6 +341,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         match action {Click::Confirm=>*yes=true,Click::Cancel=>*yes=false,_=>return Ok(())}
         key(a,KeyEvent::new(K::Enter,Mod::NONE),db,1)?;return Ok(())
     }
+    a.cancel_focus=false;
     if action==Click::Cancel {key(a,KeyEvent::new(K::Esc,Mod::NONE),db,1)?;return Ok(())}
     if let Click::Field(i)=action{
         a.save_focus=false;
@@ -377,7 +379,21 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     }
     if matches!(a.page,Page::Conversation) && k.code==K::Char('b') && k.modifiers.contains(Mod::CONTROL){if k.kind==KeyEventKind::Press{a.folded=!a.folded;}return Ok(true)}
     if k.code==K::Esc{a.folded=false;}
-    if matches!(a.page,Page::Home) || k.code==K::Esc{a.save_focus=false;}
+    if matches!(a.page,Page::Home) || k.code==K::Esc{a.save_focus=false;a.cancel_focus=false;}
+    let on_actions=(a.save_focus && form_field(&a.page).is_some()) || matches!(a.page,Page::Send(_,_,_,5));
+    if on_actions {
+        match k.code {
+            K::Left|K::Right=>{a.cancel_focus=!a.cancel_focus;return Ok(true)}
+            K::Tab|K::Down if !a.cancel_focus=>{a.cancel_focus=true;return Ok(true)}
+            K::BackTab|K::Up if a.cancel_focus=>{a.cancel_focus=false;return Ok(true)}
+            K::Enter if a.cancel_focus=>return key(a,KeyEvent::new(K::Esc,Mod::NONE),db,page),
+            K::Esc|K::Tab|K::Down=>{},
+            _ if a.cancel_focus=>return Ok(true),
+            _=>{}
+        }
+    }
+    let backwards=matches!(k.code,K::BackTab|K::Up);
+    a.cancel_focus=backwards && (form_field(&a.page).is_some_and(|(i,_)|i==0 && !a.save_focus) || matches!(a.page,Page::Send(_,_,_,0)));
     if let Page::Folder(dir,..)|Page::SecBrowse(dir,..)=&a.page{
         if k.code==K::Char('l') && k.modifiers.contains(Mod::CONTROL){
             let d=dir.clone();let prev=std::mem::replace(&mut a.page,Page::SecPath(String::new(),d,0));a.address_back=Some(Box::new(prev));return Ok(true)
@@ -532,7 +548,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         let selected=demand.lock().unwrap().clone();
         if let Some((id,scroll))=selected{if let Ok(s)=reader.snapshot(&id,scroll){let stamp=(id.clone(),scroll,s.generation,s.rows,s.cols);if prev.as_ref()!=Some(&stamp){prev=Some(stamp);if tx.send(Update::Screen(id,scroll,s)).is_err(){break}}}}else{prev=None}
         std::thread::park_timeout(Duration::from_millis(75));}});
-    let mut retry_resize=Instant::now();let mut geometry=None;let mut observed_geometry=None;let mut settled_since=Instant::now();let mut a=App{launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
+    let mut retry_resize=Instant::now();let mut geometry=None;let mut observed_geometry=None;let mut settled_since=Instant::now();let mut a=App{launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
 
     let mut pending=None; let mut dirty=true; let mut hit=(Rect::default(),Vec::new());
     loop{
@@ -596,7 +612,7 @@ mod tests{
         let output=t.backend().buffer().content.iter().map(|cell|cell.symbol()).collect::<String>();
         assert!(output.contains("Awaiting receipt from alpha / Shell"));
         assert!(!output.contains("Reply: NOT-DONE"));
-    }    fn test_app()->App{App{launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),role:String::new(),alive:true,secretary:false,external:None,body:String::new(),visible:true,screen:None,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,note:String::new(),color:true}}
+    }    fn test_app()->App{App{launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),role:String::new(),alive:true,secretary:false,external:None,body:String::new(),visible:true,screen:None,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,note:String::new(),color:true}}
     #[test]fn external_enter_survives_inventory_refresh_and_revocation(){
         let mut a=test_app();let path=a.projects[0].1.clone();let db=Path::new("unused-fixture.sqlite");
         let row=external::Row{project:path.clone(),source:"demo".into(),id:"fixture".into(),instance:"one".into(),name:"Example".into(),status:"idle".into(),claimed:true};
@@ -723,6 +739,17 @@ mod tests{
         click(&mut a,Path::new("unused"),Click::ImportTask).unwrap();
         assert!(matches!(&a.page,Page::Send(_,_,s,1) if s=="检查缓存"));
         click(&mut a,Path::new("unused"),Click::Cancel).unwrap();assert!(matches!(a.page,Page::Home));
+    }
+    #[test]
+    fn keyboard_cancel_discards_every_form_even_after_stray_text() {
+        for page in [Page::Send("source".into(),"target".into(),"draft".into(),0),Page::Edit(Default::default(),0),
+            Page::New(0),Page::Setup("sample".into(),0,false),Page::Transfer(0)] {
+            let mut a=test_app();a.page=page;
+            for k in [K::BackTab,K::Char('x')] {key(&mut a,KeyEvent::new(k,Mod::NONE),Path::new("unused"),1).unwrap();}
+            assert!(a.cancel_focus);
+            key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),Path::new("unused"),1).unwrap();
+            assert!(matches!(a.page,Page::Home));
+        }
     }
     #[test]
     fn narrow_quick_fill_note_stays_visible_and_clickable() {

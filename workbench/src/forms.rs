@@ -127,7 +127,8 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
         let s=if stacked && name.len()+2>width{name.to_owned()}else if compact{format!("[{name}]")}else{format!("[ {name} ]")};
         let n=(s.len() as u16).min(area.right().saturating_sub(x));if n==0{break}
         let rect=Rect::new(x,if action==Click::Submit{actions_y}else{end},n,1);
-        let style=if action==Click::Cancel{b.muted()}else if primary{b.active().add_modifier(Modifier::BOLD|Modifier::REVERSED)}else{theme.add_modifier(Modifier::BOLD)};
+        let selected=primary && ((action==Click::Cancel)==a.cancel_focus);
+        let style=if selected{b.active().add_modifier(Modifier::BOLD)}else if action==Click::Cancel{b.muted()}else{theme.add_modifier(Modifier::BOLD)};
         f.render_widget(Paragraph::new(s).style(style),rect);a.buttons.push((rect,action));
         if !stacked{x+=n+1;}
     }
