@@ -110,7 +110,13 @@ impl Host{
     for _ in 0..120 {
         match pipe::open(&name){
             Ok(f)=>{
-                let host=Self::negotiated(f)?;
+                let host=match Self::negotiated(f){
+                    Ok(host)=>host,
+                    Err(e) if retiring && e.downcast_ref::<std::io::Error>().is_some_and(|io|matches!(io.kind(),std::io::ErrorKind::UnexpectedEof|std::io::ErrorKind::BrokenPipe|std::io::ErrorKind::ConnectionReset))=>{
+                        thread::sleep(Duration::from_millis(25));continue
+                    }
+                    Err(e)=>return Err(e)
+                };
                 if host.skew {
                     if retiring { drop(host);thread::sleep(Duration::from_millis(25));continue }
                     if host.list()?.iter().all(|w|!w.alive) && host.stop_if_idle().is_ok(){

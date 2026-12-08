@@ -292,6 +292,8 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         Page::Send(src,dst,msg,j)=>{match k.code{
             K::Up|K::Down|K::Tab|K::BackTab=>*j=step(*j,6,k.code),
             K::Left|K::Right if *j==0=>{let ids:Vec<_>=a.wins.iter().filter(|v|v.visible && v.alive && v.external.is_none() && v.id!=*src).map(|v|&v.id).collect();if !ids.is_empty(){let k=step(ids.iter().position(|id|**id==*dst).unwrap_or(0),ids.len(),k.code);*dst=ids[k].clone();}},
+            // Win32 console input reports pasted LF as Ctrl+Enter, not Event::Paste.
+            K::Enter if *j==1 && k.modifiers.contains(Mod::CONTROL)=>{if msg.len()<16000{msg.push(' ')}},
             K::Backspace if *j==1=>{msg.pop();},K::Char(c) if *j==1 && !c.is_control() && msg.len()+c.len_utf8()<=16000=>msg.push(c),
             K::Enter if *j==2 || *j==3=>{let value=clean_message(&a.original[*j-1]);ensure!(!value.is_empty(),"Source field is empty");*msg=value;*j=1;},
             K::Enter|K::Left|K::Right|K::Char(' ') if *j==4=>a.auto_return=!a.auto_return,
@@ -413,7 +415,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         let selected=demand.lock().unwrap().clone();
         if let Some((id,scroll))=selected{if let Ok(s)=reader.snapshot(&id,scroll){let stamp=(id.clone(),scroll,s.generation,s.rows,s.cols);if prev.as_ref()!=Some(&stamp){prev=Some(stamp);if tx.send(Update::Screen(id,scroll,s)).is_err(){break}}}}else{prev=None}
         std::thread::park_timeout(Duration::from_millis(75));}});
-    let mut retry_resize=Instant::now();let mut geometry=None;let mut a=App{launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
+    let mut retry_resize=Instant::now();let mut geometry=None;let mut observed_geometry=None;let mut settled_since=Instant::now();let mut a=App{launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
 
     let mut pending=None; let mut dirty=true; let mut hit=(Rect::default(),Vec::new());
     loop{
@@ -422,7 +424,9 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         if dirty { term.draw(|f|{hit=draw(f,&mut a)})?; dirty=false; }
         *watch.lock().unwrap()=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
         {let next=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));let mut demand=want.lock().unwrap();if *demand!=next{*demand=next;drop(demand);snapshots.thread().unpark();}}
-        let desired=a.window().filter(|&i|a.wins[i].external.is_none()).filter(|_|matches!(a.page,Page::Conversation|Page::Home)).map(|i|{let w=&a.wins[i];(w.id.clone(),w.size,a.typing)}); if geometry!=desired && Instant::now()>=retry_resize{if let Some((ref id,(r,c),_))=desired{if a.host.resize(id,r,c).is_ok(){geometry=desired;}else{retry_resize=Instant::now()+Duration::from_millis(500);}}else{geometry=None;}}
+        let desired=a.window().filter(|&i|a.wins[i].external.is_none()).filter(|_|matches!(a.page,Page::Conversation|Page::Home)).map(|i|{let w=&a.wins[i];(w.id.clone(),w.size,a.typing)}); if observed_geometry!=desired{observed_geometry=desired.clone();settled_since=Instant::now();}
+        let same_session=geometry.as_ref().zip(desired.as_ref()).is_some_and(|(old,new):(&(String,(u16,u16),bool),_)|old.0==new.0);
+        if geometry!=desired && (!same_session || settled_since.elapsed()>=Duration::from_millis(350)) && Instant::now()>=retry_resize{if let Some((ref id,(r,c),_))=desired{if a.host.resize(id,r,c).is_ok(){geometry=desired;}else{retry_resize=Instant::now()+Duration::from_millis(500);}}else{geometry=None;}}
         let input=if let Some(e)=pending.take(){e}else{if !event::poll(Duration::from_millis(12))?{continue}event::read()?};
         if matches!(&input,Event::Mouse(m) if m.kind==MouseEventKind::Moved){continue}
         dirty=true;
