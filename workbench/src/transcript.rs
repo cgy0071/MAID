@@ -42,6 +42,22 @@ pub fn viewport(raw: &str, color: bool) -> Text<'static> {
     text
 }
 
+// Cache only the visible external transcript; scrolling changes the viewport, not the text.
+pub fn draw_cached(f: &mut ratatui::Frame, area: ratatui::layout::Rect, raw: &str, color: bool, scroll: usize) {
+    use ratatui::widgets::{Paragraph, Wrap};
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(String, bool, Paragraph<'static>)>> = const { std::cell::RefCell::new(None) };
+    }
+    CACHE.with(|slot| {
+        let mut cache = slot.borrow_mut();
+        if !cache.as_ref().is_some_and(|(text, mode, _)| text == raw && *mode == color) {
+            *cache = Some((raw.to_owned(), color, Paragraph::new(viewport(raw,color)).wrap(Wrap{trim:false})));
+        }
+        let (_, _, paragraph) = cache.as_mut().unwrap();
+        *paragraph = std::mem::take(paragraph).scroll((scroll.min(u16::MAX as usize) as u16,0));
+        f.render_widget(&*paragraph, area);
+    });
+}
 #[cfg(test)]
 #[test]
 fn colored_padding_does_not_push_next_row_down() {

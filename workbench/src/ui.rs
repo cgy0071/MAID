@@ -199,7 +199,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         f.render_widget(ratatui::widgets::Clear,r);
         if let Some(i)=w{let win=&mut a.wins[i];let size=(r.height.max(1),r.width.max(1));
             win.size=size;
-            if win.external.is_some(){let par=Paragraph::new(crate::transcript::viewport(&win.body,a.color)).wrap(Wrap{trim:false});f.render_widget(par.scroll((a.scroll.min(u16::MAX as usize) as u16,0)),r);}else if let Some(p)=&win.screen{grid(f,r,p.screen(),a.color,!full && a.scroll==0);}else{f.render_widget(Paragraph::new("Waiting for output..."),r)}
+            if win.external.is_some(){crate::transcript::draw_cached(f,r,&win.body,a.color,a.scroll);}else if let Some(p)=&win.screen{grid(f,r,p.screen(),a.color,!full && a.scroll==0);}else{f.render_widget(Paragraph::new("Waiting for output..."),r)}
         }
     }
     footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,w.is_some_and(|i|a.wins[i].alive && a.wins[i].external.is_none())),a.color);(inner,shown)
@@ -404,27 +404,35 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         }).collect();
         if xtx.send(Update::External(p,rows)).is_err(){return}
     }std::thread::sleep(Duration::from_millis(800));});
-    std::thread::spawn(move||{let mut last=Instant::now()-Duration::from_secs(5);let mut prev=None;
+    let snapshots=std::thread::spawn(move||{let mut last=Instant::now()-Duration::from_secs(5);let mut prev=None;
         loop{if last.elapsed()>Duration::from_millis(350){if let Ok(v)=reader.tasks(){if tx.send(Update::Tasks(v)).is_err(){break}}match reader.list(){Ok(rows)=>if tx.send(Update::List(rows)).is_err(){break},Err(e)=>{let _=tx.send(Update::Error(e.to_string()));break}}last=Instant::now()}
         let selected=demand.lock().unwrap().clone();
         if let Some((id,scroll))=selected{if let Ok(s)=reader.snapshot(&id,scroll){let stamp=(id.clone(),scroll,s.generation,s.rows,s.cols);if prev.as_ref()!=Some(&stamp){prev=Some(stamp);if tx.send(Update::Screen(id,scroll,s)).is_err(){break}}}}else{prev=None}
-        std::thread::sleep(Duration::from_millis(75));}});
+        std::thread::park_timeout(Duration::from_millis(75));}});
     let mut geometry=None;let mut a=App{folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
 
+    let mut pending=None; let mut dirty=true; let mut hit=(Rect::default(),Vec::new());
     loop{
-        *xroots.lock().unwrap()=a.projects.iter().map(|(_,p)|p.clone()).collect();let mut hit=(Rect::default(),Vec::new());
-        while let Ok(u)=rx.try_recv(){if let Err(e)=apply(&mut a,db,u){a.note=e.to_string()}}
-        term.draw(|f|{hit=draw(f,&mut a)})?;
+        *xroots.lock().unwrap()=a.projects.iter().map(|(_,p)|p.clone()).collect();
+        while let Ok(u)=rx.try_recv(){dirty=true;if let Err(e)=apply(&mut a,db,u){a.note=e.to_string()}}
+        if dirty { term.draw(|f|{hit=draw(f,&mut a)})?; dirty=false; }
         *watch.lock().unwrap()=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
-        *want.lock().unwrap()=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));
+        {let next=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));let mut demand=want.lock().unwrap();if *demand!=next{*demand=next;drop(demand);snapshots.thread().unpark();}}
         let desired=a.window().filter(|&i|a.wins[i].external.is_none()).filter(|_|matches!(a.page,Page::Conversation|Page::Home)).map(|i|{let w=&a.wins[i];(w.id.clone(),w.size,a.typing)}); if geometry!=desired{if let Some((ref id,(r,c),_))=desired{let _=a.host.resize(id,r,c);}geometry=desired;}
-        if !event::poll(Duration::from_millis(45))?{continue}
-        if !event::poll(Duration::ZERO)?{continue}
-        match event::read()?{
+        let input=if let Some(e)=pending.take(){e}else{if !event::poll(Duration::from_millis(12))?{continue}event::read()?};
+        if matches!(&input,Event::Mouse(m) if m.kind==MouseEventKind::Moved){continue}
+        dirty=true;
+        match input{
             Event::Paste(value)=>if matches!(a.page,Page::Conversation) && a.typing{if let Some(i)=a.window(){if let Err(e)=a.host.input(&a.wins[i].id,value.as_bytes()){a.note=e.to_string()}}}else if let Page::Send(_,_,msg,1)=&mut a.page{let v=clean_message(&value);if msg.len()+v.len()<=16000{msg.push_str(&v)}else{a.note="Message too long".into()}}else if let Page::SecPath(v,_,_)=&mut a.page{v.push_str(value.trim_end_matches(['\r','\n']));},
             Event::Key(k)=>{let step=term.size()?.height.saturating_sub(6).max(1) as usize;match key(&mut a,k,db,step){Ok(false)=>break,Err(e)=>a.note=format!("Action failed: {e}"),_=>{}}},
             Event::Mouse(m)=>match m.kind{
-                MouseEventKind::ScrollUp=>a.slide(false,3),MouseEventKind::ScrollDown=>a.slide(true,3),
+                MouseEventKind::ScrollUp|MouseEventKind::ScrollDown=>{
+                    a.slide(m.kind==MouseEventKind::ScrollDown,3);
+                    for _ in 1..32 {if !event::poll(Duration::ZERO)?{break}
+                        match event::read()? {Event::Mouse(n) if matches!(n.kind,MouseEventKind::ScrollUp|MouseEventKind::ScrollDown)=>a.slide(n.kind==MouseEventKind::ScrollDown,3),
+                            next=>{pending=Some(next);break}}
+                    }
+                },
                 MouseEventKind::Down(event::MouseButton::Left) if a.buttons.iter().any(|(r,_)|r.contains((m.column,m.row).into()))=>{
                     let action=a.buttons.iter().find(|(r,_)|r.contains((m.column,m.row).into())).unwrap().1;
                     if let Err(e)=click(&mut a,db,action){a.note=e.to_string();}
