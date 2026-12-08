@@ -79,7 +79,7 @@ impl Hub{
  fn pump(&mut self)->Result<()>{
     let Some(db)=&self.db else{return Ok(())};
     for(id,e)in self.entries.iter_mut(){
-        if !e.session.alive(){db.execute("UPDATE tasks SET status='failed' WHERE to_window=? AND status IN ('queued','sent')",[id])?;continue}
+        if !e.session.alive(){db.execute("UPDATE tasks SET status='failed',failure_reason='target_exited' WHERE to_window=? AND status IN ('queued','sent')",[id])?;continue}
         if !e.ready || e.writer.is_some(){continue}
         use rusqlite::OptionalExtension;
         let pending:Option<(String,String)>=db.query_row("SELECT task_id,body FROM tasks WHERE to_window=?1 AND status='queued' AND NOT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND status='sent') ORDER BY rowid LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
@@ -102,15 +102,15 @@ impl Hub{
                 let receipt=receipt_command(&e.info.kind,&exe,&task);
                 e.session.prompt(&format!("{body} [MAID task {task}. When finished, {receipt} (replace SUMMARY with your result as one quoted argument).]"))
             };
-            if delivery.is_err(){db.execute("UPDATE tasks SET status='failed' WHERE task_id=?",[task])?;}
+            if delivery.is_err(){db.execute("UPDATE tasks SET status='failed',failure_reason='delivery_error' WHERE task_id=?",[task])?;}
         }
     }Ok(())
  }
  fn op(&mut self,conn:u64,v:Value)->Result<Value>{
  let op=v["op"].as_str().unwrap_or("");
  match op{
- "tasks"=>{let mut query=self.db()?.prepare("SELECT task_id,from_window,to_window,auto_return,status,reply_summary FROM tasks ORDER BY rowid DESC LIMIT 256")?;
- let mut items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+ "tasks"=>{let mut query=self.db()?.prepare("SELECT task_id,from_window,to_window,auto_return,status,reply_summary,failure_reason FROM tasks ORDER BY rowid DESC LIMIT 256")?;
+ let mut items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?,"failure_reason":r.get::<_,String>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
  // All tasks for a window observe the same frame in this response. Never retain
  // a screen observation across requests: a trust dialog may already be gone.
  let mut hints=BTreeMap::new();
@@ -139,7 +139,7 @@ impl Hub{
  "close"=>{let id=v["id"].as_str().context("Select a conversation")?;
  let entry=self.entries.get(id).context("Conversation no longer available")?;
  ensure!(entry.writer.is_none()||entry.writer==Some(conn),"Release input in the other window before closing");
- self.db()?.execute("UPDATE tasks SET status='failed' WHERE to_window=? AND status IN ('sent','queued')",[id])?;drop(self.entries.remove(id));Ok(Value::Null)}
+ self.db()?.execute("UPDATE tasks SET status='failed',failure_reason='target_closed' WHERE to_window=? AND status IN ('sent','queued')",[id])?;drop(self.entries.remove(id));Ok(Value::Null)}
  "create"=>{let cwd=std::fs::canonicalize(v["cwd"].as_str().context("No project directory")?)?;let cwd=crate::projects::friendly_path(&cwd);let kind=v["kind"].as_str().unwrap_or("").to_ascii_lowercase();ensure!(crate::session::CLIENTS.contains(&kind.as_str()),"Unsupported client");
  let sec=v["secretary"].as_bool().unwrap_or(false);
  if sec {if let Some(e)=self.entries.values().find(|e|e.info.secretary&&e.session.alive()){ensure!(e.info.kind==kind && Path::new(&e.info.cwd)==cwd,"A different secretary is already running");return Ok(json!(getinfo(e)));}}
@@ -249,7 +249,11 @@ fn idle_timeout()->Duration{
 }
 pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  let name=pipe::name(state)?;let mut listener=pipe::listener(&name,true)?;let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
- db.execute_batch("CREATE TABLE IF NOT EXISTS tasks(task_id TEXT PRIMARY KEY,from_window TEXT NOT NULL,to_window TEXT NOT NULL,body TEXT NOT NULL,auto_return INTEGER NOT NULL,status TEXT DEFAULT 'queued',reply_summary TEXT DEFAULT '');UPDATE tasks SET status='failed' WHERE status IN ('queued','sent');")?;
+ db.execute_batch("CREATE TABLE IF NOT EXISTS tasks(task_id TEXT PRIMARY KEY,from_window TEXT NOT NULL,to_window TEXT NOT NULL,body TEXT NOT NULL,auto_return INTEGER NOT NULL,status TEXT DEFAULT 'queued',reply_summary TEXT DEFAULT '');")?;
+ if !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name='failure_reason')",[],|r|r.get::<_,bool>(0))? {
+     db.execute("ALTER TABLE tasks ADD COLUMN failure_reason TEXT NOT NULL DEFAULT ''",[])?;
+ }
+ db.execute("UPDATE tasks SET status='failed',failure_reason='host_restarted' WHERE status IN ('queued','sent')",[])?;
  let hub=Arc::new(Mutex::new(Hub{db:Some(db),state:state.to_string_lossy().into_owned(),..Default::default()}));
  let clients=Arc::new(Mutex::new((0usize,std::time::Instant::now())));
  let observers=clients.clone();

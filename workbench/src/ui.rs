@@ -195,7 +195,13 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     Some("model_error")=>format!("Open {dst}: the client reports model_not_found."),
                     _=>format!("Awaiting receipt from {dst}.")
                 }},
-                Some("failed")=>"Delivery failed. Inspect the target before retrying.".into(),
+                Some("failed")=>match t["failure_reason"].as_str(){
+                    Some("target_closed")=>"Target window was closed before a receipt arrived.",
+                    Some("target_exited")=>"Target process exited before a receipt arrived.",
+                    Some("host_restarted")=>"Host restarted before a receipt arrived.",
+                    Some("delivery_error")=>"Could not deliver the task to the target window.",
+                    _=>"No receipt. The reason was not recorded.",
+                }.into(),
                 Some("done")=>"Receipt received.".into(),
                 _=>"Task status unavailable.".into()
             }};text.push(label);

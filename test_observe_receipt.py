@@ -37,3 +37,18 @@ class ReceiptObserver(unittest.TestCase):
                     self.assertEqual(result.returncode, code)
                     self.assertNotIn("private reply", result.stdout + result.stderr)
                 self.assertEqual(path.read_bytes(), before)
+
+    def test_failure_reason_preserves_legacy_unknown(self):
+        from tools.observe_receipt import observe
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "tasks.sqlite3"
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE tasks(task_id PRIMARY KEY, status, reply_summary)")
+                db.execute("INSERT INTO tasks VALUES ('id','failed','')")
+                db.commit()
+                self.assertEqual(observe(path, "id")["failure_reason"], "not_recorded")
+                db.execute("ALTER TABLE tasks ADD COLUMN failure_reason")
+                for code in ("host_restarted", "target_closed", "target_exited", "delivery_error"):
+                    db.execute("UPDATE tasks SET failure_reason=?", (code,))
+                    db.commit()
+                    self.assertEqual(observe(path, "id")["failure_reason"], code)

@@ -10,13 +10,18 @@ import sys
 def observe(database, task_id, expected=None):
     uri = database.resolve(strict=True).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+        has_reason = any(col[1] == "failure_reason" for col in db.execute("PRAGMA table_info(tasks)"))
+        reason_column = "failure_reason" if has_reason else "NULL"
         row = db.execute(
-            "SELECT status, reply_summary FROM tasks WHERE task_id = ?", (task_id,)
+            f"SELECT status, reply_summary, {reason_column} FROM tasks WHERE task_id = ?", (task_id,)
         ).fetchone()
     if row is None:
         raise ValueError("Task not found in the selected ledger.")
-    status, summary = row
+    status, summary, reason = row
     result = {"task_id": task_id, "status": status}
+    if status == "failed":
+        codes = {"target_exited", "target_closed", "delivery_error", "host_restarted"}
+        result["failure_reason"] = reason if reason in codes else "not_recorded"
     if expected is not None:
         result["matched"] = status == "done" and summary == expected
     return result
