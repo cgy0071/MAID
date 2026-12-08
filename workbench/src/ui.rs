@@ -173,7 +173,13 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     if matches!(a.page,Page::Home|Page::Conversation){
         if let Some(i)=w{for t in a.envelopes.iter().filter(|t|t["to"]==a.wins[i].id || t["from"]==a.wins[i].id).take(2){
             let label=if t["from"]==a.wins[i].id && t["status"]=="done" && t["auto"]==true{format!("Reply: {}",t["summary"].as_str().unwrap_or(""))}
-            else{format!("Task {}: {}",t["task_id"].as_str().unwrap_or(""),t["status"].as_str().unwrap_or(""))};text.push(label);
+            else{match t["status"].as_str(){
+                Some("queued")=>"Queued: waiting for the target to be ready.".into(),
+                Some("sent")=>{let dst=a.wins.iter().find(|w|t["to"]==w.id).map(|w|destination(a,&w.id)).unwrap_or_else(||"target window".into());format!("Awaiting receipt from {dst}. Check the target for a prompt before retrying.")},
+                Some("failed")=>"Delivery failed. Inspect the target before retrying.".into(),
+                Some("done")=>"Receipt received.".into(),
+                _=>"Task status unavailable.".into()
+            }};text.push(label);
         }}
     }
     if form_field(&a.page).is_some(){if a.save_focus{for t in &mut text{if t.starts_with("> "){t.replace_range(..2,"  ");}}}text.push(format!("{} [ Save / Confirm ]",field(a.save_focus)));}
@@ -470,7 +476,16 @@ mod tests{
         assert_eq!(browse_key(&p,0,&rows,K::Enter),Browse::Use);
         for (dir,label) in [(root,".. (Drives)"),(p.as_path(),".. (Parent folder)")]{let mut items=vec![];browse_rows(&mut items,dir,1,&rows,20);assert!(items[0].contains("Use this folder"));assert_eq!(items[1],format!("> {label}"));}
     }
-    fn test_app()->App{App{launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),role:String::new(),alive:true,secretary:false,external:None,body:String::new(),visible:true,screen:None,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,note:String::new(),color:true}}
+    #[test]
+    fn waiting_receipt_names_target_and_does_not_display_reply() {
+        let mut a=test_app();
+        a.envelopes.push(serde_json::json!({"from":"test","to":"test","status":"sent","summary":"NOT-DONE","auto":true}));
+        let mut t=Terminal::new(TestBackend::new(120,30)).unwrap();
+        t.draw(|f|{draw(f,&mut a);}).unwrap();
+        let output=t.backend().buffer().content.iter().map(|cell|cell.symbol()).collect::<String>();
+        assert!(output.contains("Awaiting receipt from alpha / Shell"));
+        assert!(!output.contains("Reply: NOT-DONE"));
+    }    fn test_app()->App{App{launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),role:String::new(),alive:true,secretary:false,external:None,body:String::new(),visible:true,screen:None,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,note:String::new(),color:true}}
     #[test]fn external_enter_survives_inventory_refresh_and_revocation(){
         let mut a=test_app();let path=a.projects[0].1.clone();let db=Path::new("unused-fixture.sqlite");
         let row=external::Row{project:path.clone(),source:"demo".into(),id:"fixture".into(),instance:"one".into(),name:"Example".into(),status:"idle".into(),claimed:true};
