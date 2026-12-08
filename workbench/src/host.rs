@@ -148,7 +148,7 @@ mod pipe {
   let mut len=0;while *strptr.add(len)!=0{len+=1;}let s=String::from_utf16_lossy(std::slice::from_raw_parts(strptr,len));LocalFree(strptr.cast());Ok(s)
  }}
  pub fn name(p:&Path)->Result<String>{let abs=std::path::absolute(p)?;let path=abs.canonicalize().unwrap_or(abs);let mut h=std::collections::hash_map::DefaultHasher::new();
- path.as_os_str().to_string_lossy().to_lowercase().hash(&mut h);let sid=sid(unsafe{GetCurrentProcess()})?;Ok(format!(r"\\.\pipe\MAID-native-v2-{}-{:016x}",sid,h.finish()))}
+ path.as_os_str().to_string_lossy().to_lowercase().hash(&mut h);let sid=sid(unsafe{GetCurrentProcess()})?;Ok(format!(r"\\.\pipe\MAID-native-v3-{}-{:016x}",sid,h.finish()))}
  pub fn open(name:&str)->Result<File>{let f=std::fs::OpenOptions::new().read(true).write(true).custom_flags(0x0010_0000).open(name)?; // SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS
  unsafe{let mut pid=0;if GetNamedPipeServerProcessId(f.as_raw_handle().cast(),&mut pid)==0{return Err(std::io::Error::last_os_error().into());}
  let handle=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,0,pid);if handle.is_null(){return Err(std::io::Error::last_os_error().into());}
