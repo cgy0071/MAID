@@ -1,5 +1,19 @@
 # MAID for Windows x64
 
+## Install or update from PowerShell
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
+```
+
+Open a new terminal and run `maid --version`, then `maid`. The installer verifies the SHA-256 published by GitHub for the latest stable Windows ZIP before switching the launcher. Rerun the same command to update. It installs under `%LOCALAPPDATA%\MAID\workbench` and keeps the project index and session data in the same `maid-data` folder across versions. An older host with live sessions can continue running. Finish or close those sessions and reopen MAID to complete the host upgrade.
+
+If `maid --version` still shows the old version, use `where.exe maid` or `Get-Command maid -All` to locate an older launcher, alias, or function. You can run the new launcher directly at `%LOCALAPPDATA%\MAID\workbench\bin\maid.cmd`.
+
+For a custom installation, [download and inspect install.ps1](../install.ps1), then run it locally with `-InstallDir 'D:\Tools\MAID'`. On the first install, use `-DataDir 'D:\OldMAID\maid-data'` to reuse an existing portable installation's data **in place**. Subsequent runs must use the same installation directory. `-NoPath` leaves PATH alone. `-Version v0.4.1` selects a particular stable release.
+
+## Use the portable ZIP
+
 Open the MAID repository's Releases page and choose the Windows workbench ZIP (not the older migration verification kit). Extract the whole ZIP into a folder you can write to. Open maid.exe, or run .\maid.exe from PowerShell there. No installation, Python, AWO, Herdr or AI account is required to try Local Shell. To use the command maid from any directory, add the extracted folder to your user PATH and open a new terminal.
 
 Choose **+ Add project**, pick a folder and open a **Local Shell** with **N**. Enter opens the conversation read-only; Enter again enables typing. Ctrl+] releases input. Esc returns to the tree. Closing the frontend leaves active sessions in the local host; reopening the same installation reconnects. Press ? for help.

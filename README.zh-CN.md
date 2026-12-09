@@ -13,7 +13,13 @@
 
 ## 一、Windows 原生终端工作台（v0.4.2 · 开箱即用）
 
-前往 [GitHub Releases (v0.4.2)](https://github.com/cgy0071/MAID/releases/tag/v0.4.2) 下载 `MAID-0.4.2-windows-x64.zip`：
+在 PowerShell 运行下面一行即可安装或升级工作台，无需管理员权限。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
+```
+
+打开新终端，输入 `maid` 即可启动。如果想使用便携版，可从 [GitHub Releases (v0.4.2)](https://github.com/cgy0071/MAID/releases/tag/v0.4.2) 下载 `MAID-0.4.2-windows-x64.zip`：
 
 1. **完整解压**压缩包后，直接双击 `maid.exe` 启动（命令行下可用 `maid.exe --demo` 进入隔离示例，`maid.exe --pty-smoke` 做本地终端自检）。
 2. 新建对话选择 **Local Shell** 即可零门槛体验；本机已安装 Codex CLI、Claude Code 或 Antigravity CLI 时可直接选用。

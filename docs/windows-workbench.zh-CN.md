@@ -1,5 +1,19 @@
 # Windows x64 工作台
 
+## 用 PowerShell 安装或升级
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
+```
+
+打开新终端，先运行 `maid --version` 确认版本，再输入 `maid` 启动。安装器从 GitHub 下载最新正式版 Windows ZIP，核对 GitHub 提供的 SHA-256 后才切换入口。以后重跑同一条命令即可升级。程序默认安装在 `%LOCALAPPDATA%\MAID\workbench`，各版本共用同一个 `maid-data` 目录。若旧宿主仍有活会话，可先用完这些会话，关闭后重开 MAID 即可完成宿主升级。
+
+如果 `maid --version` 仍是旧版本，可用 `where.exe maid` 或 `Get-Command maid -All` 查找排在前面的旧入口，也可以直接运行 `%LOCALAPPDATA%\MAID\workbench\bin\maid.cmd`。
+
+如需自选目录，可[下载并查看 install.ps1](../install.ps1)，在本地运行时附加 `-InstallDir 'D:\Tools\MAID'`。首次安装时可用 `-DataDir 'D:\OldMAID\maid-data'` **原地沿用**旧便携版的数据。后续升级指定同一个安装目录即可。`-NoPath` 保持 PATH 不变，`-Version v0.4.1` 可指定某个正式版本。
+
+## 使用便携 ZIP
+
 从 MAID 仓库的 Releases 选择 Windows 工作台 ZIP（旧的迁移验证包不是应用），完整解压到自己可写的目录，双击 maid.exe，或在该目录的 PowerShell 中输入 ` .\maid.exe`。试用本地 Shell 不需要 Python、AWO、Herdr 或 AI 账号。想从任意目录输入 maid，可将解压目录加入用户 PATH，再打开新终端。
 
 选「+ Add project」添加目录，按 N 新建 Local Shell。Enter 打开只读会话，再按 Enter 开始输入，Ctrl+] 交还输入权，Esc 返回左栏。关闭前端不会关闭正在运行的会话；从同一安装目录重开即可找回。按 ? 查看帮助。

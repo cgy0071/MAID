@@ -13,7 +13,13 @@ When juggling multiple coding or research projects, you should not have to hop a
 
 ## 1. Windows Native Terminal Workbench (v0.4.2)
 
-Download `MAID-0.4.2-windows-x64.zip` from [GitHub Releases (v0.4.2)](https://github.com/cgy0071/MAID/releases/tag/v0.4.2):
+Install or update the workbench from PowerShell. No administrator access is needed.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
+```
+
+Open a new terminal and run `maid`. Prefer a portable copy? Download `MAID-0.4.2-windows-x64.zip` from [GitHub Releases (v0.4.2)](https://github.com/cgy0071/MAID/releases/tag/v0.4.2):
 
 1. **Extract the full ZIP** and double-click `maid.exe` (or run `maid.exe --demo` for isolated examples and `maid.exe --pty-smoke` for a local terminal self-check).
 2. Choose **Local Shell** to try multi-window orchestration immediately without Python, AWO, Herdr, or a model account, or launch installed Codex CLI, Claude Code, or Antigravity CLI clients directly.
