@@ -37,7 +37,9 @@ fn followup_prompt(kind: &str, screen: &vt100::Screen) -> bool {
     match kind {
         "dsh" => dsh_editor_visible(&contents),
         "codex" => {
-            let tail = contents.lines().rev().filter(|s| !s.trim().is_empty()).take(20).collect::<Vec<_>>();
+            // A full-width border can soft-wrap into the prompt in contents().
+            let rows: Vec<_> = screen.rows(0, screen.size().1).collect();
+            let tail = rows.iter().rev().filter(|s| !s.trim().is_empty()).take(20).collect::<Vec<_>>();
             tail.iter().any(|s| s.trim() == "› Ask Codex to do anything")
                 && !tail.iter().any(|s| { let line = s.to_ascii_lowercase(); line.contains("esc to interrupt") || line.contains("working (") })
                 && target_hint(kind, &contents).is_none()
@@ -326,7 +328,19 @@ impl Hub{
  let (r,c)=p.screen().size();let s=Snapshot{data:p.screen().contents_formatted(),rows:r,cols:c,scroll:p.screen().scrollback(),generation:e.session.generation.load(Ordering::Relaxed)};p.set_scrollback(0);Ok(json!(s))}
  "acquire"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Input belongs to another window");ensure!(e.session.alive(),"Session has exited");ensure!(!e.session.submitting(),"A queued task is submitting. Try typing again shortly.");e.writer=Some(conn);Ok(Value::Null)}
  "release"=>{ensure!(e.writer==Some(conn),"No input lease");e.writer=None;Ok(Value::Null)}
- "input"=>{ensure!(e.writer==Some(conn),"Read only");let b:Vec<u8>=serde_json::from_value(v["bytes"].clone())?;ensure!(b.len()<=65536,"Input too large");e.grant=None;e.session.input(&b)?;Ok(Value::Null)}
+ "input"=>{
+    ensure!(e.writer==Some(conn),"Read only");
+    let b:Vec<u8>=serde_json::from_value(v["bytes"].clone())?;
+    ensure!(b.len()<=65536,"Input too large");
+    let approval_key = matches!(b.as_slice(), b"\r" | b"\x1b[A" | b"\x1b[B");
+    let reviewing = approval_key && e.info.kind=="codex" &&
+        e.grant.as_ref().is_some_and(|g|g.explicit && g.sent.is_some()) &&
+        self.db.as_ref().is_some_and(|db|db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=? AND status='sent')",
+            [&e.info.id], |r|r.get::<_,bool>(0)).unwrap_or(false)) &&
+        e.session.parser.lock().is_ok_and(|p|target_hint("codex",&p.screen().contents())==Some("approval_prompt"));
+    if !reviewing {e.grant=None;}
+    e.session.input(&b)?;Ok(Value::Null)}
  "resize"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Size belongs to another window");let (r,c)=dims(&v)?;e.session.resize(r,c)?;Ok(Value::Null)}
  _=>bail!("Unknown host operation")}}}}
  fn detach(&mut self,id:u64){for e in self.entries.values_mut(){if e.writer==Some(id){e.writer=None;}}}
@@ -493,6 +507,15 @@ mod pipe{ use super::*;pub fn name(_: &Path)->Result<String>{bail!("Native host 
 #[cfg(all(test,windows))]
 mod tests {
  use super::*;
+ #[test]
+ fn codex_idle_prompt_after_soft_wrapped_border() {
+    let mut p=vt100::Parser::new(12,40,0);
+    p.process(format!("{}› Ask Codex to do anything","─".repeat(40)).as_bytes());
+    assert!(p.screen().contents().contains("─›"));
+    assert!(followup_prompt("codex",p.screen()));
+    p.process(b" draft");
+    assert!(!followup_prompt("codex",p.screen()));
+ }
  #[test]
  fn receiving_limits_serialize_tasks_and_stop_without_draining() -> Result<()> {
     let dir=std::env::temp_dir().join(format!("maid-receive-grant-{}",std::process::id()));
