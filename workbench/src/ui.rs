@@ -11,7 +11,7 @@ struct Win { p:usize, name:String, id:String, role:String, alive:bool, secretary
 #[derive(PartialEq)]
 enum ConfirmTarget { Conversation(String), Project(String,PathBuf) }
 enum Page { Send(String,String,String,usize), Home, Conversation, Help, Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool), ConfirmX(String, bool, ConfirmTarget), Attach(usize,Vec<external::Row>), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{Field(usize),NewTarget,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,Confirm,Cancel}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{SwitchPane,Field(usize),NewTarget,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,Confirm,Cancel}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 fn paste_draft(a:&mut App,value:&str){
     if a.save_focus{return}
@@ -157,6 +157,15 @@ fn toolbar(area:Rect,external:bool,live:bool)->Vec<(&'static str,Click,Rect)>{
         cells.push((label,action,Rect::new(area.x+x,area.y+y,n,1)));x+=n+1;
     }cells
 }
+// Both destinations use the same right-aligned hit box in the top border.
+fn pane_switch(f:&mut Frame,a:&mut App,tree:bool){
+    let area=f.area();
+    if !a.compact || area.width<16 || area.height<3{return}
+    let label=if tree{"[Conversation]"}else{"[  Projects  ]"};
+    let r=Rect::new(area.right()-15,area.y,14,1);
+    let st=if a.color{Style::default().bg(Color::Rgb(43,79,91)).fg(Color::White)}else{Style::default().add_modifier(Modifier::REVERSED)};
+    f.render_widget(Paragraph::new(label).style(st),r);a.buttons.push((r,Click::SwitchPane));
+}
 fn index_info(index:&Path)->[String;2]{
     [format!("Projects index: {}",projects::friendly_path(index).display()),"Only registered projects appear here. MAID does not scan your drives.".into()]
 }
@@ -222,6 +231,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         }
     }
     if tree_only{
+        pane_switch(f,a,true);
         if !a.note.is_empty() && inner.height>0{f.render_widget(Paragraph::new(a.note.as_str()).style(themed(a.color,Color::Yellow)),Rect::new(inner.x,inner.bottom()-1,inner.width,1));}
         footer(f,foot,actions(&a.page,a.selected,false,false,false),a.color);
         return (inner,shown)
@@ -233,6 +243,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let heading=format!(" {badge} |{}",title);
     let accent=themed(a.color,if editing{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
     let b=if full{Block::default().borders(Borders::ALL).border_type(BorderType::Double).border_style(accent).title(Span::styled(heading,accent))}else{panel(&title,a.color)};let mut inside=b.inner(right);f.render_widget(b,right);
+    if matches!(a.page,Page::Conversation|Page::Home){pane_switch(f,a,false);}
     let toolbar_rows=toolbar(inside,false,true).last().map_or(0,|v|v.2.bottom()-inside.y);
     a.launch_size=(inside.height.saturating_sub(toolbar_rows).max(1),inside.width.max(1));
     if let Some(msg)=a.host.warning(){let n=(msg.len().div_ceil(inside.width.max(1) as usize) as u16).min(inside.height); f.render_widget(Paragraph::new(msg).style(themed(a.color,Color::Yellow)).wrap(Wrap{trim:false}),Rect::new(inside.x,inside.y,inside.width,n));inside.y+=n;inside.height-=n;}
@@ -246,7 +257,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let mut text=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Up / Down: select a project or conversation.","N: start a client in the selected project.","P: browse and register a folder. S: configure secretary.","Enter: view conversation (read only).","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: attach read-only external conversations. Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Ctrl+B switches views; Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Ready: confirm the target is at an empty idle prompt to release one queued task.","Wheel or PgUp/PgDn: scroll conversation.","Read only: Enter to type. Ctrl+] returns to read only.","Esc: return. Q: quit from home."].map(String::from));},
+        Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Up / Down: select a project or conversation.","N: start a client in the selected project.","P: browse and register a folder. S: configure secretary.","Enter: view conversation (read only).","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: attach read-only external conversations. Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Ready: confirm the target is at an empty idle prompt to release one queued task.","Wheel or PgUp/PgDn: scroll conversation.","Read only: Enter to type. Ctrl+] returns to read only.","Esc: return. Q: quit from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -358,6 +369,17 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
     if let Page::ConfirmX(_,yes,_)=&mut a.page {
         match action {Click::Confirm=>*yes=true,Click::Cancel=>*yes=false,_=>return Ok(())}
         key(a,KeyEvent::new(K::Enter,Mod::NONE),db,1)?;return Ok(())
+    }
+    if action==Click::SwitchPane{
+        if !a.compact{return Ok(())}
+        if matches!(a.page,Page::Conversation) || (matches!(a.page,Page::Home) && a.folded){
+            key(a,KeyEvent::new(K::Esc,Mod::NONE),db,1)?;
+        }else if matches!(a.page,Page::Home){
+            let target=a.window().or_else(||a.project().and_then(|p|a.wins.iter().position(|w|w.visible && !w.secretary && w.p==p)));
+            if let Some(i)=target{if !a.wins[i].secretary{a.navigate(Node::Window(i));}a.page=Page::Conversation;a.scroll=0;a.typing=false;a.note.clear();}
+            else{a.note="No conversation selected. Select a session or start one.".into();}
+        }
+        return Ok(())
     }
     a.cancel_focus=false;
     if action==Click::Cancel {key(a,KeyEvent::new(K::Esc,Mod::NONE),db,1)?;return Ok(())}
@@ -667,6 +689,24 @@ mod tests{
                 let divider=(0..24).find(|&y|row(y).contains("Terminal preview")).unwrap();
                 assert!(a.buttons.iter().all(|(r,_)|r.bottom()<=divider));
                 assert!(row(divider+1).contains("Waiting for output"));
+            }
+        }
+    }
+    #[test]
+    fn compact_switch_round_trip_keeps_target_read_only(){
+        for width in [48,64]{
+            let mut a=test_app();a.selected=Node::Project(0);
+            let mut term=Terminal::new(TestBackend::new(width,24)).unwrap();
+            let mut first=None;
+            for tree in [true,false]{
+                term.draw(|f|{draw(f,&mut a);}).unwrap();
+                let r=a.buttons.iter().find(|(_,c)|*c==Click::SwitchPane).unwrap().0;
+                assert_eq!(*first.get_or_insert(r),r);
+                let label=(r.x..r.right()).map(|x|term.backend().buffer()[(x,r.y)].symbol()).collect::<String>();
+                assert!(label.contains(if tree{"Conversation"}else{"Projects"}));
+                click(&mut a,Path::new("unused"),Click::SwitchPane).unwrap();
+                assert_eq!(matches!(a.page,Page::Conversation),tree);assert!(!a.typing);
+                assert_eq!(a.selected,Node::Window(0));
             }
         }
     }
