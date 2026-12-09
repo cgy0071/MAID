@@ -17,6 +17,14 @@ impl Body {
             self.row(Line::from(format!("{} {line}",if on && i==0{">"}else{" "})),on,if on{self.active()}else{themed(self.color,Color::White)},hit);
         }
     }
+    fn target(&mut self,a:&App,id:Option<&str>,fallback:&str,on:bool,hit:Click){
+        self.label("To");
+        let width=usize::from(self.width.saturating_sub(2));
+        let mut line=id.and_then(|id|target_label(a,id,width))
+            .unwrap_or_else(||Line::from(fit_label(fallback,width)));
+        line.spans.insert(0,Span::raw(if on {"> "} else {"  "}));
+        self.row(line,on,if on{self.active()}else{themed(self.color,Color::White)},Some(hit));
+    }
     fn input(&mut self,label:&str,value:&str,hint:&str,on:bool,hit:Option<Click>,height:usize){
         self.label(label);
         let base=if on{self.active()}else if self.color{Style::default().bg(Color::Rgb(18,26,33))}else{Style::default()};
@@ -68,7 +76,7 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
     let editing=!a.save_focus;
     let (title,submit,primary)=match &a.page{
         Page::Send(_,dst,msg,j)=>{
-            b.value("To",&destination(a,dst),*j==0,Some(Click::Target));b.gap();
+            b.target(a,Some(dst),"No available window",*j==0,Click::Target);b.gap();
             b.input("Message",msg,"e.g. Run checks and reply: maid reply {task_id} <summary>",*j==1,Some(Click::Message),usize::from(area.height.saturating_sub(13).clamp(1,5)));
             let labels=if area.width<25{("[Task]","[Handoff]")}else{("[Use task]","[Use handoff]")};
             b.chips(&[(labels.0,Click::ImportTask,*j==2),(labels.1,Click::ImportNote,*j==3)]);b.gap();
@@ -91,8 +99,8 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
             }b.gap();
             if let Page::Transfer(j)=&a.page{
                 let targets=a.window().map(|i|a.targets(i)).unwrap_or_default();
-                let to=targets.get(*j).map(|&i|destination(a,&a.wins[i].id)).unwrap_or_else(||"No existing target".into());
-                b.value("To",&to,editing,Some(Click::Field(0)));b.chips(&[("[New target]",Click::NewTarget,false)]);
+                let to=targets.get(*j).map(|&i|a.wins[i].id.as_str());
+                b.target(a,to,"No existing target",editing,Click::Field(0));b.chips(&[("[New target]",Click::NewTarget,false)]);
                 ("Transfer role","Transfer",a.save_focus)
             }else if let Page::TransferNew(p,c,client)=&a.page{
                 b.value("Project",&a.projects[*p].0,editing && !client,Some(Click::Field(0)));b.gap();

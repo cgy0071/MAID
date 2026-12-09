@@ -68,6 +68,74 @@ impl App {
     fn navigate(&mut self,n:Node){self.selected=n;self.typing=false;self.scroll=0;self.note.clear();}
 }
 fn themed(enabled:bool,c:Color)->Style{if enabled{Style::default().fg(c)}else{Style::default()}}
+fn fit_label(text: &str, width: usize) -> String {
+    let span = Span::raw(text);
+    if span.width() <= width { return text.to_owned(); }
+    let tail = if width >= 3 { ".." } else { "" };
+    let mut left = width - tail.len();
+    let mut out = String::new();
+    for g in span.styled_graphemes(Style::default()) {
+        let n = Span::raw(g.symbol).width();
+        if n > left { break; }
+        out.push_str(g.symbol);
+        left -= n;
+    }
+    out.push_str(tail);
+    out
+}
+
+fn fit_window_name(name: &str, width: usize) -> String {
+    if Span::raw(name).width() > width {
+        if let Some((stem, number)) = name.rsplit_once(" #") {
+            let tail = number.len() + 2;
+            if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) && width >= tail + 3 {
+                return format!("{} #{number}", fit_label(stem, width - tail));
+            }
+        }
+    }
+    fit_label(name, width)
+}
+
+// Keep the role visible alongside the session number, even when the name is long.
+fn conversation_label(name: &str, role: &str, project: Option<&str>, width: usize, color: bool) -> Line<'static> {
+    let name_width = Span::raw(name).width();
+    let project_width = project.map_or(0, |p| Span::raw(p).width() + 3);
+    let role = role.trim();
+    let role_width = if role.is_empty() { 0 } else { Span::raw(role).width() + 3 };
+    let role_space = if name_width + project_width + role_width <= width {
+        role_width
+    } else {
+        let room = width.saturating_sub(name_width.min(7) + project_width.min(7));
+        if role_width <= room { role_width }
+        else if room >= 4 { room.min((width / 2).max(4)) }
+        else { role_width.min(width.saturating_sub(name_width.min(6)).min(7)) }
+    };
+    let badge = if role_space >= 4 {
+        let label = fit_label(role, role_space - 3);
+        if label.is_empty() { String::new() } else { format!(" [{label}]") }
+    } else { String::new() };
+    let left = width.saturating_sub(Span::raw(&badge).width());
+    let mut spans = Vec::new();
+    let room = left.saturating_sub(name_width.min(8));
+    let spent = if let Some(p) = project.filter(|_| room >= 4) {
+        let text = format!("{} / ", fit_label(p, room.saturating_sub(3)));
+        let used = Span::raw(&text).width();
+        spans.push(Span::raw(text));
+        used
+    } else { 0 };
+    spans.push(Span::raw(fit_window_name(name, left.saturating_sub(spent))));
+    if !badge.is_empty() {
+        spans.push(Span::styled(badge, themed(color, Color::Rgb(167, 209, 218))));
+    }
+    Line::from(spans)
+}
+
+fn target_label(a: &App, id: &str, width: usize) -> Option<Line<'static>> {
+    let w = a.wins.iter().find(|w| w.id == id)?;
+    let project = if w.secretary { Some("Global") } else { a.projects.get(w.p).map(|p| p.0.as_str()) };
+    Some(conversation_label(&w.name, &w.role, project, width, a.color))
+}
+
 const SHELL_BG:Color=Color::Rgb(23,32,40);
 fn panel(title:&str,color:bool)->Block<'_>{Block::default().style(if color{Style::default().bg(SHELL_BG)}else{Style::default()}).borders(Borders::ALL).border_type(BorderType::Rounded).border_style(themed(color,Color::Rgb(95,139,151))).title(Span::styled(title,themed(color,Color::Cyan).add_modifier(Modifier::BOLD)))}
 fn col(c:vt100::Color)->Color{match c{vt100::Color::Default=>Color::Reset,vt100::Color::Idx(i)=>Color::Indexed(i),vt100::Color::Rgb(r,g,b)=>Color::Rgb(r,g,b)}}
@@ -241,11 +309,23 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         if header{shown.insert(1,None);}
         for (j,&n) in shown.iter().enumerate(){
             let Some(n)=n else{f.render_widget(Paragraph::new(format!("Projects ({})",a.projects.len())).style(themed(a.color,Color::Cyan).add_modifier(Modifier::BOLD)),Rect::new(inner.x,inner.y+j as u16,inner.width,1));continue};
-            let (text,c)=match n{Node::AddProject=>("+ Add project".into(),Color::White),Node::Secretary=>("Secretary".into(),Color::Cyan),Node::Project(i)=>(a.projects[i].0.clone(),Color::White),Node::Window(i)=>(format!("  {} {}",if a.wins[i].alive{"●"}else{"-"},a.wins[i].name),if a.wins[i].alive{Color::Green}else{Color::DarkGray})};
             let count=a.envelopes.iter().filter(|t|t["status"]=="done" && match n{Node::Secretary=>true,Node::Window(i)=>t["from"]==a.wins[i].id,_=>false}).count();
-            let text=if count>0{format!("!{count} {text}")}else{text};
+            let (prefix,name,role,c)=match n {
+                Node::AddProject=>("","+ Add project","",Color::White),
+                Node::Secretary=>("", "Secretary", a.wins.iter().rfind(|w|w.secretary && w.alive).map_or("", |w|w.role.as_str()),Color::Cyan),
+                Node::Project(i)=>("",a.projects[i].0.as_str(),"",Color::White),
+                Node::Window(i)=>{
+                    let w=&a.wins[i];
+                    if w.alive { ("  ● ",w.name.as_str(),w.role.as_str(),Color::Green) }
+                    else { ("  - ",w.name.as_str(),w.role.as_str(),Color::DarkGray) }
+                },
+            };
             let target=matches!(&a.page,Page::Send(_,id,_,_) if match n{Node::Window(i)=>a.wins[i].id==*id,Node::Secretary=>a.wins.iter().any(|w|w.secretary && w.id==*id),_=>false});let sel=if matches!(a.page,Page::Send(..)){target}else{n==a.selected};let st=if sel && a.color{Style::default().bg(Color::Rgb(43,79,91)).fg(Color::White)}else if sel{Style::default().add_modifier(Modifier::REVERSED)}else{themed(a.color,c)};
-            f.render_widget(Paragraph::new(format!("{}{}",if sel{"> "}else{"  "},text)).style(st),Rect::new(inner.x,inner.y+j as u16,inner.width,1));
+            let lead=format!("{}{}{prefix}",if sel{"> "}else{"  "},if count>0{format!("!{count} ")}else{String::new()});
+            let width = usize::from(inner.width).saturating_sub(Span::raw(&lead).width());
+            let mut line=conversation_label(name,role,None,width,a.color);
+            line.spans.insert(0,Span::raw(lead));
+            f.render_widget(Paragraph::new(line).style(st),Rect::new(inner.x,inner.y+j as u16,inner.width,1));
         }
     }
     if tree_only{
@@ -279,7 +359,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         footer(f, foot, actions(&a.page, a.selected, false, false, false), a.color);
         return (inner, shown);
     }
-    let mut text=Vec::new(); let mut screen=false;
+    let mut text=Vec::new(); let mut conversations=Vec::new(); let mut screen=false;
     match &a.page{
         Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Up / Down: select a project or conversation.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Enter: view conversation (read only).","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume a saved chat or link an external window for viewing. Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: confirm an empty, idle target prompt to let one queued task run.","Wheel or PgUp/PgDn: scroll conversation.","In a MAID chat, Enter enables typing. Ctrl+] returns to read only.","Esc: return. Q: quit from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
@@ -291,7 +371,21 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         Page::Home=>match a.selected{
             Node::AddProject=>text.extend(index_info(&a.index)),
             Node::Secretary=>{if let Some(i)=w{text.push(format!("{} | {}",a.wins[i].name,if a.wins[i].alive{"running"}else{"exited"}));screen=true;}else{text.push("Secretary is not running.".into())}}
-            Node::Project(p)=>{let rows:Vec<_>=a.wins.iter().filter(|w|w.p==p && w.visible && !w.secretary).collect();text.push(projects::friendly_path(&a.projects[p].1).display().to_string());text.push(format!("{} conversations | {} running",rows.len(),rows.iter().filter(|w|w.alive).count()));let cap=inside.height.saturating_sub(6).max(1) as usize; let off=a.scroll.min(rows.len().saturating_sub(1)); for win in rows.iter().skip(off).take(cap){text.push(format!("{}   {}   {}",win.name,if win.alive{"running"}else{"ended"},if win.role.is_empty(){"unassigned"}else{&win.role}))}if rows.len()>cap{text.push(format!("{}-{}/{}",off+1,(off+cap).min(rows.len()),rows.len()));}},
+            Node::Project(p)=>{
+                let rows:Vec<_>=a.wins.iter().filter(|w|w.p==p && w.visible && !w.secretary).collect();
+                text.push(projects::friendly_path(&a.projects[p].1).display().to_string());
+                text.push(format!("{} conversations | {} running",rows.len(),rows.iter().filter(|w|w.alive).count()));
+                let cap=inside.height.saturating_sub(6).max(1) as usize;
+                let off=a.scroll.min(rows.len().saturating_sub(1));
+                for win in rows.iter().skip(off).take(cap) {
+                    let status = if win.alive { "   running" } else { "   ended" };
+                    let width = usize::from(inside.width).saturating_sub(status.len());
+                    let mut line = conversation_label(&win.name,&win.role,None,width,a.color);
+                    line.spans.push(Span::raw(status));
+                    conversations.push(line);
+                }
+                if rows.len()>cap { conversations.push(Line::from(format!("{}-{}/{}",off+1,(off+cap).min(rows.len()),rows.len()))); }
+            },
             Node::Window(i)=>{let win=&a.wins[i];text.push(format!("{} | {}",if win.external.is_some(){"External (view only)"}else if win.alive{"Running"}else{"Exited"},if win.role.is_empty(){"unassigned"}else{win.role.as_str()}));screen=true;}
         }
     }
@@ -341,6 +435,11 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         let height=count.min(inside.height.saturating_sub(offset));if height==0{break}
         let rect=Rect::new(inside.x,inside.y+offset,inside.width,height);
         f.render_widget(par,rect);offset+=height;}
+    for line in conversations {
+        if offset>=inside.height { break; }
+        f.render_widget(Paragraph::new(line).style(themed(a.color,Color::White)),Rect::new(inside.x,inside.y+offset,inside.width,1));
+        offset+=1;
+    }
     if screen {
         if !full && inside.height.saturating_sub(offset)>=2{
             let width=usize::from(inside.width);
@@ -968,6 +1067,85 @@ mod tests{
             }
         }
     }
+    #[test]
+    fn saved_role_appears_in_sidebar_project_summary_and_both_target_selectors() -> Result<()> {
+        let scratch = std::env::temp_dir().join(format!("maid-role-badges-{}", std::process::id()));
+        std::fs::create_dir(&scratch)?;
+        let db = scratch.join("roles.sqlite3");
+        let mut a = test_app();
+        a.projects.push(("beta".into(), "beta".into()));
+        apply(&mut a, &db, Update::List(vec![Info {
+            id: "target".into(), name: "shell #2".into(), cwd: "beta".into(),
+            kind: "shell".into(), secretary: false, alive: true,
+        }]))?;
+        let draw_view = |a: &mut App, page, node, width, fold| {
+            a.page=page; a.selected=node; a.folded=fold;
+            let mut term=Terminal::new(TestBackend::new(width,24)).unwrap();
+            term.draw(|f| {draw(f,a);}).unwrap();
+            term.backend().buffer().clone()
+        };
+        let texts = |buf: &ratatui::buffer::Buffer, left: u16, right: u16| -> Vec<String> {
+            (0..24).map(|y|(left..right).map(|x|buf[(x,y)].symbol()).collect()).collect()
+        };
+        for role in ["", "Tester", ""] {
+            if role != a.wins[1].role {
+                a.navigate(Node::Window(1)); a.page=Page::Home;
+                key(&mut a, KeyEvent::new(K::Char('e'),Mod::ALT), &db,1)?;
+                let Page::Edit(fields,_) = &mut a.page else { panic!("expected role editor") };
+                fields[0]=role.into();
+                click(&mut a,&db,Click::Submit)?;
+                assert_eq!(ledger::role(&db,"target")?,role);
+            }
+            let label=if role.is_empty() {"shell #2"} else {"shell #2 [Tester]"};
+            for width in [48,64,80,120] {
+                let sidebar=draw_view(&mut a,Page::Home,Node::Window(1),width,false);
+                let left_width=if width<72 {width} else {panes(Rect::new(0,0,width,24),false).0.width};
+                let lines=texts(&sidebar,1,left_width-1);
+                let line=lines.iter().find(|l|l.contains("shell #2")).unwrap();
+                assert!(line.contains(label),"{width}: {line}");
+                assert_eq!(line.contains("[Tester]"),!role.is_empty());
+                for (page,node) in [
+                    (Page::Home,Node::Project(1)),
+                    (Page::Send("test".into(),"target".into(),String::new(),0),Node::Window(0)),
+                    (Page::Transfer(0),Node::Window(0)),
+                ] {
+                    let is_project=matches!(page,Page::Home);
+                    let body=draw_view(&mut a,page,node,width,is_project);
+                    let left=if width<72 {0} else {left_width};
+                    let lines=texts(&body,left+1,width-1);
+                    let line=lines.iter().find(|l|l.contains("shell #2")).unwrap();
+                    assert!(line.contains(label),"{width}: {line}");
+                    assert_eq!(line.contains("[Tester]"),!role.is_empty());
+                    assert!(!line.contains("unassigned"));
+                    assert!(if is_project {line.contains("running")} else {line.contains("beta / ")});
+                }
+            }
+        }
+        std::fs::remove_file(db)?;
+        std::fs::remove_dir(scratch)?;
+        Ok(())
+    }
+
+    #[test]
+    fn role_labels_fit_unicode_and_keep_window_number_on_short_rows() {
+        let role="独立审核与部署体验";
+        let name="很长的交互会话名称 #42";
+        for color in [true,false] {
+            for cols in 0..=64 {
+                for project in [None, Some("跨团队共同维护项目")] {
+                    let line=conversation_label(name,role,project,cols,color);
+                    assert!(line.width()<=cols,"{cols}: {line}");
+                    if cols>=18 {assert!(line.to_string().contains("#42"),"{cols}: {line}");}
+                    assert_eq!(line.to_string().contains('['),line.to_string().contains(']'));
+                }
+            }
+            let clipped=conversation_label(name,role,None,18,color);
+            assert!(clipped.to_string().contains("[独"));
+            assert_eq!(clipped.spans.last().unwrap().style.fg,
+                if color {Some(Color::Rgb(167,209,218))} else {None});
+        }
+    }
+
     #[test]
     fn quick_fill_then_cancel_never_dispatches_and_shares_one_row(){
         let mut a=test_app();a.original=["role".into(),"检查缓存".into(),"交接".into()];
