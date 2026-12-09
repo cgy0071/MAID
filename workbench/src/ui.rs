@@ -9,12 +9,25 @@ use std::{io::{self, IsTerminal}, path::{Path,PathBuf}, sync::{mpsc, Arc, Mutex}
 
 #[derive(Clone,Copy,PartialEq,Debug)]
 enum Node { AddProject, Secretary, Project(usize), Window(usize) }
-struct Win { p:usize, name:String, id:String, role:String, alive:bool, secretary:bool, external:Option<external::Row>, body:String, visible:bool, screen:Option<vt100::Parser>, size:(u16,u16) }
+struct Win { p:usize, name:String, id:String, kind:String, role:String, alive:bool, receive_left:u64, secretary:bool, external:Option<external::Row>, body:String, visible:bool, screen:Option<vt100::Parser>, size:(u16,u16) }
+const RECEIVE_COUNTS:[u64;7]=[1,2,3,5,10,20,0];
+const RECEIVE_MINUTES:[u64;6]=[5,10,30,60,1,0];
+#[derive(PartialEq)]
+struct ReceiveChoice { count:usize, time:usize, field:usize, multiple:bool }
+impl ReceiveChoice {
+    fn adjust(&mut self,key:K) {
+        match self.field {
+            0 if self.multiple=>self.count=step(self.count,RECEIVE_COUNTS.len(),key),
+            1=>self.time=step(self.time,RECEIVE_MINUTES.len(),key),
+            _=>{},
+        }
+    }
+}
 #[derive(PartialEq)]
 enum ConfirmTarget {
     Conversation(String),
     Project(String, PathBuf),
-    Receive { id: String, focused: bool },
+    Receive { id: String, focused: bool, choice:ReceiveChoice },
 }
 
 impl ConfirmTarget {
@@ -27,7 +40,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Send(String,String,String,usize), Home, Conversation, Help, Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{SwitchPane,Field(usize),NewTarget,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,Confirm,Cancel,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{SwitchPane,Field(usize),NewTarget,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReceiveField(usize),Confirm,Cancel,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 fn paste_draft(a:&mut App,value:&str){
     if a.save_focus{return}
@@ -232,10 +245,11 @@ fn panes(area:Rect,full:bool)->(Rect,Rect,Rect){
     let lw=if full{0}else{(area.width/3).clamp(12,34).min(area.width/2)};
     (Rect::new(area.x,area.y,lw,h),Rect::new(area.x+lw,area.y,area.width-lw,h),footer)
 }
-fn toolbar(area:Rect,external:bool,live:bool)->Vec<(&'static str,Click,Rect)>{
+fn toolbar(area:Rect,external:bool,live:bool,receiving:bool)->Vec<(&'static str,Click,Rect)>{
     let mut cells=Vec::new();let(mut x,mut y)=(0,0);
-    for (label,action) in [("[Send task]",Click::SendTask),("[Open]",Click::Open),("[Role]",Click::Role),("[Transfer]",Click::Transfer),(if external{"[Unbind]"}else{"[Close]"},Click::Close),("[Allow next task]",Click::Ready)]{
+    for (label,action) in [("[Send task]",Click::SendTask),("[Open]",Click::Open),("[Role]",Click::Role),("[Transfer]",Click::Transfer),(if external{"[Unbind]"}else{"[Close]"},Click::Close),("[Allow next task]",Click::Ready),("[Stop receiving]",Click::StopReceiving)]{
         if action==Click::Ready && (external||!live){continue}
+        if action==Click::StopReceiving && (external||!live||!receiving){continue}
         let n=label.len() as u16;if n>area.width{continue}
         if x+n>area.width{x=0;y+=1;}
         if y>=area.height.saturating_sub(1){break}
@@ -262,7 +276,9 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         a.page=modal;
         for cell in &mut f.buffer_mut().content {cell.set_style(Style::default().add_modifier(Modifier::DIM));}
         a.buttons.clear();
-        if let Page::ConfirmX(label,yes,_)=&a.page {
+        let receiving=matches!(a.page,Page::ConfirmX(_,_,ConfirmTarget::Receive{..}));
+        if let Page::ConfirmX(label,yes,target)=&a.page {
+            let choice=if let ConfirmTarget::Receive{choice,..}=target {Some(choice)} else {None};
             let (question,effect)=label.rsplit_once("? ").unwrap_or((label,""));
             let verb=question.split_whitespace().next().unwrap_or("Confirm");
             let screen=f.area();
@@ -271,28 +287,44 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             let q=Paragraph::new(format!("{question}?")).style(Style::default().add_modifier(Modifier::BOLD)).wrap(Wrap{trim:false});
             let msg=Paragraph::new(effect).wrap(Wrap{trim:false});
             let qh=q.line_count(cols) as u16;
-            let h=(qh+msg.line_count(cols) as u16+6).min(screen.height.saturating_sub(1));
+            let h=(qh+msg.line_count(cols) as u16+6+if receiving{3}else{0}).min(screen.height.saturating_sub(1));
             let r=Rect::new((screen.width-w)/2,(screen.height-h)/2,w,h);
             f.render_widget(ratatui::widgets::Clear,r);
             f.render_widget(panel(" Confirm action ",a.color),r);
             if h>=4 && w>=6 {
                 let x=r.x+2;let y=r.y+1;
-                let rows=h-3;let n=qh.min(rows);
+                let fields=if receiving {2.min(h-3)} else {0};
+                let rows=h-3-fields;let n=qh.min(rows);
                 f.render_widget(q,Rect::new(x,y,cols,n));
                 let skip=(n+1).min(rows);
                 f.render_widget(msg,Rect::new(x,y+skip,cols,rows-skip));
+                if let Some(choice)=choice {
+                    let count=RECEIVE_COUNTS[choice.count];
+                    let time=RECEIVE_MINUTES[choice.time];
+                    let count=if count==0 {"Unlimited".into()} else {count.to_string()};
+                    let time=if time==0 {"Until stopped".into()} else {format!("{time} min")};
+                    let counts=if choice.multiple {format!("Tasks: < {count} >")} else {"Tasks: 1 (single only)".into()};
+                    for (i,txt) in [counts,format!("Ends: < {time} >")].into_iter().take(fields as usize).enumerate() {
+                        let rect=Rect::new(x,r.bottom()-2-fields+i as u16,cols,1);
+                        let st=if choice.field==i {themed(a.color,Color::Cyan).add_modifier(Modifier::REVERSED)} else {Style::default()};
+                        f.render_widget(Paragraph::new(txt).style(st),rect);
+                        a.buttons.push((rect,Click::ReceiveField(i)));
+                    }
+                }
                 let mut bx=x;
                 for (name,action,on) in [(verb,Click::Confirm,*yes),("Cancel",Click::Cancel,!*yes)] {
                     let txt=format!("[{name}]");let len=(txt.len() as u16).min(r.right().saturating_sub(bx+1));
                     let rect=Rect::new(bx,r.bottom()-2,len,1);
-                    let st=if on{themed(a.color,Color::Cyan).add_modifier(Modifier::REVERSED|Modifier::BOLD)}else{Style::default()};
+                    let st=if on && choice.is_none_or(|choice|choice.field==2){themed(a.color,Color::Cyan).add_modifier(Modifier::REVERSED|Modifier::BOLD)}else{Style::default()};
                     f.render_widget(Paragraph::new(txt).style(st),rect);
                     a.buttons.push((rect,action));bx+=len+1;
                 }
             }
         }
         let (_,_,foot)=panes(f.area(),false);
-        footer(f,foot,&[("Left/Right","Choose"),("Enter","Select"),("Esc","Cancel")],a.color);
+        let actions:&[Action]=if receiving{&[("↑↓","Field"),("←→","Choose"),("Enter","Select"),("Esc","Cancel")]}
+            else {&[("Left/Right","Choose"),("Enter","Select"),("Esc","Cancel")]};
+        footer(f,foot,actions,a.color);
         return (Rect::default(),vec![])
     }
     a.buttons.clear();let full=matches!(a.page,Page::Conversation);a.compact=f.area().width<72;
@@ -343,7 +375,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let accent=themed(a.color,if editing{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
     let b=if full{Block::default().borders(Borders::ALL).border_type(BorderType::Double).border_style(accent).title(Span::styled(heading,accent))}else{panel(&title,a.color)};let mut inside=b.inner(right);f.render_widget(b,right);
     if matches!(a.page,Page::Conversation|Page::Home){pane_switch(f,a,false);}
-    let toolbar_rows=toolbar(inside,false,true).last().map_or(0,|v|v.2.bottom()-inside.y);
+    let toolbar_rows=toolbar(inside,false,true,false).last().map_or(0,|v|v.2.bottom()-inside.y);
     a.launch_size=(inside.height.saturating_sub(toolbar_rows).max(1),inside.width.max(1));
     if let Some(msg)=a.host.warning(){let n=(msg.len().div_ceil(inside.width.max(1) as usize) as u16).min(inside.height); f.render_widget(Paragraph::new(msg).style(themed(a.color,Color::Yellow)).wrap(Wrap{trim:false}),Rect::new(inside.x,inside.y,inside.width,n));inside.y+=n;inside.height-=n;}
     if !a.note.is_empty() && inside.height>2{
@@ -361,7 +393,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let mut text=Vec::new(); let mut conversations=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Up / Down: select a project or conversation.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Enter: view conversation (read only).","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume a saved chat or link an external window for viewing. Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: confirm an empty, idle target prompt to let one queued task run.","Wheel or PgUp/PgDn: scroll conversation.","In a MAID chat, Enter enables typing. Ctrl+] returns to read only.","Esc: return. Q: quit from home."].map(String::from));},
+        Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Up / Down: select a project or conversation.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Enter: view conversation (read only).","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume a saved chat or link an external window for viewing. Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Wheel or PgUp/PgDn: scroll conversation.","In a MAID chat, Enter enables typing. Ctrl+] returns to read only.","Esc: return. Q: quit from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -401,6 +433,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     if t["target_hint"]=="previous_receipt"{format!("Queued for {dst}: waiting for the previous task's receipt.")}
                     else if t["target_hint"]=="waiting_for_editor"{format!("Queued for {dst}: waiting for an empty DSH input box. No need to resend.")}
                     else if t["target_hint"]=="input_held"{format!("Queued for {dst}: input is in use. Wait for its release.")}
+                    else if t["receiving"]==true{format!("Queued for {dst}: waiting for the receiving window. No need to resend.")}
                     else{format!("Queued for {dst}. When the target prompt is empty and idle, choose Allow next task in that window.")}},
 
                 Some("sent")=>{let dst=a.wins.iter().find(|w|t["to"]==w.id).map(|w|destination(a,&w.id)).unwrap_or_else(||"target window".into());match t["target_hint"].as_str(){
@@ -426,9 +459,13 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let mut offset=0;
     if let Some(i)=w.filter(|_|matches!(a.page,Page::Home|Page::Conversation)){
         let external=a.wins[i].external.is_some();
-        for (label,action,rect) in toolbar(inside,external,a.wins[i].alive){
+        let receive_left=a.wins[i].receive_left;
+        for (label,action,rect) in toolbar(inside,external,a.wins[i].alive,receive_left!=0){
             f.render_widget(Paragraph::new(label).style(themed(a.color,Color::Cyan)),rect);
             offset=rect.bottom()-inside.y;a.buttons.push((rect,action));
+        }
+        if receive_left!=0 {
+            text.insert(0,if receive_left==u64::MAX{"Receiving: unlimited".into()}else{format!("Receiving: {receive_left} remaining")});
         }
     }
     for t in text{let style=if t.starts_with("> "){if a.color{Style::default().fg(Color::White).bg(Color::Rgb(43,79,91)).add_modifier(Modifier::BOLD)}else{Style::default().add_modifier(Modifier::REVERSED)}}else{themed(a.color,Color::White)};let par=Paragraph::new(t.clone()).style(style).wrap(Wrap{trim:false});let count=par.line_count(inside.width.max(1)).max(1) as u16;
@@ -496,7 +533,14 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         }
         return Ok(());
     }
-    if let Page::ConfirmX(_,yes,_)=&mut a.page {
+    if let Page::ConfirmX(_,yes,target)=&mut a.page {
+        if let ConfirmTarget::Receive{choice,..}=target {
+            match action {
+                Click::ReceiveField(i)=>{choice.field=i;choice.adjust(K::Right);return Ok(())},
+                Click::Confirm|Click::Cancel=>choice.field=2,
+                _=>{},
+            }
+        }
         match action {Click::Confirm=>*yes=true,Click::Cancel=>*yes=false,_=>return Ok(())}
         key(a,KeyEvent::new(K::Enter,Mod::NONE),db,1)?;return Ok(())
     }
@@ -525,10 +569,18 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         ensure!(win.alive && win.external.is_none(), "Select a live, writable conversation");
         ensure!(!a.typing, "Press Ctrl+] to release input before allowing a task");
         a.page = Page::ConfirmX(
-            "Allow one task into this window? The next queued task can run immediately. Only continue at an empty and idle prompt.".into(),
+            "Allow tasks into this window? The next queued task can run immediately. Only continue at an empty and idle prompt.".into(),
             false,
-            ConfirmTarget::Receive { id: win.id.clone(), focused: matches!(a.page, Page::Conversation) },
+            ConfirmTarget::Receive { id: win.id.clone(), focused: matches!(a.page, Page::Conversation),
+                choice:ReceiveChoice{count:0,time:0,field:2,multiple:crate::host::supports_followup(&win.kind)} },
         );
+        return Ok(());
+    }
+    if action==Click::StopReceiving {
+        let i=a.window().context("Select a live, writable conversation")?;
+        a.host.stop_receiving(&a.wins[i].id)?;
+        a.wins[i].receive_left=0;
+        a.note="Stopped future delivery. Tasks already sent can finish.".into();
         return Ok(());
     }
     if let Page::Send(_,_,_,j)=&mut a.page{
@@ -570,7 +622,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         }
         return Ok(true);
     }
-    if let Page::ConfirmX(_, yes, expected @ ConfirmTarget::Receive { id, .. }) = &a.page {
+    if let Page::ConfirmX(_, yes, expected @ ConfirmTarget::Receive { id, choice, .. }) = &a.page {
         if !a.window().is_some_and(|i| {
             let win = &a.wins[i];
             win.id == *id && win.alive && win.visible && win.external.is_none()
@@ -580,18 +632,32 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             return Ok(true);
         }
         match k.code {
-            K::Tab | K::BackTab | K::Left | K::Right => {
-                if let Page::ConfirmX(_, yes, _) = &mut a.page { *yes = !*yes; }
+            K::Up | K::Down | K::Tab | K::BackTab | K::Left | K::Right | K::Char(' ') => {
+                if let Page::ConfirmX(_, yes, ConfirmTarget::Receive{choice,..}) = &mut a.page {
+                    match k.code {
+                        K::Up|K::Down|K::Tab|K::BackTab=>choice.field=step(choice.field,3,k.code),
+                        _ if choice.field==2=>*yes=!*yes,
+                        _=>choice.adjust(k.code),
+                    }
+                }
             }
             K::Esc | K::Char('n' | 'N') => a.page = expected.return_page(),
             K::Enter => {
+                if choice.field!=2 {
+                    if let Page::ConfirmX(_,_,ConfirmTarget::Receive{choice,..})=&mut a.page {choice.field=2;}
+                    return Ok(true);
+                }
                 let allowed = *yes;
                 let back = expected.return_page();
                 let id = id.clone();
+                let count=RECEIVE_COUNTS[choice.count];
+                let time=RECEIVE_MINUTES[choice.time];
                 a.page = back;
                 if allowed {
-                    a.host.ready(&id)?;
-                    a.note = "Allowed one task. Check this conversation for delivery.".into();
+                    a.host.receive(&id,count,time)?;
+                    let quota=if count==0{"unlimited tasks".into()}else{format!("{count} task(s)")};
+                    let ends=if time==0{"until stopped".into()}else{format!("for {time} min")};
+                    a.note=format!("Allowed {quota} {ends} in this window.");
                 }
             }
             _ => {}
@@ -731,7 +797,7 @@ impl Drop for Guard{fn drop(&mut self){let _=execute!(io::stdout(),DisableMouseC
 fn upsert_external(a:&mut App,db:&Path,p:usize,r:external::Row)->Result<usize>{let body=external::preview(&a.state,&r)?;apply_external(a,db,p,r,Some(body))}
 fn apply_external(a:&mut App,db:&Path,p:usize,r:external::Row,body:Option<String>)->Result<usize>{let id=format!("external:{}",serde_json::to_string(&(&r.project,&r.source,&r.id,&r.instance))?);
     if let Some(i)=a.wins.iter().position(|w|w.id==id){a.wins[i].visible=true;if let Some(body)=body{a.wins[i].body=body;}a.wins[i].alive=matches!(r.status.as_str(),"running"|"working"|"idle");a.wins[i].external=Some(r);return Ok(i)}
-    let role=ledger::role(db,&id)?;a.wins.push(Win{p,name:r.name.clone(),id,role,alive:matches!(r.status.as_str(),"running"|"working"|"idle"),secretary:false,external:Some(r),body:body.unwrap_or_else(||"External window selected; waiting for output...".into()),visible:true,screen:None,size:(24,80)});Ok(a.wins.len()-1)}
+    let role=ledger::role(db,&id)?;a.wins.push(Win{p,name:r.name.clone(),id,kind:String::new(),role,alive:matches!(r.status.as_str(),"running"|"working"|"idle"),receive_left:0,secretary:false,external:Some(r),body:body.unwrap_or_else(||"External window selected; waiting for output...".into()),visible:true,screen:None,size:(24,80)});Ok(a.wins.len()-1)}
 fn paths_same(a:&Path,b:&Path)->bool{a==b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a,b)|a==b)}
 fn folder(path:PathBuf)->Result<Page>{let mut rows=std::fs::read_dir(&path)?.filter_map(|e|e.ok()).filter(|e|e.file_type().is_ok_and(|t|t.is_dir())).map(|e|e.path()).collect::<Vec<_>>();rows.sort();Ok(Page::Folder(path,0,rows))}
 fn save_secretary(state:&Path,cwd:&Path,kind:&str)->Result<()>{let path=state.join("secretary.json");std::fs::write(path,serde_json::to_vec(&serde_json::json!({"client":kind,"cwd":cwd}))?)?;Ok(())}
@@ -758,9 +824,9 @@ fn drive_picker(original:PathBuf,c:usize)->Page{let roots=(b'A'..=b'Z').map(|v|P
 fn load_secretary(state:&Path,index:&Path,clients:&[String])->(PathBuf,usize){let data=std::fs::read(state.join("secretary.json")).ok().and_then(|v|serde_json::from_slice::<serde_json::Value>(&v).ok()).unwrap_or_default();let dir=data["cwd"].as_str().map(Path::new).map(Path::to_path_buf).unwrap_or_else(||recommended_dir(index));(dir,clients.iter().position(|c|Some(c.as_str())==data["client"].as_str()).unwrap_or(0))}
 enum Update{Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),Error(String)}
 fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Tasks(v)=>a.envelopes=v,Update::External(path,items)=>{if let Some(p)=a.projects.iter().position(|(_,root)|root==&path){for w in &mut a.wins{if w.p==p && w.external.is_some(){w.visible=false;}}for(r,body)in items{apply_external(a,db,p,r,body)?;}for w in &mut a.wins{if w.p==p && w.external.is_some() && !w.visible{w.body.clear();}}if let Some(i)=a.window(){if !a.wins[i].visible{a.navigate(Node::Project(p));a.page=Page::Home;a.note="External binding changed. Refresh with A.".into();}}}},Update::Error(e)=>a.note=e,Update::List(items)=>{let previous=if a.selected==Node::Secretary{a.window()}else{None};for row in items{
-    if let Some(w)=a.wins.iter_mut().find(|w|w.id==row.id){w.alive=row.alive;continue}
+    if let Some(w)=a.wins.iter_mut().find(|w|w.id==row.id){w.alive=row.alive;w.receive_left=row.receive_left;continue}
     let p=if row.secretary{usize::MAX}else if let Some(p)=a.projects.iter().position(|(_,p)|paths_same(p,Path::new(&row.cwd))){p}else{continue};
-    let role=ledger::role(db,&row.id)?;a.wins.push(Win{p,name:row.name,id:row.id.clone(),role,alive:row.alive,secretary:row.secretary,external:None,body:String::new(),visible:true,screen:None,size:(24,80)});
+    let role=ledger::role(db,&row.id)?;a.wins.push(Win{p,name:row.name,id:row.id.clone(),kind:row.kind,role,alive:row.alive,receive_left:row.receive_left,secretary:row.secretary,external:None,body:String::new(),visible:true,screen:None,size:(24,80)});
     }if previous.is_some() && previous!=a.window() && matches!(a.page,Page::Conversation|Page::ConfirmX(..)){a.typing=false;a.folded=false;a.scroll=0;a.page=Page::Home;}if let Some(i)=a.wins.iter().position(|w|Some(&w.id)==a.awaiting.as_ref() && w.alive){let sec=a.wins[i].secretary;a.navigate(if sec{Node::Secretary}else{Node::Window(i)});a.awaiting=None;a.page=Page::Conversation;}}
     Update::Screen(id,request,s)=>{if let Some(i)=a.window(){if a.wins[i].id==id && a.scroll==request{let mut p=vt100::Parser::new(s.rows.max(1),s.cols.max(1),0);p.process(&s.data);a.wins[i].screen=Some(p);a.scroll=s.scroll;}}}
     }Ok(())}
@@ -891,7 +957,7 @@ mod tests{
         let output=t.backend().buffer().content.iter().map(|cell|cell.symbol()).collect::<String>();
         assert!(output.contains("Awaiting receipt from alpha / Shell"));
         assert!(!output.contains("Reply: NOT-DONE"));
-    }    fn test_app()->App{App{compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),role:String::new(),alive:true,secretary:false,external:None,body:String::new(),visible:true,screen:None,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,note:String::new(),color:true}}
+    }    fn test_app()->App{App{compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,note:String::new(),color:true}}
     #[test]fn external_enter_survives_inventory_refresh_and_revocation(){
         let mut a=test_app();let path=a.projects[0].1.clone();let db=Path::new("unused-fixture.sqlite");
         let row=external::Row{project:path.clone(),source:"demo".into(),id:"fixture".into(),instance:"one".into(),name:"Example".into(),status:"idle".into(),claimed:true};
@@ -1076,7 +1142,7 @@ mod tests{
         a.projects.push(("beta".into(), "beta".into()));
         apply(&mut a, &db, Update::List(vec![Info {
             id: "target".into(), name: "shell #2".into(), cwd: "beta".into(),
-            kind: "shell".into(), secretary: false, alive: true,
+            kind: "shell".into(), secretary: false, alive: true, receive_left:0,
         }]))?;
         let draw_view = |a: &mut App, page, node, width, fold| {
             a.page=page; a.selected=node; a.folded=fold;
@@ -1279,6 +1345,28 @@ mod tests{
         click(&mut a, db, Click::Confirm).unwrap();
         assert!(matches!(a.page, Page::Home));
         assert!(a.note.contains("target conversation changed"));
+    }
+    #[test]
+    fn receive_dialog_offers_unlimited_and_a_visible_stop_action() -> Result<()> {
+        let mut a=test_app();
+        a.wins[0].kind="codex".into();
+        a.page=Page::Conversation;
+        let db=Path::new("unused");
+        click(&mut a,db,Click::Ready)?;
+        for field in [0,1] {
+            if let Page::ConfirmX(_,_,ConfirmTarget::Receive{choice,..})=&mut a.page{choice.field=field;}
+            key(&mut a,KeyEvent::new(K::Left,Mod::NONE),db,1)?;
+        }
+        let mut terminal=Terminal::new(TestBackend::new(48,24))?;
+        terminal.draw(|f|{draw(f,&mut a);})?;
+        let text=terminal.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
+        assert!(text.contains("Tasks: < Unlimited >"));
+        assert!(text.contains("Ends: < Until stopped >"));
+        key(&mut a,KeyEvent::new(K::Esc,Mod::NONE),db,1)?;
+        a.wins[0].receive_left=u64::MAX;
+        terminal.draw(|f|{draw(f,&mut a);})?;
+        assert!(a.buttons.iter().any(|(_,action)|*action==Click::StopReceiving));
+        Ok(())
     }
     #[test]fn typing_letters_cannot_open_role_actions_from_preview(){
         let mut a=test_app();let db=Path::new("unused-hotkey-test.sqlite");
