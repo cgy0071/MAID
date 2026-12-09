@@ -6,14 +6,14 @@ English | [Chinese](README.zh-CN.md)
 
 When juggling multiple coding or research projects, you should not have to hop across a dozen terminals to track what each AI changed. MAID offers two modes that work independently or together:
 
-- **Windows Native Terminal Workbench (v0.4.1, start here)**: a fast single-binary Rust TUI. Extract and run with **no Python, AWO, or Herdr required** to manage a pinned secretary, multiple projects, and persistent background sessions.
+- **Windows Native Terminal Workbench (v0.4.2, start here)**: a fast single-binary Rust TUI. Extract and run with **no Python, AWO, or Herdr required** to manage a pinned secretary, multiple projects, and persistent background sessions.
 - **Optional Python CLI & AWO Workflows**: for **read-only knowledge study** ([study](docs/study.md)), **draft-first approval gates**, and **independent review with evidence IDs**, paired with a compatible backend such as [AWO](https://github.com/cgy0071/agent-workflow-orchestrator).
 
 ---
 
-## 1. Windows Native Terminal Workbench (v0.4.1)
+## 1. Windows Native Terminal Workbench (v0.4.2)
 
-Download `MAID-0.4.1-windows-x64.zip` from [GitHub Releases (v0.4.1)](https://github.com/cgy0071/MAID/releases/tag/v0.4.1):
+Download `MAID-0.4.2-windows-x64.zip` from [GitHub Releases (v0.4.2)](https://github.com/cgy0071/MAID/releases/tag/v0.4.2):
 
 1. **Extract the full ZIP** and double-click `maid.exe` (or run `maid.exe --demo` for isolated examples and `maid.exe --pty-smoke` for a local terminal self-check).
 2. Choose **Local Shell** to try multi-window orchestration immediately without Python, AWO, Herdr, or a model account, or launch installed Codex CLI, Claude Code, or Antigravity CLI clients directly.
@@ -25,7 +25,9 @@ The workbench uses a minimal **3-object split layout** (pinned Secretary, Projec
 
 ![MAID v0.4.1 Windows Native Terminal Workbench live screenshot](docs/images/workbench-overview.png)
 
-When you open a conversation, the **left sidebar stays open by default**, and three border styles keep MAID controls unmistakable from live terminal output:
+At 72 columns or wider, the left sidebar stays open by default. Below 72 columns, MAID shows one full-width pane at a time. Click **[Conversation]** in the project tree or **[Projects]** in a conversation to switch. The conversation opens read-only.
+
+Three border styles distinguish MAID controls from live terminal output:
 - **Management & preview**: cool cyan rounded thin border with a subtle slate tint, separated from output by `-- Terminal preview --`.
 - **Focused read-only**: **amber double-line border** (`LIVE - READ ONLY`) over the native terminal canvas to prevent accidental typing.
 - **Focused typing**: press `Enter` for a **bright green double-line border** (`LIVE - TYPING`), `Ctrl+]` to return to read-only, and `Ctrl+B` to toggle the left sidebar.

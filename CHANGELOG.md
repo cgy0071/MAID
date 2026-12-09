@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.2 - Narrow terminal layout
+
+- Below 72 columns, show one full-width pane with click controls to switch between projects and the read-only conversation.
+- Wrap action buttons without overlapping terminal output. Align wrapped form fields and size the PTY to the conversation pane.
+
 ## v0.4.0 - Windows workbench
 
 Portable Windows x64 application with Rust source, persistent conversations, role handoff and queued task receipts. Python workflows remain optional.

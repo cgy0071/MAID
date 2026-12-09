@@ -6,14 +6,14 @@
 
 同时推进多个代码或科研项目时，你不必在十几个终端窗口间来回切换、反复核对每个 AI 改了什么。MAID 提供两种可独立使用、也可组合的形态：
 
-- **Windows 原生终端工作台（v0.4.1，推荐先试）**：Rust 编写的单文件 TUI，解压即用，**无需安装 Python、AWO 或 Herdr**，统一管理置顶秘书、多个项目和后台活会话。
+- **Windows 原生终端工作台（v0.4.2，推荐先试）**：Rust 编写的单文件 TUI，解压即用，**无需安装 Python、AWO 或 Herdr**，统一管理置顶秘书、多个项目和后台活会话。
 - **可选 Python CLI 与 AWO 进阶工作流**：面向需要**知识库只读学习**（[study](docs/study.md)）、**先审草稿再派工**以及**独立审核与证据链**的深度场景，可与兼容引擎 [AWO](https://github.com/cgy0071/agent-workflow-orchestrator) 配合使用。
 
 ---
 
-## 一、Windows 原生终端工作台（v0.4.1 · 开箱即用）
+## 一、Windows 原生终端工作台（v0.4.2 · 开箱即用）
 
-前往 [GitHub Releases (v0.4.1)](https://github.com/cgy0071/MAID/releases/tag/v0.4.1) 下载 `MAID-0.4.1-windows-x64.zip`：
+前往 [GitHub Releases (v0.4.2)](https://github.com/cgy0071/MAID/releases/tag/v0.4.2) 下载 `MAID-0.4.2-windows-x64.zip`：
 
 1. **完整解压**压缩包后，直接双击 `maid.exe` 启动（命令行下可用 `maid.exe --demo` 进入隔离示例，`maid.exe --pty-smoke` 做本地终端自检）。
 2. 新建对话选择 **Local Shell** 即可零门槛体验；本机已安装 Codex CLI、Claude Code 或 Antigravity CLI 时可直接选用。
@@ -25,7 +25,9 @@
 
 ![MAID v0.4.1 Windows 原生终端工作台实机截图](docs/images/workbench-overview.png)
 
-选中对话后**左侧边栏默认保持常驻**，通过边框与配色一眼区分三种状态：
+窗口宽度达到 72 列时，左侧边栏默认常驻。低于 72 列时，点击右上角的 **[Conversation]** 或 **[Projects]**，即可在两个全宽视图间切换。进入对话默认只读。
+
+通过边框与配色区分三种状态：
 - **管理与预览态**：冷青色圆角细线框（`╭─╮`）+ 柔和深灰蓝底色，上方摘要与下方终端以 `── Terminal preview ──` 清晰隔开；
 - **聚焦只读态**：**琥珀黄双线框**（`╔ LIVE · READ ONLY ══╗`）+ 原生终端底色，防止误触输入；
 - **解锁输入态**：按 `Enter` 切换为**鲜绿色双线框**（`╔ LIVE · TYPING ══╗`），按 `Ctrl+]` 锁回只读，`Ctrl+B` 随时折叠/展开左侧边栏。
