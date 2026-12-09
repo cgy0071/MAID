@@ -1,5 +1,7 @@
 #[path="forms.rs"] mod forms;
+#[path="resume_picker.rs"] mod resume_picker;
 use crate::{ledger, projects, external, host::{Host, Info}};
+use resume_picker::{Picker, Section};
 use anyhow::{ensure, Context, Result};
 use crossterm::{event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode as K, KeyEvent, KeyEventKind, KeyModifiers as Mod, MouseEventKind}, execute, terminal::*};
 use ratatui::{backend::CrosstermBackend, layout::Rect, style::{Color, Modifier, Style}, text::{Line, Span}, widgets::{Block, BorderType, Borders, Paragraph, Wrap}, Frame, Terminal};
@@ -24,8 +26,8 @@ impl ConfirmTarget {
         }
     }
 }
-enum Page { Send(String,String,String,usize), Home, Conversation, Help, Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool), ConfirmX(String, bool, ConfirmTarget), Attach(usize,Vec<external::Row>), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{SwitchPane,Field(usize),NewTarget,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,Confirm,Cancel}
+enum Page { Send(String,String,String,usize), Home, Conversation, Help, Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{SwitchPane,Field(usize),NewTarget,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,Confirm,Cancel,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 fn paste_draft(a:&mut App,value:&str){
     if a.save_focus{return}
@@ -114,7 +116,7 @@ fn actions(page:&Page, node:Node, save:bool, typing:bool, writable:bool)->&'stat
             Node::AddProject=>&[("Enter","Add project"),("?","Help")],
             Node::Secretary if !writable=>&[("Enter","Setup"),("P","Project"),("?","Help")],
             Node::Secretary=>&[("S","Setup"),("P","Project"),("Enter","Open"),("?","Help")],
-            Node::Project(_)=>&[("N","New"),("A","Attach"),("Delete","Remove"),("?","Help")],
+            Node::Project(_)=>&[("N","New chat"),("A","Resume / Link"),("Delete","Remove"),("?","Help")],
             Node::Window(_)=>&[("Enter","Open"),("Alt+E","Role"),("Alt+T","Transfer"),("Delete","Close/unbind")],
         },
         Page::Conversation if typing=>&[("Ctrl+]","Read only"),("Ctrl+B","Sidebar"),("Esc","Back")],
@@ -126,7 +128,8 @@ fn actions(page:&Page, node:Node, save:bool, typing:bool, writable:bool)->&'stat
         Page::Folder(..)|Page::SecBrowse(..)=>&[("↑↓","Move"),("←","Parent"),("Enter","Open"),("Ctrl+L","Path"),("Esc","Back")],
         Page::SecPath(..)=>&[("Enter","Use path"),("Esc","Cancel")],
         Page::ConfirmX(..)=>&[("Enter","Confirm"),("Esc","Cancel")],
-        Page::Attach(..)=>&[("↑↓","Move"),("Enter","Attach"),("Esc","Back")],
+        Page::Reopen(picker) if picker.section == Section::Resume=>&[("Tab","Section"),("↑↓","Move"),("Enter","Resume"),("Esc","Back")],
+        Page::Reopen(..)=>&[("Tab","Section"),("↑↓","Move"),("Enter","Link"),("Esc","Back")],
         _ if save=>&[("←→","Button"),("Enter","Select"),("Esc","Cancel")],
         Page::Setup(_,_,false)=>&[("Enter","Browse"),("↑↓","Field"),("←→","Project"),("Esc","Back")],
         Page::Transfer(_)=>&[("←→","Target"),("↑↓","Field"),("N","New target"),("Esc","Back")],
@@ -253,8 +256,9 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let w=a.window();let title=match a.selected{Node::AddProject=>" Add project ".into(),Node::Secretary=>" Secretary ".into(),Node::Project(p)=>format!(" {} ",a.projects[p].0),Node::Window(i)=>format!(" {} / {} ",a.projects[a.wins[i].p].0,a.wins[i].name)};
     let live=w.is_some_and(|i|a.wins[i].alive);
+    let external=w.is_some_and(|i|a.wins[i].external.is_some());
     let editing=live && a.typing;
-    let badge=if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
+    let badge=if external{"EXTERNAL · VIEW ONLY"}else if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
     let heading=format!(" {badge} |{}",title);
     let accent=themed(a.color,if editing{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
     let b=if full{Block::default().borders(Borders::ALL).border_type(BorderType::Double).border_style(accent).title(Span::styled(heading,accent))}else{panel(&title,a.color)};let mut inside=b.inner(right);f.render_widget(b,right);
@@ -270,21 +274,25 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,false),a.color);
         return (inner,shown)
     }
+    if let Page::Reopen(picker) = &a.page {
+        picker.draw(f, inside, a.color, &mut a.buttons);
+        footer(f, foot, actions(&a.page, a.selected, false, false, false), a.color);
+        return (inner, shown);
+    }
     let mut text=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Up / Down: select a project or conversation.","N: start a client in the selected project.","P: browse and register a folder. S: configure secretary.","Enter: view conversation (read only).","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: attach read-only external conversations. Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: confirm an empty, idle target prompt to let one queued task run.","Wheel or PgUp/PgDn: scroll conversation.","Read only: Enter to type. Ctrl+] returns to read only.","Esc: return. Q: quit from home."].map(String::from));},
+        Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Up / Down: select a project or conversation.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Enter: view conversation (read only).","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume a saved chat or link an external window for viewing. Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: confirm an empty, idle target prompt to let one queued task run.","Wheel or PgUp/PgDn: scroll conversation.","In a MAID chat, Enter enables typing. Ctrl+] returns to read only.","Esc: return. Q: quit from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
-        Page::Send(..)|Page::New(..)|Page::Setup(..)|Page::Edit(..)|Page::Transfer(..)|Page::TransferNew(..)|Page::SecPath(..)=>unreachable!(),
-        Page::Attach(j,rows)=>{text.push("Attach an external conversation | read only".into());if rows.is_empty(){text.push("No adapter has shared any conversations for this project.".into());}for(i,v)in rows.iter().enumerate().skip(j.saturating_sub(2)).take(10){text.push(format!("{} {} | {} | {}",if i==*j{">"}else{" "},v.name,v.status,if v.claimed{"attached"}else{"available"}));}}
+        Page::Send(..)|Page::New(..)|Page::Setup(..)|Page::Edit(..)|Page::Transfer(..)|Page::TransferNew(..)|Page::SecPath(..)|Page::Reopen(..)=>unreachable!(),
         Page::ConfirmX(..)=>unreachable!(),
         Page::Conversation=>screen=w.is_some(),
         Page::Home=>match a.selected{
             Node::AddProject=>text.extend(index_info(&a.index)),
             Node::Secretary=>{if let Some(i)=w{text.push(format!("{} | {}",a.wins[i].name,if a.wins[i].alive{"running"}else{"exited"}));screen=true;}else{text.push("Secretary is not running.".into())}}
             Node::Project(p)=>{let rows:Vec<_>=a.wins.iter().filter(|w|w.p==p && w.visible && !w.secretary).collect();text.push(projects::friendly_path(&a.projects[p].1).display().to_string());text.push(format!("{} conversations | {} running",rows.len(),rows.iter().filter(|w|w.alive).count()));let cap=inside.height.saturating_sub(6).max(1) as usize; let off=a.scroll.min(rows.len().saturating_sub(1)); for win in rows.iter().skip(off).take(cap){text.push(format!("{}   {}   {}",win.name,if win.alive{"running"}else{"ended"},if win.role.is_empty(){"unassigned"}else{&win.role}))}if rows.len()>cap{text.push(format!("{}-{}/{}",off+1,(off+cap).min(rows.len()),rows.len()));}},
-            Node::Window(i)=>{let win=&a.wins[i];text.push(format!("{} | {}",if win.alive{"Running"}else{"Exited"},if win.role.is_empty(){"unassigned"}else{win.role.as_str()}));screen=true;}
+            Node::Window(i)=>{let win=&a.wins[i];text.push(format!("{} | {}",if win.external.is_some(){"External (view only)"}else if win.alive{"Running"}else{"Exited"},if win.role.is_empty(){"unassigned"}else{win.role.as_str()}));screen=true;}
         }
     }
     if matches!(a.page,Page::Home|Page::Conversation){
@@ -381,6 +389,14 @@ fn browse_rows(out:&mut Vec<String>,path:&Path,i:usize,entries:&[PathBuf],h:u16)
     for(j,label)in labels.iter().enumerate().skip(start).take(limit){out.push(format!("{} {}",field(j==i),label));}
 }
 fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
+    if let Page::Reopen(picker) = &mut a.page {
+        match action {
+            Click::ReopenSection(section) => picker.select_section(section),
+            Click::ReopenRow(index) => picker.select_row(index),
+            _ => {},
+        }
+        return Ok(());
+    }
     if let Page::ConfirmX(_,yes,_)=&mut a.page {
         match action {Click::Confirm=>*yes=true,Click::Cancel=>*yes=false,_=>return Ok(())}
         key(a,KeyEvent::new(K::Enter,Mod::NONE),db,1)?;return Ok(())
@@ -430,6 +446,31 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
 }
 fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     if k.kind==KeyEventKind::Release || (k.kind==KeyEventKind::Repeat && matches!(k.code,K::Enter|K::Delete)){return Ok(true)}
+    if let Page::Reopen(picker) = &mut a.page {
+        if picker.busy() { return Ok(true); }
+        match k.code {
+            K::Esc => { a.page = Page::Home; a.note.clear(); }
+            K::Tab | K::BackTab | K::Left | K::Right => picker.select_section(
+                if picker.section == Section::Resume { Section::External } else { Section::Resume }),
+            K::Up | K::Down => picker.select_row(step(picker.selected, picker.len(), k.code)),
+            K::Enter if picker.section == Section::Resume && picker.len() != 0 => {
+                picker.resume(&a.state, a.launch_size)?;
+            }
+            K::Enter if picker.section == Section::External => {
+                if let Some(mut row) = picker.external_row() {
+                    let project = picker.project.clone();
+                    external::claim(&a.state, &row)?;
+                    row.claimed = true;
+                    let p = a.projects.iter().position(|(_, path)| path == &project).context("Project selection changed")?;
+                    let i = upsert_external(a, db, p, row)?;
+                    a.navigate(Node::Window(i));
+                    a.page = Page::Conversation;
+                }
+            }
+            _ => {},
+        }
+        return Ok(true);
+    }
     if let Page::ConfirmX(_, yes, expected @ ConfirmTarget::Receive { id, .. }) = &a.page {
         if !a.window().is_some_and(|i| {
             let win = &a.wins[i];
@@ -551,14 +592,14 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             Browse::Drives=>if let Page::SecBrowse(d,i,r,_,_)=drive_picker(PathBuf::new(),0){a.page=Page::Folder(d,i,r)},
             Browse::Stay=>{}, Browse::Use=>{let dir=path.clone();let name=dir.file_name().and_then(|s|s.to_str()).unwrap_or("project");projects::add(&a.index,name,&dir)?;if !a.projects.iter().any(|(_,p)|p==&dir){a.projects.push((name.to_owned(),dir.clone()));}a.page=Page::Home;if let Some(p)=a.projects.iter().position(|(_,p)|p==&dir){a.navigate(Node::Project(p))}}},
         Page::Edit(vals,j)=>match k.code{K::Up|K::Down|K::Tab|K::BackTab=>*j=step(*j,3,k.code),K::Backspace=>{vals[*j].pop();},K::Enter=>{if let Some(i)=w{ledger::edit_fields(db,&a.wins[i].id,&a.original,vals)?;a.wins[i].role=vals[0].clone();}a.page=Page::Home;a.note="Role, task and handoff saved".into()},K::Char(c) if !c.is_control() && vals[*j].chars().count()<800=>vals[*j].push(c),_=>{}},
-        Page::Attach(j,rows)=>{match k.code{K::Up|K::Down|K::Left|K::Right|K::Char(' ')=>*j=step(*j,rows.len(),k.code),K::Enter=>{let r=rows.get(*j).ok_or_else(||anyhow::anyhow!("No external conversation available"))?.clone();external::claim(&a.state,&r)?;let mut r=r;r.claimed=true;let p=a.project().unwrap();let i=upsert_external(a,db,p,r)?;a.navigate(Node::Window(i));a.page=Page::Home;a.note="Attached read only".into()},_=>{}}}
+        Page::Reopen(..)=>unreachable!(),
         Page::ConfirmX(_,yes,_)=>{if matches!(k.code,K::Tab|K::BackTab|K::Left|K::Right){*yes=!*yes;return Ok(true)}if (k.code==K::Enter && !*yes)||matches!(k.code,K::Char('n'|'N')){a.page=Page::Home;return Ok(true)}if matches!(k.code,K::Enter|K::Char('y'|'Y')){match a.selected{
             Node::Project(p)=>{let dir=a.projects[p].1.clone();ensure!(!a.host.list()?.iter().any(|w|w.alive && paths_same(Path::new(&w.cwd),&dir)),"Close active native conversations before removing this project");projects::remove(&a.index,&a.projects[p].0,&dir)?;a.wins.retain(|w|w.p!=p);for w in &mut a.wins{if !w.secretary && w.p>p{w.p-=1}}a.projects.remove(p);a.navigate(Node::Secretary);a.note="Removed from index. Project files untouched.".into();}
             _=>{if let Some(i)=w{let win=&a.wins[i];if let Some(ref row)=win.external{external::unbind(&a.state,row)?;let p=win.p;a.wins[i].visible=false;a.navigate(Node::Project(p));a.page=Page::Home;a.note="Unbound. External conversation unchanged.".into();return Ok(true)}a.host.close(&win.id)?;a.wins[i].alive=false;a.note="Conversation closed.".into();}}}a.page=Page::Home;}}
         Page::TransferNew(p,c,client)=>{let(np,nc,b)=(*p,*c,*client);match k.code{K::Tab|K::BackTab|K::Up|K::Down=>*client=!b,K::Left|K::Right|K::Char(' ')=>{if b{*c=step(*c,a.clients.len(),k.code)}else{*p=step(*p,a.projects.len(),k.code)}},K::Enter=>{let i=w.unwrap();ensure!(ledger::snapshot(db,&a.wins[i].id)?==a.original,"Source changed. Reopen the transfer.");let info=a.host.create(&a.projects[np].1,&a.clients[nc],false,a.launch_size.0,a.launch_size.1)?;a.page=Page::Home;if let Err(e)=ledger::transfer_checked(db,&a.wins[i].id,&info.id,&a.original){if a.host.close(&info.id).is_err(){anyhow::bail!("Transfer failed: {e}. New destination still visible; close it with X.")}anyhow::bail!("Transfer failed: {e}. New destination closed.")};a.wins[i].role=String::new();a.awaiting=Some(info.id);a.note="Transferred to new conversation".into();},_=>{}}}
         Page::Transfer(j)=>{let src=w.unwrap();let j=*j;let targets=a.targets(src);match k.code{K::Char('n'|'N') if !a.projects.is_empty()=>a.page=Page::TransferNew(if a.wins[src].secretary{0}else{a.wins[src].p},0,false),K::Left|K::Right|K::Char(' ')=>a.page=Page::Transfer(step(j,targets.len(),k.code)),K::Enter=>{if let Some(&t)=targets.get(j){ledger::transfer_checked(db,&a.wins[src].id,&a.wins[t].id,&a.original)?;a.wins[src].role=ledger::role(db,&a.wins[src].id)?;a.wins[t].role=ledger::role(db,&a.wins[t].id)?;a.navigate(Node::Window(t));a.page=Page::Home;a.note="Role transferred".into();}},_=>{}}}
         Page::Help=>if k.code==K::Char('?'){a.page=Page::Home},
-        Page::Conversation=>{let Some(i)=w else{return Ok(true)};if a.wins[i].external.is_some(){match k.code{K::PageUp=>a.scroll=a.scroll.saturating_sub(page),K::PageDown=>a.scroll=a.scroll.saturating_add(page),_=>a.note="External conversation: read only.".into()}return Ok(true)}match k.code {
+        Page::Conversation=>{let Some(i)=w else{return Ok(true)};if a.wins[i].external.is_some(){match k.code{K::PageUp=>a.scroll=a.scroll.saturating_sub(page),K::PageDown=>a.scroll=a.scroll.saturating_add(page),_=>a.note="View only. Type in the original window.".into()}return Ok(true)}match k.code {
             code if (!a.typing && matches!(code,K::Enter|K::Char('i'))) || (k.modifiers.contains(Mod::CONTROL) && matches!(code,K::Char('g'|']'))) =>{if a.typing{a.host.release(&a.wins[i].id)?;a.typing=false;}else if a.wins[i].alive{a.host.acquire(&a.wins[i].id)?;a.typing=true;}a.note.clear();a.scroll=0},
             K::PageUp=>a.slide(false,page),K::PageDown=>a.slide(true,page),
             _ if a.typing && a.wins[i].alive=>{if let Some(v)=send_key(k){a.host.input(&a.wins[i].id,&v)?;a.scroll=0}},
@@ -569,7 +610,12 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             K::Up|K::Down=>{let nodes=a.tree();let i=nodes.iter().position(|n|n==&a.selected).unwrap_or(0);a.navigate(nodes[if k.code==K::Up{i.saturating_sub(1)}else{(i+1).min(nodes.len()-1)}])},
             k if k==K::Char('p') || k==K::Char('P') || (k==K::Enter && a.selected==Node::AddProject)=>a.page=folder(a.project().map(|p|a.projects[p].1.clone()).unwrap_or(std::env::current_dir()?))?,
             K::Enter=>if w.is_some(){a.typing=false;a.scroll=0;a.page=Page::Conversation}else if let Some(p)=a.project(){if let Some(i)=a.wins.iter().position(|v|v.p==p && v.visible && !v.secretary){a.navigate(Node::Window(i));a.page=Page::Conversation}else{a.note="Press N to create the first conversation.".into()}}else{a.secretary_setup()},
-            K::Char('a'|'A') if a.project().is_some()=>{let p=a.project().unwrap();let rows=external::list(&a.state,&a.projects[p].1)?;a.page=Page::Attach(0,rows)},
+            K::Char('a'|'A') if a.project().is_some()=>{
+                let p=a.project().unwrap();
+                let picker=Picker::scan(a.projects[p].1.clone(),a.state.clone(),a.clients.clone(),a.demo)?;
+                a.navigate(Node::Project(p));
+                a.page=Page::Reopen(picker);
+            },
             K::Delete|K::Char('x'|'X')=>{if let Some(i)=w{a.page=Page::ConfirmX(if a.wins[i].external.is_some(){format!("Unbind {}? The external client remains open.",a.wins[i].name)}else{format!("Close {}? Its process will end.",a.wins[i].name)},false,ConfirmTarget::Conversation(a.wins[i].id.clone()));}else if let Some(p)=a.project(){a.page=Page::ConfirmX(format!("Remove {} from index? Files stay on disk.",a.projects[p].0),false,ConfirmTarget::Project(a.projects[p].0.clone(),a.projects[p].1.clone()));}},
 
             K::Char('s'|'S')=>a.secretary_setup(),
@@ -650,6 +696,15 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
     loop{
         *xroots.lock().unwrap()=a.projects.iter().map(|(_,p)|p.clone()).collect();
         while let Ok(u)=rx.try_recv(){dirty=true;if let Err(e)=apply(&mut a,db,u){a.note=e.to_string()}}
+        if let Page::Reopen(picker) = &mut a.page {
+            let (updated, launched) = picker.poll();
+            dirty |= updated;
+            match launched {
+                Some(Ok(info)) => { a.awaiting = Some(info.id.clone()); a.page = Page::Home; apply(&mut a, db, Update::List(vec![info]))?; }
+                Some(Err(error)) => picker.error = Some(error.to_string()),
+                None => {},
+            }
+        }
         if dirty { term.draw(|f|{hit=draw(f,&mut a)})?; dirty=false; }
         *watch.lock().unwrap()=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
         {let next=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));let mut demand=want.lock().unwrap();if *demand!=next{*demand=next;drop(demand);snapshots.thread().unpark();}}
@@ -663,6 +718,14 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             Event::Paste(value)=>if matches!(a.page,Page::Conversation) && a.typing{if let Some(i)=a.window(){if let Err(e)=a.host.input(&a.wins[i].id,value.as_bytes()){a.note=e.to_string()}}}else{paste_draft(&mut a,&value)},
             Event::Key(k)=>{let step=term.size()?.height.saturating_sub(6).max(1) as usize;match key(&mut a,k,db,step){Ok(false)=>break,Err(e)=>a.note=format!("Action failed: {e}"),_=>{}}},
             Event::Mouse(m)=>match m.kind{
+                MouseEventKind::ScrollUp|MouseEventKind::ScrollDown if matches!(a.page, Page::Reopen(..))=>{
+                    if let Page::Reopen(picker) = &mut a.page {
+                        let next = if m.kind == MouseEventKind::ScrollDown {
+                            (picker.selected + 3).min(picker.len().saturating_sub(1))
+                        } else { picker.selected.saturating_sub(3) };
+                        picker.select_row(next);
+                    }
+                },
                 MouseEventKind::ScrollUp|MouseEventKind::ScrollDown if !matches!(a.page,Page::ConfirmX(..))=>{
                     a.slide(m.kind==MouseEventKind::ScrollDown,3);
                     for _ in 1..32 {if !event::poll(Duration::ZERO)?{break}
@@ -690,6 +753,27 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
 #[cfg(test)]
 mod tests{
     use super::*;use ratatui::backend::TestBackend;
+    #[test]
+    fn resume_and_external_link_are_distinct_at_narrow_widths() {
+        for width in [48, 64] {
+            let mut a = test_app();
+            let db = Path::new("unused");
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            key(&mut a, KeyEvent::new(K::Char('a'), Mod::NONE), db, 1).unwrap();
+            assert!(matches!(a.page, Page::Reopen(ref picker) if picker.section == Section::Resume));
+            terminal.draw(|f| { draw(f, &mut a); }).unwrap();
+            let text = terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>();
+            assert!(text.contains("[Resume]") && text.contains("[External read-only]"));
+            click(&mut a, db, Click::ReopenSection(Section::External)).unwrap();
+            assert!(matches!(a.page, Page::Reopen(ref picker) if picker.section == Section::External));
+            key(&mut a, KeyEvent::new(K::Tab, Mod::NONE), db, 1).unwrap();
+            assert!(matches!(a.page, Page::Reopen(ref picker) if picker.section == Section::Resume));
+            key(&mut a, KeyEvent::new(K::Esc, Mod::NONE), db, 1).unwrap();
+            assert!(matches!(a.page, Page::Home));
+            key(&mut a, KeyEvent::new(K::Char('n'), Mod::NONE), db, 1).unwrap();
+            assert!(matches!(a.page, Page::New(_)));
+        }
+    }
     #[cfg(windows)]
     #[test]fn browser_parent_drive_and_child_navigation(){
         let root=Path::new("E:/");let p=root.join("project");let rows=[p.join("nested")];

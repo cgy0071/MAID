@@ -18,7 +18,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 选「+ Add project」添加目录，按 N 新建 Local Shell。Enter 打开只读会话，再按 Enter 开始输入，Ctrl+] 交还输入权，Esc 返回左栏。关闭前端不会关闭正在运行的会话；从同一安装目录重开即可找回。按 ? 查看帮助。
 
-**秘书与会话。** 选中 Secretary，按 Enter：秘书运行时会打开只读对话，未运行时会打开设置。**Close** 会结束本机会话的进程；**Unbind** 只解除外部窗口与 MAID 的关联，原客户端继续运行。要重新接入，选中项目后按 **A**。在项目上按 **Delete** 只移除登记，磁盘文件保留。
+**秘书与会话。** 选中 Secretary，按 Enter：秘书运行时会打开只读对话，未运行时会打开设置。**Close** 会结束本机会话的进程；**Unbind** 只解除外部窗口与 MAID 的关联，原客户端继续运行。在项目上按 **Delete** 只移除登记，磁盘文件保留。
+
+### 开新对话、续聊和旁观
+
+- **N / New chat** 在当前项目目录启动一段新对话。
+- **A / Resume** 列出归属当前目录的 Codex、Claude Code 和 Antigravity CLI 历史对话。选中后按 Enter，由 MAID 后台恢复。打开时是只读，按第二次 Enter 开始输入。关闭前端后仍可继续运行，也可以设置角色、接收任务。
+- **A / External read-only** 关联已配置外部来源的窗口，例如 Herdr。按 Tab 或点击分组名即可切换。输入仍在原窗口操作。
+
+打开列表只读取本地历史，不发送提示词。已在同一 MAID 宿主恢复过的活会话会直接打开原视图。若客户端或外部适配器报告对话已在别处打开，先在原窗口关闭它再恢复。部分外部客户端没有提供当前会话 ID。项目归属无法确认的记录不会显示。
 
 确认弹窗默认选中 **Cancel（取消）**，直接按 Enter 就会取消。要执行操作，请点击 **Close（关闭）**、**Unbind（解绑）** 或 **Remove（移除）**，也可以用左右键选中所需按钮，再按 Enter。
 

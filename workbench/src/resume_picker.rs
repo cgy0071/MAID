@@ -1,0 +1,162 @@
+use super::{themed, Click};
+use crate::{external, history::{self, Catalog}, host::{Host, Info}};
+use anyhow::{anyhow, Context, Result};
+use ratatui::{layout::Rect, style::{Color, Modifier, Style}, text::{Line, Span}, widgets::{Paragraph, Wrap}, Frame};
+use std::{path::{Path, PathBuf}, sync::mpsc::{self, Receiver, TryRecvError}, thread};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Section { Resume, External }
+
+enum Discovery { History(Result<Catalog>), External(Result<Vec<external::Row>>) }
+
+pub(super) struct Picker {
+    pub(super) project: PathBuf,
+    pub(super) section: Section,
+    pub(super) selected: usize,
+    history: Option<Result<Catalog>>,
+    external: Option<Result<Vec<external::Row>>>,
+    inbox: Receiver<Discovery>,
+    launch: Option<Receiver<Result<Info>>>,
+    pub(super) error: Option<String>,
+}
+
+impl Picker {
+    pub(super) fn scan(project: PathBuf, state: PathBuf, clients: Vec<String>, demo: bool) -> Result<Self> {
+        let (tx, inbox) = mpsc::channel();
+        let folder = project.clone();
+        thread::Builder::new().name("maid-history-index".into()).spawn(move || {
+            let history = if demo { Ok(Catalog { rows: Vec::new(), unavailable: Vec::new() }) }
+                else { history::catalog(&folder, &clients) };
+            if tx.send(Discovery::History(history)).is_ok() {
+                let _ = tx.send(Discovery::External(external::list(&state, &folder)));
+            }
+        }).context("Start history scan")?;
+        Ok(Self { project, section: Section::Resume, selected: 0, history: None, external: None, inbox, launch: None, error: None })
+    }
+
+    pub(super) fn poll(&mut self) -> (bool, Option<Result<Info>>) {
+        let mut updated = false;
+        while let Ok(message) = self.inbox.try_recv() {
+            match message {
+                Discovery::History(result) => self.history = Some(result),
+                Discovery::External(result) => self.external = Some(result),
+            }
+            updated = true;
+        }
+        if let Some(rx) = &self.launch {
+            let result = match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Disconnected) => Some(Err(anyhow!("Restore was interrupted. Check the project tree before retrying."))),
+                Err(TryRecvError::Empty) => None,
+            };
+            if result.is_some() { self.launch = None; return (true, result); }
+        }
+        (updated, None)
+    }
+
+    pub(super) fn busy(&self) -> bool { self.launch.is_some() }
+
+    pub(super) fn select_section(&mut self, section: Section) {
+        if self.section != section && !self.busy() { self.section = section; self.selected = 0; self.error = None; }
+    }
+
+    pub(super) fn select_row(&mut self, index: usize) {
+        if !self.busy() && index < self.len() { self.selected = index; self.error = None; }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        match self.section {
+            Section::Resume => self.history.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, |data| data.rows.len()),
+            Section::External => self.external.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Vec::len),
+        }
+    }
+
+    pub(super) fn external_row(&self) -> Option<external::Row> {
+        self.external.as_ref()?.as_ref().ok()?.get(self.selected).cloned()
+    }
+
+    pub(super) fn resume(&mut self, state: &Path, size: (u16, u16)) -> Result<()> {
+        let key = self.history.as_ref().and_then(|r| r.as_ref().ok()).and_then(|r| r.rows.get(self.selected))
+            .context("Select a saved conversation to resume")?.key.clone();
+        let (tx, rx) = mpsc::channel();
+        let state = state.to_owned();
+        let folder = self.project.clone();
+        thread::Builder::new().name("maid-history-resume".into()).spawn(move || {
+            let result = Host::negotiated_existing(&state).and_then(|host| host.resume(&folder, &key, size.0, size.1));
+            let _ = tx.send(result);
+        }).context("Start managed conversation restore")?;
+        self.error = None;
+        self.launch = Some(rx);
+        Ok(())
+    }
+
+    pub(super) fn draw(&self, f: &mut Frame, r: Rect, color: bool, buttons: &mut Vec<(Rect, Click)>) {
+        if r.is_empty() { return; }
+        let mut x = r.x;
+        for (section, label) in [(Section::Resume, "[Resume]"), (Section::External, "[External read-only]")] {
+            let label = if section == Section::External && r.width < 31 { "[Read-only]" } else { label };
+            let width = label.len() as u16;
+            if x + width > r.right() { break; }
+            let hit = Rect::new(x, r.y, width, 1);
+            let mut style = themed(color, Color::Cyan);
+            if self.section == section { style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD); }
+            f.render_widget(Paragraph::new(label).style(style), hit);
+            buttons.push((hit, Click::ReopenSection(section)));
+            x += width + 1;
+        }
+        let mut y = r.y + 1;
+        let description = match self.section {
+            Section::Resume => "Continue a saved chat in MAID. Close it elsewhere first.",
+            Section::External => "View an existing window. Type in its original terminal.",
+        };
+        let mut paragraph = |msg: &str, color_value: Color, y: &mut u16| {
+            let text = Paragraph::new(msg).wrap(Wrap { trim: true }).style(themed(color, color_value));
+            let h = (text.line_count(r.width) as u16).min(r.bottom().saturating_sub(*y));
+            if h > 0 { f.render_widget(text, Rect::new(r.x, *y, r.width, h)); *y += h; }
+        };
+        paragraph(description, Color::Gray, &mut y);
+        if let Some(error) = &self.error { paragraph(error, Color::Yellow, &mut y); }
+        if self.busy() { paragraph("Opening the saved chat...", Color::Cyan, &mut y); return; }
+        let empty = match (self.section, &self.history, &self.external) {
+            (Section::Resume, None, _) => "Checking local conversation history...",
+            (Section::Resume, Some(Err(_)), _) => "Local conversation history is unavailable.",
+            (Section::Resume, Some(Ok(data)), _) if data.rows.is_empty() => "No saved chats found for this exact project folder.",
+            (Section::External, _, None) => "Checking external windows...",
+            (Section::External, _, Some(Err(_))) => "External window discovery is unavailable.",
+            (Section::External, _, Some(Ok(rows))) if rows.is_empty() => "No external windows are available for this project.",
+            _ => "",
+        };
+        if !empty.is_empty() { paragraph(empty, Color::Gray, &mut y); }
+        if self.section == Section::Resume {
+            if let Some(Ok(data)) = &self.history {
+                if !data.unavailable.is_empty() { paragraph(&format!("Index unavailable: {}", data.unavailable.join(", ")), Color::Yellow, &mut y); }
+            }
+        }
+        let limit = usize::from(r.bottom().saturating_sub(y));
+        if limit == 0 { return; }
+        let start = self.selected.saturating_add(1).saturating_sub(limit);
+        for index in start..(start + limit).min(self.len()) {
+            let rect = Rect::new(r.x, y, r.width, 1);
+            let (meta, detail) = match self.section {
+                Section::Resume => {
+                    let row = &self.history.as_ref().unwrap().as_ref().unwrap().rows[index];
+                    let hint = if row.possibly_open { " | may be open" } else { "" };
+                    (format!("{} | {}{hint}", row.key.client.label(), history::recency(row.updated)), row.title.as_str())
+                }
+                Section::External => {
+                    let row = &self.external.as_ref().unwrap().as_ref().unwrap()[index];
+                    (format!("{} | {}", if row.claimed { "Linked" } else { "Available" }, row.status), row.name.as_str())
+                }
+            };
+            let line = Line::from(vec![Span::raw(if index == self.selected { "> " } else { "  " }),
+                Span::styled(meta, themed(color, Color::Cyan)), Span::raw(" | "), Span::raw(detail)]);
+            let style = if index == self.selected {
+                if color { Style::default().bg(Color::Rgb(43, 79, 91)).fg(Color::White) }
+                else { Style::default().add_modifier(Modifier::REVERSED) }
+            } else { Style::default() };
+            f.render_widget(Paragraph::new(line).style(style), rect);
+            buttons.push((rect, Click::ReopenRow(index)));
+            y += 1;
+        }
+    }
+}

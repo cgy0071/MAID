@@ -18,7 +18,15 @@ Open the MAID repository's Releases page and choose the Windows workbench ZIP (n
 
 Choose **+ Add project**, pick a folder and open a **Local Shell** with **N**. Enter opens the conversation read-only; Enter again enables typing. Ctrl+] releases input. Esc returns to the tree. Closing the frontend leaves active sessions in the local host; reopening the same installation reconnects. Press ? for help.
 
-**Secretary and session controls.** Select Secretary and press Enter: if the secretary is running, its conversation opens read-only; otherwise, its setup opens. Closing a native conversation (**Close**) ends its process. Unlinking an external window (**Unbind**) leaves that client open; use **A** on its project to attach it again. **Delete** on a project removes only its listing and keeps its files.
+**Secretary and session controls.** Select Secretary and press Enter: if the secretary is running, its conversation opens read-only; otherwise, its setup opens. Closing a native conversation (**Close**) ends its process. Unlinking an external window (**Unbind**) leaves that client open. **Delete** on a project removes only its listing and keeps its files.
+
+### New, resume, and external windows
+
+- **N / New chat** starts a fresh conversation in the selected project folder.
+- **A / Resume** lists saved Codex, Claude Code, and Antigravity CLI conversations for that exact folder. Select one and press Enter to restore it in the MAID host. It opens read-only; press Enter again to type. The session stays available when you close the frontend, and supports roles and Send task like a new MAID conversation.
+- **A / External read-only** links a window from a configured external source, such as Herdr. Use Tab or click the section name. Type in the original window.
+
+Opening the picker reads local history and does not send any prompts. If a saved conversation is already managed by this host, MAID reopens its existing view. If the client or external adapter shows it open elsewhere, close it in the original window before resuming. Some external clients may not expose their active session ID. The picker skips records without a verified project folder.
 
 The confirmation dialog starts on **Cancel**. Enter alone cancels. To proceed, click the named action (**Close**, **Unbind** or **Remove**), or select it with Left/Right and press Enter.
 

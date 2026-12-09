@@ -53,7 +53,7 @@ Three border styles distinguish MAID controls from live terminal output:
 - **Persistent background host with version auto-upgrade**: live sessions keep running after you close the workbench; reopening or connecting a second frontend reattaches seamlessly with single-writer lease protection. Newer frontends automatically replace idle older hosts on launch, and idle background hosts exit automatically.
 - **Truecolor inheritance and responsive pane sizing**: child clients inherit frontend truecolor preference and resize cleanly to the live conversation pane with smooth scrolling.
 - **Free secretary folder selection**: press `S` to configure the secretary; cycle between the recommended folder and registered projects with `Left/Right`, or press `Enter` to browse any folder (`[Use this folder]`, `.. (Parent folder)`, `.. (Drives)`, and `Ctrl+L` address input).
-- **Read-only attach and explicit confirmations**: press `A` to attach external conversations read-only (`[Unbind]` vs native `[Close]`), press `Delete` with explicit `Confirm / Cancel` actions, and press `?` to inspect shortcuts and the active `projects.json` index path.
+- **New, resume, or view**: `N` starts a fresh chat. `A` opens a project picker with **Resume** for saved Codex, Claude Code, and Antigravity CLI chats, and **External read-only** for windows you want to watch in MAID. The source window keeps its own input. `Delete` shows an explicit confirmation; `?` shows shortcuts and the active project index.
 
 ### Shortcuts
 
@@ -62,7 +62,7 @@ Three border styles distinguish MAID controls from live terminal output:
 | `Up/Down`, `Left/Right` | Move across tree and form fields / cycle choices; in folder browser, `Left` opens parent (drives at root) |
 | `Enter` / `Esc` | Enter conversation, unlock typing, confirm choice / return to previous view |
 | `Ctrl+]` / `Ctrl+B` / `Ctrl+L` | Return to read-only / toggle left sidebar / edit folder address |
-| `N` / `S` / `P` / `A` | New conversation / Secretary setup / Add project folder / Attach external read-only |
+| `N` / `S` / `P` / `A` | Start a fresh chat / Secretary setup / Add project folder / Resume a saved chat or link a view-only window |
 | `Alt+E` / `Alt+T` / `Delete` | Edit role & task / Transfer across projects / Close session or remove project index (with confirm) |
 | `PgUp/PgDn` / Mouse wheel | Scroll the right conversation and preview pane without hijacking the sidebar |
 | `?` / `Q` | Open quick guide and index path / Detach and quit from home (sessions stay alive) |

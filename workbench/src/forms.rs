@@ -81,7 +81,7 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
             b.value("Client",&choices(&a.clients,*c),editing && *client,Some(Click::Field(1)));
             ("Secretary setup","Save",a.save_focus)
         }
-        Page::New(i)=>{b.value("Client",&choices(&a.clients,*i),editing,Some(Click::Field(0)));("New conversation","Start",a.save_focus)}
+        Page::New(i)=>{b.value("Client",&choices(&a.clients,*i),editing,Some(Click::Field(0)));("Start a new chat","Start",a.save_focus)}
         Page::Edit(vals,j)=>{for(i,(label,hint))in [("Role","e.g. Planner, Executor, Reviewer, Researcher"),("Task","e.g. Implement API cache and run unit tests"),("Handoff note","e.g. Done: parser fixed. Next: verify edge cases before merge")].iter().enumerate(){if i>0{b.gap()}b.input(label,&vals[i],hint,editing && *j==i,Some(Click::Field(i)),if i>0 && area.height>=19{2}else{1});}("Edit role and task","Save",a.save_focus)}
         Page::SecPath(v,..)=>{b.input("Path",v,"(type or paste folder path...)",true,None,2);("Folder address","Use path",false)}
         Page::Transfer(_)|Page::TransferNew(..)=>{

@@ -6,6 +6,7 @@ mod host;
 mod m2_probe;
 mod ui;
 mod session;
+mod history;
 mod projects;
 mod ledger;
 use anyhow::{bail, ensure, Context, Result};

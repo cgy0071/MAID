@@ -128,6 +128,19 @@ pub fn preview(state:&Path,r:&Row)->Result<String>{
 
 }
 
+/// Compare the client's actual resume ID when the optional read-only adapter has one.
+pub fn active_history(state: &Path, project: &Path, key: &crate::history::Key) -> Result<bool> {
+    let Some(exe) = live::sources(state)?.herdr else { return Ok(false); };
+    let scope = canonical(project)?;
+    let rows = live::panes(&scope, &live::command(&exe, &["pane", "list"])?)?;
+    Ok(rows.iter().any(|record| {
+        let row = &record.row;
+        if row.status == "exited" { return false; }
+        let Ok((_, agent, resume)) = serde_json::from_str::<(String, String, Option<String>)>(&row.instance) else { return false; };
+        agent.eq_ignore_ascii_case(key.client.kind()) && resume.is_some_and(|id| id.eq_ignore_ascii_case(&key.id))
+    }))
+}
+
 #[cfg(test)] mod tests {
 use super::*;
 use serde_json::json;

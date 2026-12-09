@@ -16,7 +16,7 @@ use std::{collections::BTreeMap,fs::File,io::{Read,Write},path::Path,sync::{Arc,
 pub struct Info {pub id:String,pub cwd:String,pub kind:String,pub name:String,pub secretary:bool,pub alive:bool}
 #[derive(Debug,Serialize,Deserialize)]
 pub struct Snapshot{pub data:Vec<u8>,pub rows:u16,pub cols:u16,pub scroll:usize,pub generation:u64}
-struct Entry{ready:bool,token:String,info:Info,session:Session,writer:Option<u64>}
+struct Entry{ready:bool,token:String,info:Info,session:Session,writer:Option<u64>,history:Option<crate::history::Key>}
 
 // DSH can print a launcher notice well before its interactive editor exists.
 // An explicit Ready is still required; this predicate can only delay delivery.
@@ -208,14 +208,28 @@ impl Hub{
  let entry=self.entries.get(id).context("Conversation no longer available")?;
  ensure!(entry.writer.is_none()||entry.writer==Some(conn),"Release input in the other window before closing");
  self.db()?.execute("UPDATE tasks SET status='failed',failure_reason='target_closed' WHERE to_window=? AND status IN ('sent','queued')",[id])?;drop(self.entries.remove(id));Ok(Value::Null)}
- "create"=>{let cwd=std::fs::canonicalize(v["cwd"].as_str().context("No project directory")?)?;let cwd=crate::projects::friendly_path(&cwd);let kind=v["kind"].as_str().unwrap_or("").to_ascii_lowercase();ensure!(crate::session::CLIENTS.contains(&kind.as_str()),"Unsupported client");
- let sec=v["secretary"].as_bool().unwrap_or(false);
+ "create"|"resume"=>{let cwd=std::fs::canonicalize(v["cwd"].as_str().context("No project directory")?)?;let cwd=crate::projects::friendly_path(&cwd);
+ let history:Option<crate::history::Key>=if op=="resume"{Some(serde_json::from_value(v["history"].clone())?)}else{None};
+ let kind=history.as_ref().map_or_else(||v["kind"].as_str().unwrap_or("").to_ascii_lowercase(),|key|key.client.kind().into());
+ ensure!(crate::session::CLIENTS.contains(&kind.as_str()),"Unsupported client");
+ let sec=history.is_none() && v["secretary"].as_bool().unwrap_or(false);
  if sec {if let Some(e)=self.entries.values().find(|e|e.info.secretary&&e.session.alive()){ensure!(e.info.kind==kind && Path::new(&e.info.cwd)==cwd,"A different secretary is already running");return Ok(json!(getinfo(e)));}}
+ let args=if let Some(key)=&history{
+     let args=key.client.args(&key.id)?;
+     if let Some(existing)=self.entries.values().find(|e|e.session.alive() && e.history.as_ref().is_some_and(|h|h.client==key.client && h.id==key.id)){
+         ensure!(Path::new(&existing.info.cwd)==cwd,"Conversation is already open in another project");
+         return Ok(json!(getinfo(existing)));
+     }
+     crate::history::validate(key,&cwd)?;
+     ensure!(!crate::external::active_history(Path::new(&self.state),&cwd,key).unwrap_or(false),
+         "Conversation is open in an external window. Close it there before resuming, or select External read-only.");
+     Some(args)
+ }else{None};
  ensure!(self.entries.len()<256,"Session history limit reached");let (r,c)=dims(&v)?;let token:String=self.db()?.query_row("SELECT lower(hex(randomblob(32)))",[],|r|r.get(0))?;
- let exe=std::env::current_exe()?;let bin=exe.to_string_lossy();let child_path=std::env::join_paths(std::iter::once(exe.parent().unwrap().to_owned()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())))?;let session=Session::spawn_bound(&cwd,&kind,r,c,v["color"].as_bool(),&[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)])?;
+ let exe=std::env::current_exe()?;let bin=exe.to_string_lossy();let child_path=std::env::join_paths(std::iter::once(exe.parent().unwrap().to_owned()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())))?;let session=Session::spawn_with_args(&cwd,&kind,r,c,v["color"].as_bool(),&[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],args.as_ref().map_or(&[][..],|a|a.as_slice()))?;
  self.next+=1;let n=self.next;let id=format!("native-{:x}-{:x}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),n);
- let name=format!("{kind} #{n}");let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true};
- self.entries.insert(id,Entry{ready:info.kind=="shell",token,info:info.clone(),session,writer:None});Ok(json!(info))}
+ let name=if history.is_some(){format!("{kind} (resumed) #{n}")}else{format!("{kind} #{n}")};let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true};
+ self.entries.insert(id,Entry{ready:info.kind=="shell",token,info:info.clone(),session,writer:None,history});Ok(json!(info))}
  _=>{let e=self.entries.get_mut(v["id"].as_str().unwrap_or("")).context("Conversation no longer available")?;
  match op{
  "snapshot"=>{let mut p=e.session.parser.lock().map_err(|_|anyhow!("Terminal unavailable"))?;p.set_scrollback(v["scroll"].as_u64().unwrap_or(0).min(4000) as usize);
@@ -286,6 +300,7 @@ impl Host{
  fn rpc(&self,v:Value)->Result<Value>{let mut f=self.pipe.lock().map_err(|_|anyhow!("Host connection unavailable"))?;send(&mut f,&v)?;let r=read_frame(&mut f)?;if let Some(e)=r["error"].as_str(){bail!("{e}")} Ok(r["ok"].clone())}
  pub fn list(&self)->Result<Vec<Info>>{Ok(serde_json::from_value(self.rpc(json!({"op":"list"}))?)?)}
  pub fn create(&self,cwd:&Path,kind:&str,secretary:bool,rows:u16,cols:u16)->Result<Info>{ensure!(!self.skew,SKEW_NOTE);Ok(serde_json::from_value(self.rpc(json!({"op":"create","color":std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"kind":kind,"secretary":secretary,"rows":rows,"cols":cols}))?)?)}
+ pub fn resume(&self,cwd:&Path,key:&crate::history::Key,rows:u16,cols:u16)->Result<Info>{ensure!(!self.skew,SKEW_NOTE);Ok(serde_json::from_value(self.rpc(json!({"op":"resume","color":std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"history":key,"rows":rows,"cols":cols}))?)?)}
  pub fn acquire(&self,id:&str)->Result<()>{self.rpc(json!({"op":"acquire","id":id}))?;Ok(())}
  pub fn release(&self,id:&str)->Result<()>{self.rpc(json!({"op":"release","id":id}))?;Ok(())}
  pub fn input(&self,id:&str,bytes:&[u8])->Result<()>{self.rpc(json!({"op":"input","id":id,"bytes":bytes}))?;Ok(())}

@@ -48,6 +48,10 @@ impl Session {
         Self::spawn_bound(cwd,kind,rows,cols,None,&[])
     }
     pub fn spawn_bound(cwd:&Path,kind:&str,rows:u16,cols:u16,color:Option<bool>,vars:&[(&str,&str)])->Result<Self>{
+        Self::spawn_with_args(cwd,kind,rows,cols,color,vars,&[])
+    }
+
+    pub fn spawn_with_args(cwd:&Path,kind:&str,rows:u16,cols:u16,color:Option<bool>,vars:&[(&str,&str)],args:&[&str])->Result<Self>{
         ensure!(cwd.is_dir(), "Project folder is not available");
         let size = geometry(rows, cols);
         let pair = native_pty_system().openpty(size).context("Open local terminal")?;
@@ -79,6 +83,7 @@ impl Session {
                 cmd.arg("-c");cmd.arg(setting);
             }
         }
+        cmd.args(args);
         match color { Some(true)=>{cmd.env_remove("NO_COLOR");}, Some(false)=>{cmd.env("NO_COLOR","1");}, None=>() }
         for &(k,v) in vars{cmd.env(k,v);}
         cmd.cwd(crate::projects::friendly_path(cwd));
