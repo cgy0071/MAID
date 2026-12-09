@@ -65,9 +65,9 @@ fn viewport_for_width(raw: &str, color: bool, width: u16) -> Text<'static> {
 }
 
 // Cache only the visible external transcript; scrolling changes the viewport, not the text.
-pub fn draw_cached(f: &mut ratatui::Frame, area: ratatui::layout::Rect, raw: &str, color: bool, scroll: usize) {
+pub fn draw_cached(f: &mut ratatui::Frame, area: ratatui::layout::Rect, raw: &str, color: bool, scroll: usize) -> usize {
     use ratatui::widgets::{Paragraph, Wrap};
-    if area.is_empty() { return; }
+    if area.is_empty() { return 0; }
     type Rows = Vec<(usize, usize, Paragraph<'static>)>;
     thread_local! {
         static CACHE: std::cell::RefCell<Option<(String, bool, u16, Rows)>> = const { std::cell::RefCell::new(None) };
@@ -88,6 +88,8 @@ pub fn draw_cached(f: &mut ratatui::Frame, area: ratatui::layout::Rect, raw: &st
             *cache = Some((raw.to_owned(),color,area.width,rows));
         }
         let rows = &cache.as_ref().unwrap().3;
+        let limit = rows.last().map_or(0, |(y,h,_)| y+h).saturating_sub(usize::from(area.height));
+        let scroll = scroll.min(limit);
         let end = scroll.saturating_add(usize::from(area.height));
         for (top,height,p) in &rows[rows.partition_point(|(y,h,_)| y+h<=scroll)..] {
             if *top >= end { break; }
@@ -97,7 +99,8 @@ pub fn draw_cached(f: &mut ratatui::Frame, area: ratatui::layout::Rect, raw: &st
             if first==*top { f.render_widget(p,dest); }
             else { f.render_widget(p.clone().scroll(((first-top).min(u16::MAX as usize) as u16,0)),dest); }
         }
-    });
+        limit
+    })
 }
 #[cfg(test)]
 #[test]
@@ -148,7 +151,7 @@ fn same_width_export_preserves_background_across_blank_prompt_row() {
     let raw = format!("\x1b[48;2;41;41;41mPrompt{}\n{}\nNext{}\x1b[0m\nstatus",
                       " ".repeat(74), " ".repeat(80), " ".repeat(76));
     let mut term = Terminal::new(TestBackend::new(80, 4)).unwrap();
-    term.draw(|f| draw_cached(f, f.area(), &raw, true, 0)).unwrap();
+    term.draw(|f| { draw_cached(f, f.area(), &raw, true, 0); }).unwrap();
     let b = term.backend().buffer();
     for y in 0..3 { for x in 0..80 { assert_eq!(b[(x,y)].bg, Color::Rgb(41,41,41), "({x},{y})"); } }
     assert_eq!(b[(0,3)].symbol(), "s");

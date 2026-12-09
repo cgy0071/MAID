@@ -15,8 +15,57 @@ use std::{collections::BTreeMap,fs::File,io::{Read,Write},path::Path,sync::{Arc,
 #[derive(Debug,Clone,Serialize,Deserialize)]
 pub struct Info {pub id:String,pub cwd:String,pub kind:String,pub name:String,pub secretary:bool,pub alive:bool,#[serde(default)] pub receive_left:u64}
 #[derive(Debug,Serialize,Deserialize)]
-pub struct Snapshot{pub data:Vec<u8>,pub rows:u16,pub cols:u16,pub scroll:usize,pub generation:u64}
+pub struct Snapshot{
+    pub data:Vec<u8>,pub rows:u16,pub cols:u16,pub scroll:usize,pub generation:u64,
+    #[serde(default)] pub cursor_position:Option<(u16,u16)>,
+    #[serde(default)] pub hide_cursor:bool,
+    #[serde(default)] pub alternate_screen:bool,
+    #[serde(default)] pub mouse_mode:bool,
+    #[serde(default)] pub max_scroll:Option<usize>,
+}
 struct Entry{grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,history:Option<crate::history::Key>}
+
+fn snapshot_at(parser:&mut vt100::Parser, requested:usize, generation:u64)->Snapshot{
+    parser.set_scrollback(4000);
+    let max_scroll=parser.screen().scrollback();
+    parser.set_scrollback(requested.min(max_scroll));
+    let screen=parser.screen();
+    let (rows,cols)=screen.size();
+    let snapshot=Snapshot{
+        data:screen.contents_formatted(),rows,cols,scroll:screen.scrollback(),generation,
+        cursor_position:Some(screen.cursor_position()),hide_cursor:screen.hide_cursor(),
+        alternate_screen:screen.alternate_screen(),
+        mouse_mode:screen.mouse_protocol_mode()!=vt100::MouseProtocolMode::None,
+        max_scroll:Some(max_scroll),
+    };
+    parser.set_scrollback(0);
+    snapshot
+}
+
+fn wheel_bytes(screen:&vt100::Screen,row:u16,col:u16,up:bool)->Result<Vec<u8>>{
+    let (rows,cols)=screen.size();
+    ensure!(row<rows && col<cols,"Wheel position is outside the terminal");
+    if screen.mouse_protocol_mode()==vt100::MouseProtocolMode::None {
+        ensure!(screen.alternate_screen(),"Terminal no longer accepts wheel navigation");
+        return Ok(vec![0x1b,if screen.application_cursor(){b'O'}else{b'['},if up{b'A'}else{b'B'}]);
+    }
+    let button=if up{64}else{65};
+    match screen.mouse_protocol_encoding(){
+        vt100::MouseProtocolEncoding::Sgr=>Ok(format!("\x1b[<{button};{};{}M",col+1,row+1).into_bytes()),
+        vt100::MouseProtocolEncoding::Default=>{
+            ensure!(col<223 && row<223,"Position exceeds legacy mouse encoding");
+            Ok(vec![0x1b,b'[',b'M',button+32,col as u8+33,row as u8+33])
+        }
+        vt100::MouseProtocolEncoding::Utf8=>{
+            let mut bytes=vec![0x1b,b'[',b'M',button+32];
+            for pos in [col,row] {
+                ensure!(pos<2015,"Position exceeds UTF-8 mouse encoding");
+                bytes.extend_from_slice(char::from_u32(u32::from(pos)+33).unwrap().encode_utf8(&mut [0;4]).as_bytes());
+            }
+            Ok(bytes)
+        }
+    }
+}
 
 struct ReceiveGrant {
     left: u64,
@@ -324,8 +373,15 @@ impl Hub{
  self.entries.insert(id,Entry{grant,token,info:info.clone(),session,writer:None,history});Ok(json!(info))}
  _=>{let e=self.entries.get_mut(v["id"].as_str().unwrap_or("")).context("Conversation no longer available")?;
  match op{
- "snapshot"=>{let mut p=e.session.parser.lock().map_err(|_|anyhow!("Terminal unavailable"))?;p.set_scrollback(v["scroll"].as_u64().unwrap_or(0).min(4000) as usize);
- let (r,c)=p.screen().size();let s=Snapshot{data:p.screen().contents_formatted(),rows:r,cols:c,scroll:p.screen().scrollback(),generation:e.session.generation.load(Ordering::Relaxed)};p.set_scrollback(0);Ok(json!(s))}
+ "snapshot"=>{let mut p=e.session.parser.lock().map_err(|_|anyhow!("Terminal unavailable"))?;
+ let s=snapshot_at(&mut p,v["scroll"].as_u64().unwrap_or(0).min(4000) as usize,e.session.generation.load(Ordering::Relaxed));Ok(json!(s))}
+ "wheel"=>{
+    ensure!(e.writer==Some(conn),"Read only");
+    ensure!(e.session.alive() && !e.session.submitting(),"Terminal unavailable for navigation");
+    let (row,col,up):(u16,u16,bool)=serde_json::from_value(json!([v["row"],v["col"],v["up"]]))?;
+    let parser=e.session.parser.lock().map_err(|_|anyhow!("Terminal unavailable"))?;
+    let bytes=wheel_bytes(parser.screen(),row,col,up)?;
+    e.session.input(&bytes)?;Ok(Value::Null)}
  "acquire"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Input belongs to another window");ensure!(e.session.alive(),"Session has exited");ensure!(!e.session.submitting(),"A queued task is submitting. Try typing again shortly.");e.writer=Some(conn);Ok(Value::Null)}
  "release"=>{ensure!(e.writer==Some(conn),"No input lease");e.writer=None;Ok(Value::Null)}
  "input"=>{
@@ -408,6 +464,11 @@ impl Host{
  pub fn acquire(&self,id:&str)->Result<()>{self.rpc(json!({"op":"acquire","id":id}))?;Ok(())}
  pub fn release(&self,id:&str)->Result<()>{self.rpc(json!({"op":"release","id":id}))?;Ok(())}
  pub fn input(&self,id:&str,bytes:&[u8])->Result<()>{self.rpc(json!({"op":"input","id":id,"bytes":bytes}))?;Ok(())}
+ /// Coordinates are zero-based within the child viewport. The host rechecks the
+ /// lease and terminal mode when consuming the event.
+ pub fn wheel(&self,id:&str,row:u16,col:u16,up:bool)->Result<()>{
+    self.rpc(json!({"op":"wheel","id":id,"row":row,"col":col,"up":up}))?;Ok(())
+ }
  pub fn queue(&self,src:&str,dst:&str,body:&str,auto:bool)->Result<String>{Ok(serde_json::from_value(self.rpc(json!({"op":"queue","from":src,"to":dst,"body":body,"auto":auto}))?)?)}
  pub fn tasks(&self)->Result<Vec<Value>>{Ok(serde_json::from_value(self.rpc(json!({"op":"tasks"}))?)?)}
  pub fn receive(&self,id:&str,count:u64,minutes:u64)->Result<()>{ensure!(!self.skew,SKEW_NOTE);self.rpc(json!({"op":"receive-grant","id":id,"count":count,"minutes":minutes}))?;Ok(())}
@@ -507,6 +568,56 @@ mod pipe{ use super::*;pub fn name(_: &Path)->Result<String>{bail!("Native host 
 #[cfg(all(test,windows))]
 mod tests {
  use super::*;
+ #[test]
+ fn snapshots_preserve_cursor_modes_and_bound_history() -> Result<()> {
+    let mut p=vt100::Parser::new(3,12,20);
+    p.process(b"1\r\n2\r\n3\r\n4\r\n5");
+    let history=snapshot_at(&mut p,usize::MAX,7);
+    assert_eq!((history.scroll,history.max_scroll),(2,Some(2)));
+    assert_eq!(p.screen().scrollback(),0);
+    p.process(b"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[2;7H");
+    let s=snapshot_at(&mut p,0,8);
+    assert_eq!(s.cursor_position,Some((1,6)));
+    assert!(s.hide_cursor && s.mouse_mode && s.alternate_screen);
+    p.process(b"\x1b[?25h\x1b[?1000l\x1b[?1049l");
+    let s=snapshot_at(&mut p,0,9);
+    assert!(!s.hide_cursor && !s.mouse_mode && !s.alternate_screen);
+    let legacy:Snapshot=serde_json::from_value(json!({"data":[],"rows":3,"cols":12,"scroll":0,"generation":2}))?;
+    assert_eq!((legacy.cursor_position,legacy.max_scroll),(None,None));
+    Ok(())
+ }
+ #[test]
+ fn wheel_uses_child_coordinates_modes_and_lease() -> Result<()> {
+    let mut p=vt100::Parser::new(24,300,20);
+    assert!(wheel_bytes(p.screen(),1,2,true).is_err());
+    p.process(b"\x1b[?1049h");
+    assert_eq!(wheel_bytes(p.screen(),1,2,true)?,b"\x1b[A");
+    p.process(b"\x1b[?1h");
+    assert_eq!(wheel_bytes(p.screen(),1,2,false)?,b"\x1bOB");
+    p.process(b"\x1b[?1000h");
+    assert_eq!(wheel_bytes(p.screen(),1,2,false)?,b"\x1b[Ma#\x22");
+    assert!(wheel_bytes(p.screen(),1,230,true).is_err());
+    p.process(b"\x1b[?1005h");
+    assert_eq!(wheel_bytes(p.screen(),1,230,true)?,b"\x1b[M\x60\xc4\x87\x22");
+    p.process(b"\x1b[?1006h");
+    assert_eq!(wheel_bytes(p.screen(),1,230,true)?,b"\x1b[<64;231;2M");
+    assert!(wheel_bytes(p.screen(),24,2,true).is_err());
+    let mut hub=Hub{db:Some(rusqlite::Connection::open_in_memory()?),..Default::default()};
+    let a=hub.op(1,json!({"op":"create","kind":"shell","cwd":std::env::temp_dir(),"rows":12,"cols":60}))?;
+    let id=a["id"].as_str().unwrap();
+    let wheel=json!({"op":"wheel","id":id,"row":1,"col":2,"up":true});
+    assert!(hub.op(1,wheel.clone()).is_err());
+    hub.op(1,json!({"op":"acquire","id":id}))?;
+    let e=hub.entries.get_mut(id).unwrap();
+    e.grant=Some(ReceiveGrant{left:8,expires:None,explicit:true,sent:None});
+    e.session.parser.lock().unwrap().process(b"\x1b[?1000h\x1b[?1006h");
+    assert!(hub.op(2,wheel.clone()).is_err());
+    hub.op(1,wheel.clone())?;
+    assert_eq!(hub.entries[id].grant.as_ref().unwrap().left,8);
+    hub.entries[id].session.parser.lock().unwrap().process(b"\x1b[?1000l");
+    assert!(hub.op(1,wheel).is_err());
+    Ok(())
+ }
  #[test]
  fn codex_idle_prompt_after_soft_wrapped_border() {
     let mut p=vt100::Parser::new(12,40,0);
