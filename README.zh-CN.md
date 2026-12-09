@@ -6,12 +6,12 @@
 
 同时推进多个代码或科研项目时，你不必在十几个终端窗口间来回切换、反复核对每个 AI 改了什么。MAID 提供两种可独立使用、也可组合的形态：
 
-- **Windows 原生终端工作台（v0.4.2，推荐先试）**：Rust 编写的单文件 TUI，解压即用，**无需安装 Python、AWO 或 Herdr**，统一管理置顶秘书、多个项目和后台活会话。
+- **Windows 原生终端工作台（v0.5.0，推荐先试）**：Rust 编写的单文件 TUI，解压即用，**无需安装 Python、AWO 或 Herdr**，统一管理置顶秘书、多个项目和后台活会话。
 - **可选 Python CLI 与 AWO 进阶工作流**：面向需要**知识库只读学习**（[study](docs/study.md)）、**先审草稿再派工**以及**独立审核与证据链**的深度场景，可与兼容引擎 [AWO](https://github.com/cgy0071/agent-workflow-orchestrator) 配合使用。
 
 ---
 
-## 一、Windows 原生终端工作台（v0.4.2 · 开箱即用）
+## 一、Windows 原生终端工作台（v0.5.0 · 开箱即用）
 
 在 PowerShell 运行下面一行即可安装或升级工作台，无需管理员权限。
 
@@ -19,7 +19,7 @@
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
 ```
 
-打开新终端，输入 `maid` 即可启动。如果想使用便携版，可从 [GitHub Releases (v0.4.2)](https://github.com/cgy0071/MAID/releases/tag/v0.4.2) 下载 `MAID-0.4.2-windows-x64.zip`：
+打开新终端，输入 `maid` 即可启动。如果想使用便携版，可从 [GitHub Releases (v0.5.0)](https://github.com/cgy0071/MAID/releases/tag/v0.5.0) 下载 `MAID-0.5.0-windows-x64.zip`：
 
 1. **完整解压**压缩包后，直接双击 `maid.exe` 启动（命令行下可用 `maid.exe --demo` 进入隔离示例，`maid.exe --pty-smoke` 做本地终端自检）。
 2. 新建对话选择 **Local Shell** 即可零门槛体验；本机已安装 Codex CLI、Claude Code 或 Antigravity CLI 时可直接选用。
@@ -29,7 +29,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 工作台采用极简的 **3 对象左树右视口**（置顶秘书 / 项目 / 对话窗口），正文只展示数据与控件，快捷键提示统一收口在最底部 1 行随焦点动态切换：
 
-![MAID v0.4.1 Windows 原生终端工作台实机截图](docs/images/workbench-overview.png)
+![MAID v0.5.0 Windows 原生终端工作台实机截图](docs/images/workbench-overview.png)
+
+截图来自 Windows 下实际运行的 MAID，使用示例项目和对话。
 
 窗口宽度达到 72 列时，左侧边栏默认常驻。低于 72 列时，点击右上角的 **[Conversation]** 或 **[Projects]**，即可在两个全宽视图间切换。进入对话默认只读。
 
@@ -54,6 +56,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 - **真彩继承与自适应窗格**：子客户端自动继承终端真彩偏好并按右侧对话窗格实际宽高动态缩放，滚动流畅不截断。
 - **秘书目录自由选择**：按 `S` 配置全局秘书，可用 `←/→` 在推荐目录与已登记项目间往返，或按 `Enter` 自由浏览任意目录（含 `[✓] Use this folder`、`.. (Parent folder)`、`.. (Drives)` 与 `Ctrl+L` 地址栏）。
 - **新建、续聊与旁观**：按 `N` 开一段新对话。按 `A` 打开当前项目的会话列表，**Resume** 继续 Codex、Claude Code 或 Antigravity CLI 的历史对话，**External read-only** 将外部窗口加入 MAID 供查看，输入仍在原窗口。按 `Delete` 会先确认，按 `?` 可查快捷键和项目索引位置。
+
+![MAID 项目会话列表，分开展示恢复旧对话与外部只读窗口](docs/images/workbench-resume.png)
 
 ### 常用快捷键
 

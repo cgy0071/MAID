@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.0 - Resume project conversations
+
+- Use **A / Resume** to find Codex, Claude Code, and Antigravity CLI conversations for the selected project folder and reopen them in the MAID host. **N / New chat** starts a fresh conversation. **External read-only** keeps external windows visible without taking over their input.
+- Install or update the Windows workbench with one PowerShell command. The installer checks the release ZIP's SHA-256 and keeps project data in one folder across upgrades.
+- **Allow next task** replaces **Ready**. The confirmation explains that one queued task can run immediately and defaults to **Cancel**.
+
 ## v0.4.2 - Narrow terminal layout
 
 - Below 72 columns, show one full-width pane with click controls to switch between projects and the read-only conversation.

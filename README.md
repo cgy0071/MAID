@@ -6,12 +6,12 @@ English | [Chinese](README.zh-CN.md)
 
 When juggling multiple coding or research projects, you should not have to hop across a dozen terminals to track what each AI changed. MAID offers two modes that work independently or together:
 
-- **Windows Native Terminal Workbench (v0.4.2, start here)**: a fast single-binary Rust TUI. Extract and run with **no Python, AWO, or Herdr required** to manage a pinned secretary, multiple projects, and persistent background sessions.
+- **Windows Native Terminal Workbench (v0.5.0, start here)**: a fast single-binary Rust TUI. Extract and run with **no Python, AWO, or Herdr required** to manage a pinned secretary, multiple projects, and persistent background sessions.
 - **Optional Python CLI & AWO Workflows**: for **read-only knowledge study** ([study](docs/study.md)), **draft-first approval gates**, and **independent review with evidence IDs**, paired with a compatible backend such as [AWO](https://github.com/cgy0071/agent-workflow-orchestrator).
 
 ---
 
-## 1. Windows Native Terminal Workbench (v0.4.2)
+## 1. Windows Native Terminal Workbench (v0.5.0)
 
 Install or update the workbench from PowerShell. No administrator access is needed.
 
@@ -19,7 +19,7 @@ Install or update the workbench from PowerShell. No administrator access is need
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
 ```
 
-Open a new terminal and run `maid`. Prefer a portable copy? Download `MAID-0.4.2-windows-x64.zip` from [GitHub Releases (v0.4.2)](https://github.com/cgy0071/MAID/releases/tag/v0.4.2):
+Open a new terminal and run `maid`. Prefer a portable copy? Download `MAID-0.5.0-windows-x64.zip` from [GitHub Releases (v0.5.0)](https://github.com/cgy0071/MAID/releases/tag/v0.5.0):
 
 1. **Extract the full ZIP** and double-click `maid.exe` (or run `maid.exe --demo` for isolated examples and `maid.exe --pty-smoke` for a local terminal self-check).
 2. Choose **Local Shell** to try multi-window orchestration immediately without Python, AWO, Herdr, or a model account, or launch installed Codex CLI, Claude Code, or Antigravity CLI clients directly.
@@ -29,7 +29,9 @@ Open a new terminal and run `maid`. Prefer a portable copy? Download `MAID-0.4.2
 
 The workbench uses a minimal **3-object split layout** (pinned Secretary, Projects, and Conversations). Main panels show only data and controls, while contextual key hints live in a dedicated 1-line footer that updates with focus:
 
-![MAID v0.4.1 Windows Native Terminal Workbench live screenshot](docs/images/workbench-overview.png)
+![MAID v0.5.0 Windows Native Terminal Workbench live screenshot](docs/images/workbench-overview.png)
+
+The screenshots show MAID running in Windows with sample projects and conversations.
 
 At 72 columns or wider, the left sidebar stays open by default. Below 72 columns, MAID shows one full-width pane at a time. Click **[Conversation]** in the project tree or **[Projects]** in a conversation to switch. The conversation opens read-only.
 
@@ -54,6 +56,8 @@ Three border styles distinguish MAID controls from live terminal output:
 - **Truecolor inheritance and responsive pane sizing**: child clients inherit frontend truecolor preference and resize cleanly to the live conversation pane with smooth scrolling.
 - **Free secretary folder selection**: press `S` to configure the secretary; cycle between the recommended folder and registered projects with `Left/Right`, or press `Enter` to browse any folder (`[Use this folder]`, `.. (Parent folder)`, `.. (Drives)`, and `Ctrl+L` address input).
 - **New, resume, or view**: `N` starts a fresh chat. `A` opens a project picker with **Resume** for saved Codex, Claude Code, and Antigravity CLI chats, and **External read-only** for windows you want to watch in MAID. The source window keeps its own input. `Delete` shows an explicit confirmation; `?` shows shortcuts and the active project index.
+
+![MAID project conversation picker with Resume and External read-only tabs](docs/images/workbench-resume.png)
 
 ### Shortcuts
 
