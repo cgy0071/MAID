@@ -9,7 +9,21 @@ use std::{io::{self, IsTerminal}, path::{Path,PathBuf}, sync::{mpsc, Arc, Mutex}
 enum Node { AddProject, Secretary, Project(usize), Window(usize) }
 struct Win { p:usize, name:String, id:String, role:String, alive:bool, secretary:bool, external:Option<external::Row>, body:String, visible:bool, screen:Option<vt100::Parser>, size:(u16,u16) }
 #[derive(PartialEq)]
-enum ConfirmTarget { Conversation(String), Project(String,PathBuf) }
+enum ConfirmTarget {
+    Conversation(String),
+    Project(String, PathBuf),
+    Receive { id: String, focused: bool },
+}
+
+impl ConfirmTarget {
+    fn return_page(&self) -> Page {
+        if matches!(self, Self::Receive { focused: true, .. }) {
+            Page::Conversation
+        } else {
+            Page::Home
+        }
+    }
+}
 enum Page { Send(String,String,String,usize), Home, Conversation, Help, Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool), ConfirmX(String, bool, ConfirmTarget), Attach(usize,Vec<external::Row>), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
 #[derive(Clone,Copy,Debug,PartialEq)]enum Click{SwitchPane,Field(usize),NewTarget,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,Confirm,Cancel}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
@@ -149,7 +163,7 @@ fn panes(area:Rect,full:bool)->(Rect,Rect,Rect){
 }
 fn toolbar(area:Rect,external:bool,live:bool)->Vec<(&'static str,Click,Rect)>{
     let mut cells=Vec::new();let(mut x,mut y)=(0,0);
-    for (label,action) in [("[Send task]",Click::SendTask),("[Open]",Click::Open),("[Role]",Click::Role),("[Transfer]",Click::Transfer),(if external{"[Unbind]"}else{"[Close]"},Click::Close),("[Ready]",Click::Ready)]{
+    for (label,action) in [("[Send task]",Click::SendTask),("[Open]",Click::Open),("[Role]",Click::Role),("[Transfer]",Click::Transfer),(if external{"[Unbind]"}else{"[Close]"},Click::Close),("[Allow next task]",Click::Ready)]{
         if action==Click::Ready && (external||!live){continue}
         let n=label.len() as u16;if n>area.width{continue}
         if x+n>area.width{x=0;y+=1;}
@@ -170,8 +184,9 @@ fn index_info(index:&Path)->[String;2]{
     [format!("Projects index: {}",projects::friendly_path(index).display()),"Only registered projects appear here. MAID does not scan your drives.".into()]
 }
 fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
-    if matches!(a.page,Page::ConfirmX(..)) {
-        let modal=std::mem::replace(&mut a.page,Page::Home);
+    if let Page::ConfirmX(_, _, target) = &a.page {
+        let back = target.return_page();
+        let modal=std::mem::replace(&mut a.page,back);
         draw(f,a);
         a.page=modal;
         for cell in &mut f.buffer_mut().content {cell.set_style(Style::default().add_modifier(Modifier::DIM));}
@@ -257,7 +272,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let mut text=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Up / Down: select a project or conversation.","N: start a client in the selected project.","P: browse and register a folder. S: configure secretary.","Enter: view conversation (read only).","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: attach read-only external conversations. Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Ready: confirm the target is at an empty idle prompt to release one queued task.","Wheel or PgUp/PgDn: scroll conversation.","Read only: Enter to type. Ctrl+] returns to read only.","Esc: return. Q: quit from home."].map(String::from));},
+        Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Up / Down: select a project or conversation.","N: start a client in the selected project.","P: browse and register a folder. S: configure secretary.","Enter: view conversation (read only).","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: attach read-only external conversations. Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: confirm an empty, idle target prompt to let one queued task run.","Wheel or PgUp/PgDn: scroll conversation.","Read only: Enter to type. Ctrl+] returns to read only.","Esc: return. Q: quit from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -278,13 +293,13 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             else{match t["status"].as_str(){
                 Some("queued") if t["target_hint"]=="project_trust"=>{
                     let dst=destination(a,t["to"].as_str().unwrap_or(""));
-                    format!("Queued: open {dst} to choose project trust, then mark ready.")
+                    format!("Queued: resolve project trust in {dst}, then choose Allow next task.")
                 },
                 Some("queued")=>{let dst=destination(a,t["to"].as_str().unwrap_or(""));
                     if t["target_hint"]=="previous_receipt"{format!("Queued for {dst}: waiting for the previous task's receipt.")}
                     else if t["target_hint"]=="waiting_for_editor"{format!("Queued for {dst}: waiting for an empty DSH input box. No need to resend.")}
                     else if t["target_hint"]=="input_held"{format!("Queued for {dst}: input is in use. Wait for its release.")}
-                    else{format!("Queued for {dst}. Only at an empty, idle prompt, click Ready once.")}},
+                    else{format!("Queued for {dst}. When the target prompt is empty and idle, choose Allow next task in that window.")}},
 
                 Some("sent")=>{let dst=a.wins.iter().find(|w|t["to"]==w.id).map(|w|destination(a,&w.id)).unwrap_or_else(||"target window".into());match t["target_hint"].as_str(){
                     Some("project_trust")=>format!("Open {dst}: Pi is asking whether to trust this folder."),
@@ -389,7 +404,18 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         return Ok(())
     }
     if action==Click::NewTarget{a.save_focus=false;key(a,KeyEvent::new(K::Char('n'),Mod::NONE),db,1)?;return Ok(())}
-    if action==Click::Ready{let i=a.window().context("Select a native conversation")?;a.host.ready(&a.wins[i].id)?;a.note="Window marked idle for the next queued task".into();return Ok(())}
+    if action == Click::Ready {
+        let i = a.window().context("Select a live, writable conversation")?;
+        let win = &a.wins[i];
+        ensure!(win.alive && win.external.is_none(), "Select a live, writable conversation");
+        ensure!(!a.typing, "Press Ctrl+] to release input before allowing a task");
+        a.page = Page::ConfirmX(
+            "Allow one task into this window? The next queued task can run immediately. Only continue at an empty and idle prompt.".into(),
+            false,
+            ConfirmTarget::Receive { id: win.id.clone(), focused: matches!(a.page, Page::Conversation) },
+        );
+        return Ok(());
+    }
     if let Page::Send(_,_,_,j)=&mut a.page{
         *j=match action{Click::Target=>0,Click::Message=>1,Click::ImportTask=>2,Click::ImportNote=>3,Click::Auto=>4,Click::Submit=>5,_=>return Ok(())};
         if *j<2{return Ok(())}
@@ -404,6 +430,34 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
 }
 fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     if k.kind==KeyEventKind::Release || (k.kind==KeyEventKind::Repeat && matches!(k.code,K::Enter|K::Delete)){return Ok(true)}
+    if let Page::ConfirmX(_, yes, expected @ ConfirmTarget::Receive { id, .. }) = &a.page {
+        if !a.window().is_some_and(|i| {
+            let win = &a.wins[i];
+            win.id == *id && win.alive && win.visible && win.external.is_none()
+        }) {
+            a.page = Page::Home;
+            a.note = "The target conversation changed. Open a new confirmation.".into();
+            return Ok(true);
+        }
+        match k.code {
+            K::Tab | K::BackTab | K::Left | K::Right => {
+                if let Page::ConfirmX(_, yes, _) = &mut a.page { *yes = !*yes; }
+            }
+            K::Esc | K::Char('n' | 'N') => a.page = expected.return_page(),
+            K::Enter => {
+                let allowed = *yes;
+                let back = expected.return_page();
+                let id = id.clone();
+                a.page = back;
+                if allowed {
+                    a.host.ready(&id)?;
+                    a.note = "Allowed one task. Check this conversation for delivery.".into();
+                }
+            }
+            _ => {}
+        }
+        return Ok(true);
+    }
     if let Page::ConfirmX(_,_,expected)=&a.page {
         if a.confirm_target().as_ref()!=Some(expected){
             a.page=Page::Home;a.note="Selection changed. Open a new confirmation.".into();return Ok(true)
@@ -930,6 +984,39 @@ mod tests{
             assert!(key(&mut a,KeyEvent::new(code,Mod::NONE),db,1).unwrap());
         }
         assert!(matches!(a.page,Page::Home));assert_eq!(a.projects.len(),1);
+    }
+    #[test]
+    fn allow_next_task_explains_delivery_and_defaults_to_cancel() {
+        let mut a = test_app();
+        let db = Path::new("unused");
+        a.page = Page::Conversation;
+        let mut terminal = Terminal::new(TestBackend::new(48, 24)).unwrap();
+        terminal.draw(|f| { draw(f, &mut a); }).unwrap();
+        let button = a.buttons.iter().find(|(_, action)| *action == Click::Ready).unwrap().0;
+        let label = (button.x..button.right()).map(|x| terminal.backend().buffer()[(x, button.y)].symbol()).collect::<String>();
+        assert_eq!(label, "[Allow next task]");
+
+        click(&mut a, db, Click::Ready).unwrap();
+        terminal.draw(|f| { draw(f, &mut a); }).unwrap();
+        let text = terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>();
+        assert!(text.contains("can run immediately"));
+        assert!(text.contains("empty and idle"));
+        assert!(matches!(a.page, Page::ConfirmX(_, false, ConfirmTarget::Receive { .. })));
+        key(&mut a, KeyEvent::new(K::Enter, Mod::NONE), db, 1).unwrap();
+        assert!(matches!(a.page, Page::Conversation));
+    }
+    #[test]
+    fn allow_next_task_rejects_a_replaced_or_typing_target() {
+        let mut a = test_app();
+        let db = Path::new("unused");
+        a.typing = true;
+        assert!(click(&mut a, db, Click::Ready).unwrap_err().to_string().contains("release input"));
+        a.typing = false;
+        click(&mut a, db, Click::Ready).unwrap();
+        a.wins[0].id = "replacement".into();
+        click(&mut a, db, Click::Confirm).unwrap();
+        assert!(matches!(a.page, Page::Home));
+        assert!(a.note.contains("target conversation changed"));
     }
     #[test]fn typing_letters_cannot_open_role_actions_from_preview(){
         let mut a=test_app();let db=Path::new("unused-hotkey-test.sqlite");

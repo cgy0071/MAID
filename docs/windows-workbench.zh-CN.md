@@ -26,6 +26,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 **试一次任务回执：**在示例里建两个 Local Shell，从第一个点 Send task，选第二个，开启 Auto-return，内容填 `maid reply {task_id} demo-ok`，确认发送。第二个 Shell 执行后，第一个会话便能看到摘要。只用练习 Shell 测试：发给 Shell 的文字会被当作命令执行。另一前端正在输入时任务会等待。也可运行 `maid --pty-smoke` 单独验证终端。
 
+**允许接收一条任务。** 如果任务在等目标窗口就绪，先打开目标对话，确认客户端空闲且输入框没有草稿。用 Ctrl+] 交还输入权，再点 **Allow next task**。确认后，队首任务可能立即送入窗口。队列为空时，许可留给下一条到达的任务。之前的任务仍须单独提交回执才算完成。
+
 **按需使用 Python：**学习、检索和 AWO 工作流仍见仓库内的 docs/setup.zh-CN.md。若要从工作台命令调用，分别以 MAID_PYTHON 和 MAID_CLI_SCRIPT 指定 Python 与仓库 maid.py 的绝对路径；证据工作流以 MAID_AWO_ROOT 指定 AWO v1.3.0，PDF 学习另需 pypdf。工作台不会替你安装客户端或登录账号。
 
 从源码构建：在带 Rust stable MSVC 与 Visual Studio C++ 构建工具的 Windows x64 上，进入 workbench 目录运行 `cargo test --locked` 和 `cargo build --release --locked`。
