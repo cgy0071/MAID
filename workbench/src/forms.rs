@@ -13,14 +13,16 @@ impl Body {
     fn label(&mut self,label:&str){self.row(Line::from(Span::styled(label.to_owned(),self.muted())),false,Style::default(),None)}
     fn value(&mut self,label:&str,value:&str,on:bool,hit:Option<Click>){
         self.label(label);
-        for line in wrap(value,self.width.saturating_sub(2).max(1)){
-            self.row(Line::from(format!("{} {line}",if on{">"}else{" "})),on,if on{self.active()}else{themed(self.color,Color::White)},hit);
+        for (i,line) in wrap(value,self.width.saturating_sub(2).max(1)).into_iter().enumerate(){
+            self.row(Line::from(format!("{} {line}",if on && i==0{">"}else{" "})),on,if on{self.active()}else{themed(self.color,Color::White)},hit);
         }
     }
     fn input(&mut self,label:&str,value:&str,hint:&str,on:bool,hit:Option<Click>,height:usize){
         self.label(label);
         let base=if on{self.active()}else if self.color{Style::default().bg(Color::Rgb(18,26,33))}else{Style::default()};
-        let lines=wrap(&if value.is_empty(){hint.into()}else{format!("{value}{}",if on{"▏"}else{""})},self.width.saturating_sub(2).max(1));
+        let cursor_width=u16::from(on && value.is_empty());
+        let lines=wrap(&if value.is_empty(){hint.into()}else{format!("{value}{}",if on{"▏"}else{""})},self.width.saturating_sub(2+cursor_width).max(1));
+        let height=if value.is_empty() && self.width>=30{height.max(lines.len())}else{height};
         let start=if on && !value.is_empty(){lines.len().saturating_sub(height)}else{0};
         for i in 0..height{
             let prefix=if on && i==0{"▸ "}else{"│ "};
@@ -48,12 +50,15 @@ impl Body {
 }
 fn wrap(s:&str,w:u16)->Vec<String>{
     let mut rows=vec![];for line in s.split('\n'){
-        let span=Span::raw(line);let mut row=String::new();let mut used=0;
+        let mut row=String::new();let mut used=0;
+        for part in line.split_inclusive(|c:char|c.is_whitespace() || matches!(c,'/'|'\\')){
+        let span=Span::raw(part);let word=Span::raw(part.trim_end()).width();
+        if word>0 && used>0 && used+word>usize::from(w){rows.push(std::mem::take(&mut row));used=0;}
         for g in span.styled_graphemes(Style::default()){
             let n=Span::raw(g.symbol).width();
             if used+n>usize::from(w) && !row.is_empty(){rows.push(std::mem::take(&mut row));used=0;}
             row.push_str(g.symbol);used+=n;
-        }rows.push(row);
+        }}rows.push(row);
     }rows
 }
 pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{

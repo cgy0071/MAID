@@ -27,7 +27,7 @@ fn paste_draft(a:&mut App,value:&str){
     }
 }
 fn destination(a:&App,id:&str)->String{a.wins.iter().find(|w|w.id==id).map(|w|format!("{} / {}",if w.secretary{"Global"}else{&a.projects[w.p].0},w.name)).unwrap_or_else(||"No available window".into())}
-struct App { launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, cancel_focus:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
+struct App { compact:bool, launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, cancel_focus:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
 impl App {
     fn tree(&self)->Vec<Node> {
         let mut v=vec![Node::Secretary];
@@ -147,6 +147,16 @@ fn panes(area:Rect,full:bool)->(Rect,Rect,Rect){
     let lw=if full{0}else{(area.width/3).clamp(12,34).min(area.width/2)};
     (Rect::new(area.x,area.y,lw,h),Rect::new(area.x+lw,area.y,area.width-lw,h),footer)
 }
+fn toolbar(area:Rect,external:bool,live:bool)->Vec<(&'static str,Click,Rect)>{
+    let mut cells=Vec::new();let(mut x,mut y)=(0,0);
+    for (label,action) in [("[Send task]",Click::SendTask),("[Open]",Click::Open),("[Role]",Click::Role),("[Transfer]",Click::Transfer),(if external{"[Unbind]"}else{"[Close]"},Click::Close),("[Ready]",Click::Ready)]{
+        if action==Click::Ready && (external||!live){continue}
+        let n=label.len() as u16;if n>area.width{continue}
+        if x+n>area.width{x=0;y+=1;}
+        if y>=area.height.saturating_sub(1){break}
+        cells.push((label,action,Rect::new(area.x+x,area.y+y,n,1)));x+=n+1;
+    }cells
+}
 fn index_info(index:&Path)->[String;2]{
     [format!("Projects index: {}",projects::friendly_path(index).display()),"Only registered projects appear here. MAID does not scan your drives.".into()]
 }
@@ -190,7 +200,11 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         footer(f,foot,&[("Left/Right","Choose"),("Enter","Select"),("Esc","Cancel")],a.color);
         return (Rect::default(),vec![])
     }
-    a.buttons.clear();let full=matches!(a.page,Page::Conversation);let hidden=full && a.folded;let (left,right,foot)=panes(f.area(),hidden);
+    a.buttons.clear();let full=matches!(a.page,Page::Conversation);a.compact=f.area().width<72;
+    let tree_only=a.compact && matches!(a.page,Page::Home) && !a.folded;
+    let hidden=if a.compact{!tree_only}else{full && a.folded};
+    let (mut left,right,foot)=panes(f.area(),hidden);
+    if tree_only{left.width=f.area().width;}
     let inner=panel("",a.color).inner(left);
     let mut shown=vec![];
     if !hidden{
@@ -207,6 +221,11 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             f.render_widget(Paragraph::new(format!("{}{}",if sel{"> "}else{"  "},text)).style(st),Rect::new(inner.x,inner.y+j as u16,inner.width,1));
         }
     }
+    if tree_only{
+        if !a.note.is_empty() && inner.height>0{f.render_widget(Paragraph::new(a.note.as_str()).style(themed(a.color,Color::Yellow)),Rect::new(inner.x,inner.bottom()-1,inner.width,1));}
+        footer(f,foot,actions(&a.page,a.selected,false,false,false),a.color);
+        return (inner,shown)
+    }
     let w=a.window();let title=match a.selected{Node::AddProject=>" Add project ".into(),Node::Secretary=>" Secretary ".into(),Node::Project(p)=>format!(" {} ",a.projects[p].0),Node::Window(i)=>format!(" {} / {} ",a.projects[a.wins[i].p].0,a.wins[i].name)};
     let live=w.is_some_and(|i|a.wins[i].alive);
     let editing=live && a.typing;
@@ -214,8 +233,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let heading=format!(" {badge} |{}",title);
     let accent=themed(a.color,if editing{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
     let b=if full{Block::default().borders(Borders::ALL).border_type(BorderType::Double).border_style(accent).title(Span::styled(heading,accent))}else{panel(&title,a.color)};let mut inside=b.inner(right);f.render_widget(b,right);
-    let mut toolbar_rows=1u16;let mut used=0u16;
-    for len in [11u16,6,6,10,7,7] {if len>inside.width{continue}if used+len>inside.width{toolbar_rows+=1;used=0}used+=len+1;}
+    let toolbar_rows=toolbar(inside,false,true).last().map_or(0,|v|v.2.bottom()-inside.y);
     a.launch_size=(inside.height.saturating_sub(toolbar_rows).max(1),inside.width.max(1));
     if let Some(msg)=a.host.warning(){let n=(msg.len().div_ceil(inside.width.max(1) as usize) as u16).min(inside.height); f.render_widget(Paragraph::new(msg).style(themed(a.color,Color::Yellow)).wrap(Wrap{trim:false}),Rect::new(inside.x,inside.y,inside.width,n));inside.y+=n;inside.height-=n;}
     if !a.note.is_empty() && inside.height>2{
@@ -228,7 +246,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let mut text=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Up / Down: select a project or conversation.","N: start a client in the selected project.","P: browse and register a folder. S: configure secretary.","Enter: view conversation (read only).","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: attach read-only external conversations. Delete: close, unbind or remove.","Conversations open beside the project tree. Ctrl+B hides or shows it; Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Ready: confirm the target is at an empty idle prompt to release one queued task.","Wheel or PgUp/PgDn: scroll conversation.","Read only: Enter to type. Ctrl+] returns to read only.","Esc: return. Q: quit from home."].map(String::from));},
+        Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Up / Down: select a project or conversation.","N: start a client in the selected project.","P: browse and register a folder. S: configure secretary.","Enter: view conversation (read only).","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: attach read-only external conversations. Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Ctrl+B switches views; Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Ready: confirm the target is at an empty idle prompt to release one queued task.","Wheel or PgUp/PgDn: scroll conversation.","Read only: Enter to type. Ctrl+] returns to read only.","Esc: return. Q: quit from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -280,13 +298,12 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let mut offset=0;
     if let Some(i)=w.filter(|_|matches!(a.page,Page::Home|Page::Conversation)){
         let external=a.wins[i].external.is_some();
-        let mut x=0;for (label,action) in [("[Send task]",Click::SendTask),("[Open]",Click::Open),("[Role]",Click::Role),("[Transfer]",Click::Transfer),(if external{"[Unbind]"}else{"[Close]"},Click::Close),("[Ready]",Click::Ready)]{
-            if action==Click::Ready && (external || !a.wins[i].alive){continue}
-            let n=label.len() as u16;if n>inside.width{continue}if x+n>inside.width{x=0;offset+=1;}if offset>=inside.height.saturating_sub(1){break}
-            let rect=Rect::new(inside.x+x,inside.y+offset,n,1);f.render_widget(Paragraph::new(label).style(themed(a.color,Color::Cyan)),rect);a.buttons.push((rect,action));x+=n+1;
-        }offset+=1;
+        for (label,action,rect) in toolbar(inside,external,a.wins[i].alive){
+            f.render_widget(Paragraph::new(label).style(themed(a.color,Color::Cyan)),rect);
+            offset=rect.bottom()-inside.y;a.buttons.push((rect,action));
+        }
     }
-    for t in text{let style=if t.starts_with("> "){if a.color{Style::default().fg(Color::White).bg(Color::Rgb(43,79,91)).add_modifier(Modifier::BOLD)}else{Style::default().add_modifier(Modifier::REVERSED)}}else{themed(a.color,Color::White)};let par=Paragraph::new(t.clone()).style(style).wrap(Wrap{trim:false});let count=(Line::from(t.as_str()).width().div_ceil(inside.width.max(1) as usize).max(1)) as u16;
+    for t in text{let style=if t.starts_with("> "){if a.color{Style::default().fg(Color::White).bg(Color::Rgb(43,79,91)).add_modifier(Modifier::BOLD)}else{Style::default().add_modifier(Modifier::REVERSED)}}else{themed(a.color,Color::White)};let par=Paragraph::new(t.clone()).style(style).wrap(Wrap{trim:false});let count=par.line_count(inside.width.max(1)).max(1) as u16;
         let height=count.min(inside.height.saturating_sub(offset));if height==0{break}
         let rect=Rect::new(inside.x,inside.y+offset,inside.width,height);
         f.render_widget(par,rect);offset+=height;}
@@ -378,7 +395,9 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         let target=a.wins.iter().find(|v|v.visible && v.alive && v.external.is_none() && v.id!=a.wins[i].id).map(|v|v.id.clone()).unwrap_or_default();
         a.page=Page::Send(a.wins[i].id.clone(),target,String::new(),0);return Ok(true)
     }
-    if matches!(a.page,Page::Conversation) && k.code==K::Char('b') && k.modifiers.contains(Mod::CONTROL){if k.kind==KeyEventKind::Press{a.folded=!a.folded;}return Ok(true)}
+    if (matches!(a.page,Page::Conversation) || (a.compact && matches!(a.page,Page::Home))) && k.code==K::Char('b') && k.modifiers.contains(Mod::CONTROL){if k.kind==KeyEventKind::Press{
+        if a.compact && matches!(a.page,Page::Conversation){return key(a,KeyEvent::new(K::Esc,Mod::NONE),db,page)}
+        a.folded=!a.folded;}return Ok(true)}
     if k.code==K::Esc{a.folded=false;}
     if matches!(a.page,Page::Home) || k.code==K::Esc{a.save_focus=false;a.cancel_focus=false;}
     let on_actions=(a.save_focus && form_field(&a.page).is_some()) || matches!(a.page,Page::Send(_,_,_,5));
@@ -460,7 +479,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         Page::ConfirmX(_,yes,_)=>{if matches!(k.code,K::Tab|K::BackTab|K::Left|K::Right){*yes=!*yes;return Ok(true)}if (k.code==K::Enter && !*yes)||matches!(k.code,K::Char('n'|'N')){a.page=Page::Home;return Ok(true)}if matches!(k.code,K::Enter|K::Char('y'|'Y')){match a.selected{
             Node::Project(p)=>{let dir=a.projects[p].1.clone();ensure!(!a.host.list()?.iter().any(|w|w.alive && paths_same(Path::new(&w.cwd),&dir)),"Close active native conversations before removing this project");projects::remove(&a.index,&a.projects[p].0,&dir)?;a.wins.retain(|w|w.p!=p);for w in &mut a.wins{if !w.secretary && w.p>p{w.p-=1}}a.projects.remove(p);a.navigate(Node::Secretary);a.note="Removed from index. Project files untouched.".into();}
             _=>{if let Some(i)=w{let win=&a.wins[i];if let Some(ref row)=win.external{external::unbind(&a.state,row)?;let p=win.p;a.wins[i].visible=false;a.navigate(Node::Project(p));a.page=Page::Home;a.note="Unbound. External conversation unchanged.".into();return Ok(true)}a.host.close(&win.id)?;a.wins[i].alive=false;a.note="Conversation closed.".into();}}}a.page=Page::Home;}}
-        Page::TransferNew(p,c,client)=>{let(np,nc,b)=(*p,*c,*client);match k.code{K::Tab|K::BackTab|K::Up|K::Down=>*client=!b,K::Left|K::Right|K::Char(' ')=>{if b{*c=step(*c,a.clients.len(),k.code)}else{*p=step(*p,a.projects.len(),k.code)}},K::Enter=>{let i=w.unwrap();ensure!(ledger::snapshot(db,&a.wins[i].id)?==a.original,"Source changed. Reopen the transfer.");let info=a.host.create(&a.projects[np].1,&a.clients[nc],false,24,80)?;a.page=Page::Home;if let Err(e)=ledger::transfer_checked(db,&a.wins[i].id,&info.id,&a.original){if a.host.close(&info.id).is_err(){anyhow::bail!("Transfer failed: {e}. New destination still visible; close it with X.")}anyhow::bail!("Transfer failed: {e}. New destination closed.")};a.wins[i].role=String::new();a.awaiting=Some(info.id);a.note="Transferred to new conversation".into();},_=>{}}}
+        Page::TransferNew(p,c,client)=>{let(np,nc,b)=(*p,*c,*client);match k.code{K::Tab|K::BackTab|K::Up|K::Down=>*client=!b,K::Left|K::Right|K::Char(' ')=>{if b{*c=step(*c,a.clients.len(),k.code)}else{*p=step(*p,a.projects.len(),k.code)}},K::Enter=>{let i=w.unwrap();ensure!(ledger::snapshot(db,&a.wins[i].id)?==a.original,"Source changed. Reopen the transfer.");let info=a.host.create(&a.projects[np].1,&a.clients[nc],false,a.launch_size.0,a.launch_size.1)?;a.page=Page::Home;if let Err(e)=ledger::transfer_checked(db,&a.wins[i].id,&info.id,&a.original){if a.host.close(&info.id).is_err(){anyhow::bail!("Transfer failed: {e}. New destination still visible; close it with X.")}anyhow::bail!("Transfer failed: {e}. New destination closed.")};a.wins[i].role=String::new();a.awaiting=Some(info.id);a.note="Transferred to new conversation".into();},_=>{}}}
         Page::Transfer(j)=>{let src=w.unwrap();let j=*j;let targets=a.targets(src);match k.code{K::Char('n'|'N') if !a.projects.is_empty()=>a.page=Page::TransferNew(if a.wins[src].secretary{0}else{a.wins[src].p},0,false),K::Left|K::Right|K::Char(' ')=>a.page=Page::Transfer(step(j,targets.len(),k.code)),K::Enter=>{if let Some(&t)=targets.get(j){ledger::transfer_checked(db,&a.wins[src].id,&a.wins[t].id,&a.original)?;a.wins[src].role=ledger::role(db,&a.wins[src].id)?;a.wins[t].role=ledger::role(db,&a.wins[t].id)?;a.navigate(Node::Window(t));a.page=Page::Home;a.note="Role transferred".into();}},_=>{}}}
         Page::Help=>if k.code==K::Char('?'){a.page=Page::Home},
         Page::Conversation=>{let Some(i)=w else{return Ok(true)};if a.wins[i].external.is_some(){match k.code{K::PageUp=>a.scroll=a.scroll.saturating_sub(page),K::PageDown=>a.scroll=a.scroll.saturating_add(page),_=>a.note="External conversation: read only.".into()}return Ok(true)}match k.code {
@@ -549,7 +568,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         let selected=demand.lock().unwrap().clone();
         if let Some((id,scroll))=selected{if let Ok(s)=reader.snapshot(&id,scroll){let stamp=(id.clone(),scroll,s.generation,s.rows,s.cols);if prev.as_ref()!=Some(&stamp){prev=Some(stamp);if tx.send(Update::Screen(id,scroll,s)).is_err(){break}}}}else{prev=None}
         std::thread::park_timeout(Duration::from_millis(75));}});
-    let mut retry_resize=Instant::now();let mut geometry=None;let mut observed_geometry=None;let mut settled_since=Instant::now();let mut a=App{launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
+    let mut retry_resize=Instant::now();let mut geometry=None;let mut observed_geometry=None;let mut settled_since=Instant::now();let mut a=App{compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
 
     let mut pending=None; let mut dirty=true; let mut hit=(Rect::default(),Vec::new());
     loop{
@@ -558,7 +577,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         if dirty { term.draw(|f|{hit=draw(f,&mut a)})?; dirty=false; }
         *watch.lock().unwrap()=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
         {let next=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));let mut demand=want.lock().unwrap();if *demand!=next{*demand=next;drop(demand);snapshots.thread().unpark();}}
-        let desired=a.window().filter(|&i|a.wins[i].external.is_none()).filter(|_|matches!(a.page,Page::Conversation|Page::Home)).map(|i|{let w=&a.wins[i];(w.id.clone(),w.size,a.typing)}); if observed_geometry!=desired{observed_geometry=desired.clone();settled_since=Instant::now();}
+        let desired=a.window().filter(|&i|a.wins[i].external.is_none()).filter(|_|matches!(a.page,Page::Conversation) || (matches!(a.page,Page::Home) && (!a.compact || a.folded))).map(|i|{let w=&a.wins[i];(w.id.clone(),w.size,a.typing)}); if observed_geometry!=desired{observed_geometry=desired.clone();settled_since=Instant::now();}
         let same_session=geometry.as_ref().zip(desired.as_ref()).is_some_and(|(old,new):(&(String,(u16,u16),bool),_)|old.0==new.0);
         if geometry!=desired && (!same_session || settled_since.elapsed()>=Duration::from_millis(350)) && Instant::now()>=retry_resize{if let Some((ref id,(r,c),_))=desired{if a.host.resize(id,r,c).is_ok(){geometry=desired;}else{retry_resize=Instant::now()+Duration::from_millis(500);}}else{geometry=None;}}
         let input=if let Some(e)=pending.take(){e}else{if !event::poll(Duration::from_millis(12))?{continue}event::read()?};
@@ -613,7 +632,7 @@ mod tests{
         let output=t.backend().buffer().content.iter().map(|cell|cell.symbol()).collect::<String>();
         assert!(output.contains("Awaiting receipt from alpha / Shell"));
         assert!(!output.contains("Reply: NOT-DONE"));
-    }    fn test_app()->App{App{launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),role:String::new(),alive:true,secretary:false,external:None,body:String::new(),visible:true,screen:None,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,note:String::new(),color:true}}
+    }    fn test_app()->App{App{compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),role:String::new(),alive:true,secretary:false,external:None,body:String::new(),visible:true,screen:None,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,note:String::new(),color:true}}
     #[test]fn external_enter_survives_inventory_refresh_and_revocation(){
         let mut a=test_app();let path=a.projects[0].1.clone();let db=Path::new("unused-fixture.sqlite");
         let row=external::Row{project:path.clone(),source:"demo".into(),id:"fixture".into(),instance:"one".into(),name:"Example".into(),status:"idle".into(),claimed:true};
@@ -622,6 +641,47 @@ mod tests{
         for _ in 0..3{apply(&mut a,db,Update::External(path.clone(),vec![(row.clone(),None)])).unwrap();}
         assert!(matches!(a.page,Page::Conversation));assert_eq!(a.wins[i].body,"real output");
         apply(&mut a,db,Update::External(path,vec![])).unwrap();assert!(a.wins[i].body.is_empty());assert!(!a.wins[i].visible);
+    }
+    #[test]
+    fn responsive_navigation_and_terminal_share_the_full_inner_width() {
+        for width in [48,64,71,72] {
+            let mut a=test_app();let db=Path::new("unused");
+            let mut term=Terminal::new(TestBackend::new(width,24)).unwrap();
+            term.draw(|f|{let (tree,_)=draw(f,&mut a);
+                assert_eq!(tree.width,if width<72{width-2}else{width/3-2});
+            }).unwrap();
+            key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),db,10).unwrap();
+            term.draw(|f|{let (_,hits)=draw(f,&mut a);assert_eq!(hits.is_empty(),width<72);}).unwrap();
+            let last=a.buttons.iter().map(|(r,_)|r.bottom()).max().unwrap();
+            assert_eq!(a.wins[0].size,(22-last,if width<72{width-2}else{width-width/3-2}));
+            for (r,_) in &a.buttons {
+                let word=(r.x..r.right()).map(|x|term.backend().buffer()[(x,r.y)].symbol()).collect::<String>();
+                assert!(word.starts_with('[') && word.ends_with(']'),"{word}");
+            }
+            key(&mut a,KeyEvent::new(K::Esc,Mod::NONE),db,10).unwrap();
+            assert!(matches!(a.page,Page::Home));
+            if width<72 {
+                key(&mut a,KeyEvent::new(K::Char('b'),Mod::CONTROL),db,10).unwrap();
+                term.draw(|f|{assert!(draw(f,&mut a).1.is_empty());}).unwrap();
+                let row=|y|(0..width).map(|x|term.backend().buffer()[(x,y)].symbol()).collect::<String>();
+                let divider=(0..24).find(|&y|row(y).contains("Terminal preview")).unwrap();
+                assert!(a.buttons.iter().all(|(r,_)|r.bottom()<=divider));
+                assert!(row(divider+1).contains("Waiting for output"));
+            }
+        }
+    }
+    #[test]
+    fn compact_forms_wrap_paths_without_repeating_the_selection_marker() {
+        for width in [48,64] {
+            let mut a=test_app();a.page=Page::Setup("project-folder/long-component/another-folder/another-component/subdirectory/working-directory".into(),0,false);
+            let mut term=Terminal::new(TestBackend::new(width,24)).unwrap();
+            term.draw(|f|{assert!(draw(f,&mut a).1.is_empty());}).unwrap();
+            let rows=a.buttons.iter().filter(|(_,action)|*action==Click::Field(0)).map(|(r,_)|
+                (r.x..r.right()).map(|x|term.backend().buffer()[(x,r.y)].symbol()).collect::<String>()).collect::<Vec<_>>();
+            assert!(rows.len()>1);assert!(rows[0].starts_with("> "));
+            assert!(rows[1..].iter().all(|line|line.starts_with("  ")));
+            assert!(rows.iter().any(|line|line.contains("working-directory")));
+        }
     }
     #[test]fn enter_fold_unfold_escape_updates_visible_tree_and_terminal_geometry(){
         let mut a=test_app();
