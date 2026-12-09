@@ -425,6 +425,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         if let Some(i)=w{for t in a.envelopes.iter().filter(|t|t["to"]==a.wins[i].id || t["from"]==a.wins[i].id).take(2){
             let label=if t["from"]==a.wins[i].id && t["status"]=="done" && t["auto"]==true{format!("Reply: {}",t["summary"].as_str().unwrap_or(""))}
             else{match t["status"].as_str(){
+                Some("queued") if t["target_hint"]=="update_available"=>format!("Queued: choose Skip in the Codex update menu in {}, then choose Allow next task.",destination(a,t["to"].as_str().unwrap_or(""))),
                 Some("queued") if t["target_hint"]=="project_trust"=>{
                     let dst=destination(a,t["to"].as_str().unwrap_or(""));
                     format!("Queued: resolve project trust in {dst}, then choose Allow next task.")
@@ -437,7 +438,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     else{format!("Queued for {dst}. When the target prompt is empty and idle, choose Allow next task in that window.")}},
 
                 Some("sent")=>{let dst=a.wins.iter().find(|w|t["to"]==w.id).map(|w|destination(a,&w.id)).unwrap_or_else(||"target window".into());match t["target_hint"].as_str(){
-                    Some("project_trust")=>format!("Open {dst}: Pi is asking whether to trust this folder."),
+                    Some("project_trust")=>format!("Open {dst}: the client is asking whether to trust this folder."),
                     Some("provider_certificate")=>format!("Open {dst}: the client reports a certificate verification error."),
                     Some("missing_receipt_credential")=>format!("Open {dst}: the tool shell could not authenticate its receipt."),
                     Some("approval_prompt")=>format!("Sent. Open {dst} to review the approval request. No need to resend."),

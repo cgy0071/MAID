@@ -109,11 +109,21 @@ fn getinfo(e:&Entry)->Info{
     let receive_left=e.grant.as_ref().filter(|g|alive && g.explicit).map_or(0,|g|g.left(Instant::now()));
     Info{alive,receive_left,..e.info.clone()}
 }
+fn startup_hint(kind: &str, screen: &str) -> Option<&'static str> {
+    let text = screen.to_ascii_lowercase();
+    let has = |s: &str| text.contains(s);
+    match kind {
+        "codex" if has("update available") && has("1. update now") && has("2. skip") => Some("update_available"),
+        "agy" if has("do you trust the contents of this project?") && has("yes, i trust this folder") => Some("project_trust"),
+        "pi" if text.lines().any(|s|s.trim()=="trust project folder?") && has("do not trust (this session only)") => Some("project_trust"),
+        _ => None,
+    }
+}
 // Observations only: never advance the ledger or authorize an action from screen text.
 fn target_hint(kind:&str, screen:&str)->Option<&'static str>{
+    if let Some(h)=startup_hint(kind,screen) {return Some(h)}
     let tail:Vec<_>=screen.lines().rev().filter(|s|!s.trim().is_empty()).take(20).collect();
     let has=|needle:&str| tail.iter().any(|s|s.to_ascii_lowercase().contains(needle));
-    let exact=|needle:&str| tail.iter().any(|s|s.trim().eq_ignore_ascii_case(needle));
     let approval=match kind {
         "agy"=>{
             // Newest first: choices and cancellation belong to the current
@@ -129,7 +139,6 @@ fn target_hint(kind:&str, screen:&str)->Option<&'static str>{
     };
     if kind=="opencode" && has("unknown certificate verification error") {Some("provider_certificate")}
     else if kind=="dsh" && has("no maid window credential in this tool shell") {Some("missing_receipt_credential")}
-    else if kind=="pi" && exact("Trust project folder?") && has("do not trust (this session only)") {Some("project_trust")}
     else if approval {Some("approval_prompt")}
     else if kind=="pi" && tail.iter().any(|s|s.trim_start().to_ascii_lowercase().starts_with("error") && s.contains("model_not_found")) {Some("model_error")}
     else {None}
@@ -184,6 +193,10 @@ impl Hub{
         use rusqlite::OptionalExtension;
         let pending:Option<(String,String)>=db.query_row("SELECT task_id,body FROM tasks WHERE to_window=?1 AND status='queued' AND NOT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND status='sent') ORDER BY rowid LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((task,body))=pending{
+            if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {
+                let Ok(p)=e.session.parser.try_lock() else {continue};
+                if startup_hint(&e.info.kind,&p.screen().contents()).is_some(){e.grant=None;continue}
+            }
             if let Some((sent, generation)) = grant.sent {
                 if now.saturating_duration_since(sent)<Duration::from_secs(1) ||
                     e.session.generation.load(Ordering::Relaxed)==generation {continue}
@@ -193,11 +206,6 @@ impl Hub{
             if e.info.kind=="dsh" {
                 let Ok(p)=e.session.parser.try_lock() else{continue};
                 if !dsh_editor_visible(&p.screen().contents()){continue}
-            }
-            // An Enter intended to submit a task must not confirm Pi's trust dialog.
-            if e.info.kind=="pi" {
-                let Ok(p)=e.session.parser.try_lock() else {continue};
-                if target_hint("pi",&p.screen().contents())==Some("project_trust"){e.grant=None;continue}
             }
             db.execute("UPDATE tasks SET status='sent' WHERE task_id=?",[&task])?;
             if grant.left!=u64::MAX {grant.left-=1;}
@@ -240,12 +248,12 @@ impl Hub{
          if e.session.parser.try_lock().ok().is_some_and(|p|!dsh_editor_visible(&p.screen().contents())){t["target_hint"]=json!("waiting_for_editor")}
          continue
      }
-     if t["status"]=="queued" && e.info.kind!="pi" {continue}
+     if t["status"]=="queued" && !matches!(e.info.kind.as_str(),"pi"|"codex"|"agy") {continue}
      let hint=*hints.entry(&e.info.id).or_insert_with(||{
          let parser=e.session.parser.try_lock().ok()?;
          target_hint(&e.info.kind,&parser.screen().contents())
      });
-     if let Some(h)=hint {if t["status"]=="sent" || h=="project_trust" {t["target_hint"]=json!(h)}}
+     if let Some(h)=hint {if t["status"]=="sent" || matches!(h,"project_trust"|"update_available") {t["target_hint"]=json!(h)}}
  }Ok(json!(items))}
  "queue"=>{let src=v["from"].as_str().context("Missing source")?;let dst=v["to"].as_str().context("Missing target")?;
  ensure!(src!=dst && self.entries.contains_key(src),"Select another native conversation");ensure!(self.entries.get(dst).is_some_and(|e|e.session.alive()),"Target is external, closed or unavailable");
@@ -263,6 +271,13 @@ impl Hub{
  ensure!(!awaiting,"Previous task is awaiting a receipt. Ready was not recorded.");
  let e=self.entries.get_mut(id).context("Select native target")?;
  ensure!(e.session.alive() && e.writer.is_none(),"Window closed or input held");
+ if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {
+     let p=e.session.parser.lock().map_err(|_|anyhow!("Target screen unavailable"))?;
+     if let Some(h)=startup_hint(&e.info.kind,&p.screen().contents()) {
+         e.grant=None;
+         bail!("{}",if h=="update_available" {"Choose Skip in the Codex update menu, then allow the task."} else {"Review project trust in the target window, then allow the task."})
+     }
+ }
  ensure!(count==1 || supports_followup(&e.info.kind),"This client requires confirmation for each task");
  e.grant=Some(ReceiveGrant{left:if count==0{u64::MAX}else{count},
      expires:(minutes!=0).then(||Instant::now()+Duration::from_secs(minutes*60)),explicit:true,sent:None});
@@ -500,6 +515,28 @@ mod tests {
         bail!("Task did not leave the queue");
     };
     h.op(1,json!({"op":"receive-stop","id":dst}))?;
+    for (kind, dialog, hint) in [
+        ("codex","Update available!\r\n1. Update now\r\n2. Skip","update_available"),
+        ("agy","Do you trust the contents of this project?\r\nYes, I trust this folder","project_trust"),
+    ] {
+        h.entries.get_mut(dst).unwrap().info.kind=kind.into();
+        let screen = h.entries[dst].session.parser.clone();
+        screen.lock().unwrap().process(b"\x1b[2J\x1b[H");
+        h.op(1,json!({"op":"ready","id":dst}))?;
+        screen.lock().unwrap().process(dialog.as_bytes());
+        let task=h.op(1,json!({"op":"queue","from":src,"to":dst,"body":"echo guard"}))?;
+        assert_eq!(status(&h,&task)?,"queued");
+        assert!(h.entries[dst].grant.is_none());
+        for op in ["ready","receive-grant"] {
+            assert!(h.op(1,json!({"op":op,"id":dst,"count":1,"minutes":5})).is_err());
+        }
+        let rows=h.op(1,json!({"op":"tasks"}))?;
+        assert!(rows.as_array().unwrap().iter().any(|r|r["task_id"]==task && r["target_hint"]==hint));
+        h.db()?.execute("DELETE FROM tasks WHERE task_id=?", [task.as_str().unwrap()])?;
+        screen.lock().unwrap().process(b"\x1b[2J\x1b[H");
+        assert_eq!(target_hint(kind,"editor ready"),None);
+    }
+    h.entries.get_mut(dst).unwrap().info.kind="shell".into();
     let mut tasks=Vec::new();
     for body in ["echo FIRST", "echo SECOND", "echo THIRD", "echo FOURTH", "echo FIFTH"] {
         tasks.push(h.op(1,json!({"op":"queue","from":src,"to":dst,"body":body}))?);
