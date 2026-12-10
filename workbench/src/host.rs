@@ -368,7 +368,7 @@ impl Hub{
  ensure!(self.entries.len()<256,"Session history limit reached");let (r,c)=dims(&v)?;let token:String=self.db()?.query_row("SELECT lower(hex(randomblob(32)))",[],|r|r.get(0))?;
  let exe=std::env::current_exe()?;let bin=exe.to_string_lossy();let child_path=std::env::join_paths(std::iter::once(exe.parent().unwrap().to_owned()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())))?;let session=Session::spawn_with_args(&cwd,&kind,r,c,v["color"].as_bool(),&[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],args.as_ref().map_or(&[][..],|a|a.as_slice()))?;
  self.next+=1;let n=self.next;let id=format!("native-{:x}-{:x}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),n);
- let name=if history.is_some(){format!("{kind} (resumed) #{n}")}else{format!("{kind} #{n}")};let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true,receive_left:0};
+ let name=format!("{kind} #{n}");let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true,receive_left:0};
  let grant=(info.kind=="shell").then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
  self.entries.insert(id,Entry{grant,token,info:info.clone(),session,writer:None,history});Ok(json!(info))}
  _=>{let e=self.entries.get_mut(v["id"].as_str().unwrap_or("")).context("Conversation no longer available")?;
