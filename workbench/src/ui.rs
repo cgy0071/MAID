@@ -131,6 +131,12 @@ impl App {
         self.typing=false;
         self.note.clear();
     }
+    fn child_geometry(&self)->Option<(String,(u16,u16))>{
+        if !matches!(self.page,Page::Conversation) || !self.typing || self.scroll!=0{return None}
+        let w=&self.wins[self.window()?];
+        (w.alive && w.external.is_none() && !w.output_unavailable && !self.viewport.is_empty())
+            .then(||(w.id.clone(),w.size))
+    }
 }
 fn themed(enabled:bool,c:Color)->Style{if enabled{Style::default().fg(c)}else{Style::default()}}
 fn fit_label(text: &str, width: usize) -> String {
@@ -1274,15 +1280,15 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 drop(demand);snapshots.thread().unpark();
             }
         }
-        let visible=a.window().filter(|&i|a.wins[i].external.is_none() && a.wins[i].alive)
-            .filter(|_|matches!(a.page,Page::Conversation) || (matches!(a.page,Page::Home) && (!a.compact || a.folded)));
-        let desired=visible.map(|i|{let w=&a.wins[i];(w.id.clone(),w.size)});
+        // Layout belongs to the frontend. ConPTY can repaint and discard rows
+        // during resize, so only the active writer resizes the child at the live edge.
+        let desired=a.child_geometry();
         if observed_geometry!=desired{observed_geometry=desired.clone();settled_since=Instant::now();}
         let same_session=geometry.as_ref().zip(desired.as_ref()).is_some_and(|(old,new):(&(String,(u16,u16)),_)|old.0==new.0);
         // A second frontend may have chosen another size while it held input.
         // Reconcile only a measured mismatch when we own input, not every
         // time the lease changes. Rate-limit while a new snapshot is in flight.
-        let mismatch=a.typing && visible.is_some_and(|i|{
+        let mismatch=desired.is_some() && a.window().is_some_and(|i|{
             let w=&a.wins[i];
             w.screen.as_ref().is_some_and(|p|p.screen().size()!=w.size)
         });
@@ -1590,6 +1596,22 @@ mod tests{
             assert!(matches!(a.page,Page::Conversation) && !a.typing);
             assert_eq!((a.selected,a.scroll),(Node::Window(0),3));
         }
+    }
+    #[test]
+    fn only_a_typing_frontend_at_the_live_edge_resizes_the_child_terminal(){
+        let mut a=test_app();
+        let mut term=Terminal::new(TestBackend::new(120,24)).unwrap();
+        term.draw(|f|{draw(f,&mut a);}).unwrap();
+        assert!(a.child_geometry().is_none());
+        a.page=Page::Conversation;
+        term.backend_mut().resize(48,24);
+        term.draw(|f|{draw(f,&mut a);}).unwrap();
+        assert_eq!(a.viewport.width,46);
+        assert!(a.child_geometry().is_none());
+        a.typing=true;
+        assert_eq!(a.child_geometry(),Some(("test".into(),(a.viewport.height,46))));
+        a.scroll=3;
+        assert!(a.child_geometry().is_none());
     }
     #[test]
     fn unavailable_terminal_labels_the_cached_frame_and_blocks_input(){
