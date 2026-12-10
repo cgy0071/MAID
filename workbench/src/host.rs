@@ -10,13 +10,104 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use crate::session::Session;
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
-use std::{collections::BTreeMap,fs::File,io::{Read,Write},path::Path,sync::{Arc,Mutex,atomic::{AtomicU64,Ordering}},thread,time::Duration};
+use std::{collections::BTreeMap,fs::File,io::{Read,Write},path::Path,sync::{Arc,Mutex,atomic::{AtomicU64,Ordering}},thread,time::{Duration,Instant}};
 
 #[derive(Debug,Clone,Serialize,Deserialize)]
-pub struct Info {pub id:String,pub cwd:String,pub kind:String,pub name:String,pub secretary:bool,pub alive:bool}
+pub struct Info {pub id:String,pub cwd:String,pub kind:String,pub name:String,pub secretary:bool,pub alive:bool,#[serde(default)] pub receive_left:u64}
 #[derive(Debug,Serialize,Deserialize)]
-pub struct Snapshot{pub data:Vec<u8>,pub rows:u16,pub cols:u16,pub scroll:usize,pub generation:u64}
-struct Entry{ready:bool,token:String,info:Info,session:Session,writer:Option<u64>,history:Option<crate::history::Key>}
+pub struct Snapshot{
+    pub data:Vec<u8>,pub rows:u16,pub cols:u16,pub scroll:usize,pub generation:u64,
+    #[serde(default)] pub cursor_position:Option<(u16,u16)>,
+    #[serde(default)] pub hide_cursor:bool,
+    #[serde(default)] pub alternate_screen:bool,
+    #[serde(default)] pub mouse_mode:bool,
+    #[serde(default)] pub max_scroll:Option<usize>,
+}
+struct Entry{grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,history:Option<crate::history::Key>}
+
+fn snapshot_at(parser:&mut vt100::Parser, requested:usize, generation:u64)->Snapshot{
+    parser.set_scrollback(4000);
+    let max_scroll=parser.screen().scrollback();
+    parser.set_scrollback(requested.min(max_scroll));
+    let screen=parser.screen();
+    let (rows,cols)=screen.size();
+    let snapshot=Snapshot{
+        data:screen.contents_formatted(),rows,cols,scroll:screen.scrollback(),generation,
+        cursor_position:Some(screen.cursor_position()),hide_cursor:screen.hide_cursor(),
+        alternate_screen:screen.alternate_screen(),
+        mouse_mode:screen.mouse_protocol_mode()!=vt100::MouseProtocolMode::None,
+        max_scroll:Some(max_scroll),
+    };
+    parser.set_scrollback(0);
+    snapshot
+}
+
+fn wheel_bytes(screen:&vt100::Screen,row:u16,col:u16,up:bool)->Result<Vec<u8>>{
+    let (rows,cols)=screen.size();
+    ensure!(row<rows && col<cols,"Wheel position is outside the terminal");
+    if screen.mouse_protocol_mode()==vt100::MouseProtocolMode::None {
+        ensure!(screen.alternate_screen(),"Terminal no longer accepts wheel navigation");
+        return Ok(vec![0x1b,if screen.application_cursor(){b'O'}else{b'['},if up{b'A'}else{b'B'}]);
+    }
+    let button=if up{64}else{65};
+    match screen.mouse_protocol_encoding(){
+        vt100::MouseProtocolEncoding::Sgr=>Ok(format!("\x1b[<{button};{};{}M",col+1,row+1).into_bytes()),
+        vt100::MouseProtocolEncoding::Default=>{
+            ensure!(col<223 && row<223,"Position exceeds legacy mouse encoding");
+            Ok(vec![0x1b,b'[',b'M',button+32,col as u8+33,row as u8+33])
+        }
+        vt100::MouseProtocolEncoding::Utf8=>{
+            let mut bytes=vec![0x1b,b'[',b'M',button+32];
+            for pos in [col,row] {
+                ensure!(pos<2015,"Position exceeds UTF-8 mouse encoding");
+                bytes.extend_from_slice(char::from_u32(u32::from(pos)+33).unwrap().encode_utf8(&mut [0;4]).as_bytes());
+            }
+            Ok(bytes)
+        }
+    }
+}
+
+struct ReceiveGrant {
+    left: u64,
+    expires: Option<Instant>,
+    explicit: bool,
+    sent: Option<(Instant, u64)>,
+}
+impl ReceiveGrant {
+    fn left(&self, now: Instant) -> u64 {
+        if self.expires.is_none_or(|expiry| now < expiry) { self.left } else { 0 }
+    }
+}
+
+// A receipt may be emitted while the client is still finishing its turn. A
+// changed screen and a known empty prompt are required for subsequent tasks.
+fn followup_prompt(kind: &str, screen: &vt100::Screen) -> bool {
+    let contents = screen.contents();
+    match kind {
+        "dsh" => dsh_editor_visible(&contents),
+        "codex" => {
+            // A full-width border can soft-wrap into the prompt in contents().
+            let rows: Vec<_> = screen.rows(0, screen.size().1).collect();
+            let tail = rows.iter().rev().filter(|s| !s.trim().is_empty()).take(20).collect::<Vec<_>>();
+            tail.iter().any(|s| s.trim() == "› Ask Codex to do anything")
+                && !tail.iter().any(|s| { let line = s.to_ascii_lowercase(); line.contains("esc to interrupt") || line.contains("working (") })
+                && target_hint(kind, &contents).is_none()
+        }
+        "shell" if cfg!(windows) => {
+            let (row, col) = screen.cursor_position();
+            let Some(line) = contents.lines().nth(usize::from(row)) else { return false; };
+            let Some(dir) = line.strip_suffix('>') else { return false; };
+            let path = Path::new(dir);
+            path.is_absolute() && path.is_dir()
+                && ratatui::text::Span::raw(line).width() == usize::from(col)
+        }
+        _ => false,
+    }
+}
+
+pub fn supports_followup(kind: &str) -> bool {
+    matches!(kind, "codex" | "dsh") || (cfg!(windows) && kind == "shell")
+}
 
 // DSH can print a launcher notice well before its interactive editor exists.
 // An explicit Ready is still required; this predicate can only delay delivery.
@@ -64,12 +155,26 @@ const MAX:usize=4*1024*1024;
 fn read_frame(f:&mut File)->Result<Value>{let mut n=[0;4];f.read_exact(&mut n)?;let n=u32::from_le_bytes(n) as usize;ensure!(n<=MAX,"Frame too large");let mut b=vec![0;n];f.read_exact(&mut b)?;Ok(serde_json::from_slice(&b)?)}
 fn send(f:&mut File,v:&Value)->Result<()>{let b=serde_json::to_vec(v)?;ensure!(b.len()<=MAX,"Frame too large");f.write_all(&(b.len() as u32).to_le_bytes())?;f.write_all(&b)?;Ok(())}
 fn dims(v:&Value)->Result<(u16,u16)>{let r=v["rows"].as_u64().unwrap_or(0);let c=v["cols"].as_u64().unwrap_or(0);ensure!((1..=200).contains(&r)&&(1..=500).contains(&c),"Unsupported terminal dimensions");Ok((r as u16,c as u16))}
-fn getinfo(e:&Entry)->Info{Info{alive:e.session.alive(),..e.info.clone()}}
+fn getinfo(e:&Entry)->Info{
+    let alive=e.session.alive();
+    let receive_left=e.grant.as_ref().filter(|g|alive && g.explicit).map_or(0,|g|g.left(Instant::now()));
+    Info{alive,receive_left,..e.info.clone()}
+}
+fn startup_hint(kind: &str, screen: &str) -> Option<&'static str> {
+    let text = screen.to_ascii_lowercase();
+    let has = |s: &str| text.contains(s);
+    match kind {
+        "codex" if has("update available") && has("1. update now") && has("2. skip") => Some("update_available"),
+        "agy" if has("do you trust the contents of this project?") && has("yes, i trust this folder") => Some("project_trust"),
+        "pi" if text.lines().any(|s|s.trim()=="trust project folder?") && has("do not trust (this session only)") => Some("project_trust"),
+        _ => None,
+    }
+}
 // Observations only: never advance the ledger or authorize an action from screen text.
 fn target_hint(kind:&str, screen:&str)->Option<&'static str>{
+    if let Some(h)=startup_hint(kind,screen) {return Some(h)}
     let tail:Vec<_>=screen.lines().rev().filter(|s|!s.trim().is_empty()).take(20).collect();
     let has=|needle:&str| tail.iter().any(|s|s.to_ascii_lowercase().contains(needle));
-    let exact=|needle:&str| tail.iter().any(|s|s.trim().eq_ignore_ascii_case(needle));
     let approval=match kind {
         "agy"=>{
             // Newest first: choices and cancellation belong to the current
@@ -85,7 +190,6 @@ fn target_hint(kind:&str, screen:&str)->Option<&'static str>{
     };
     if kind=="opencode" && has("unknown certificate verification error") {Some("provider_certificate")}
     else if kind=="dsh" && has("no maid window credential in this tool shell") {Some("missing_receipt_credential")}
-    else if kind=="pi" && exact("Trust project folder?") && has("do not trust (this session only)") {Some("project_trust")}
     else if approval {Some("approval_prompt")}
     else if kind=="pi" && tail.iter().any(|s|s.trim_start().to_ascii_lowercase().starts_with("error") && s.contains("model_not_found")) {Some("model_error")}
     else {None}
@@ -133,33 +237,42 @@ impl Hub{
     let Some(db)=&self.db else{return Ok(())};
     for(id,e)in self.entries.iter_mut(){
         if !e.session.alive(){db.execute("UPDATE tasks SET status='failed',failure_reason='target_exited' WHERE to_window=? AND status IN ('queued','sent')",[id])?;continue}
-        if !e.ready || e.writer.is_some(){continue}
+        let now=Instant::now();
+        if e.grant.as_ref().is_some_and(|g|g.left(now)==0) {e.grant=None;}
+        let Some(grant)=e.grant.as_mut() else {continue};
+        if e.writer.is_some() || e.session.submitting(){continue}
         use rusqlite::OptionalExtension;
         let pending:Option<(String,String)>=db.query_row("SELECT task_id,body FROM tasks WHERE to_window=?1 AND status='queued' AND NOT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND status='sent') ORDER BY rowid LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((task,body))=pending{
+            if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {
+                let Ok(p)=e.session.parser.try_lock() else {continue};
+                if startup_hint(&e.info.kind,&p.screen().contents()).is_some(){e.grant=None;continue}
+            }
+            if let Some((sent, generation)) = grant.sent {
+                if now.saturating_duration_since(sent)<Duration::from_secs(1) ||
+                    e.session.generation.load(Ordering::Relaxed)==generation {continue}
+                let Ok(parser)=e.session.parser.try_lock() else {continue};
+                if !followup_prompt(&e.info.kind,parser.screen()) {continue}
+            }
             if e.info.kind=="dsh" {
                 let Ok(p)=e.session.parser.try_lock() else{continue};
                 if !dsh_editor_visible(&p.screen().contents()){continue}
             }
-            // An Enter intended to submit a task must not confirm Pi's trust dialog.
-            if e.info.kind=="pi" {
-                let Ok(p)=e.session.parser.try_lock() else {continue};
-                if target_hint("pi",&p.screen().contents())==Some("project_trust"){e.ready=false;continue}
-            }
             db.execute("UPDATE tasks SET status='sent' WHERE task_id=?",[&task])?;
-            e.ready=false;
+            if grant.left!=u64::MAX {grant.left-=1;}
+            grant.sent=Some((now,e.session.generation.load(Ordering::Relaxed)));
             let delivery=if e.info.kind=="codex"{
                 e.session.prompt(&format!("{body} [MAID task {task}. Use the maid_receipts reply tool exactly once, with task_id {task} and your result as summary.]"))
             }else if e.info.kind=="dsh"{
                 e.session.prompt(&format!("{body} [MAID task {task}. Call the mcp__maid_receipts__reply tool once with task_id {task} and your result as summary.]"))
             }else if e.info.kind=="shell"{
-                e.session.input(format!("{}\r",body.replace("{task_id}",&task)).as_bytes())
+                e.session.submit_task(format!("{}\r",body.replace("{task_id}",&task)).into_bytes(),false)
             }else{
                 let exe=std::env::current_exe()?;
                 let receipt=receipt_command(&e.info.kind,&exe,&task);
                 e.session.prompt(&format!("{body} [MAID task {task}. When finished, {receipt} (replace SUMMARY with your result as one quoted argument).]"))
             };
-            if delivery.is_err(){db.execute("UPDATE tasks SET status='failed',failure_reason='delivery_error' WHERE task_id=?",[task])?;}
+            if delivery.is_err(){e.grant=None;db.execute("UPDATE tasks SET status='failed',failure_reason='delivery_error' WHERE task_id=?",[task])?;}
         }
     }Ok(())
  }
@@ -178,31 +291,58 @@ impl Hub{
      let Some(e)=t["to"].as_str().and_then(|id|self.entries.get(id)) else {continue};
      if t["status"]=="queued" && awaiting.contains(&e.info.id){t["target_hint"]=json!("previous_receipt");continue}
      if t["status"]=="queued" && e.writer.is_some(){t["target_hint"]=json!("input_held");continue}
+     if t["status"]=="queued" && e.grant.as_ref().is_some_and(|g|g.explicit && g.left(Instant::now())>0) {
+         t["receiving"]=json!(true);
+     }
      if !matches!(e.info.kind.as_str(),"codex"|"agy"|"pi"|"opencode"|"dsh") {continue}
-     if t["status"]=="queued" && e.info.kind=="dsh" && e.ready {
+     if t["status"]=="queued" && e.info.kind=="dsh" && e.grant.as_ref().is_some_and(|g|g.left(Instant::now())>0) {
          if e.session.parser.try_lock().ok().is_some_and(|p|!dsh_editor_visible(&p.screen().contents())){t["target_hint"]=json!("waiting_for_editor")}
          continue
      }
-     if t["status"]=="queued" && e.info.kind!="pi" {continue}
+     if t["status"]=="queued" && !matches!(e.info.kind.as_str(),"pi"|"codex"|"agy") {continue}
      let hint=*hints.entry(&e.info.id).or_insert_with(||{
          let parser=e.session.parser.try_lock().ok()?;
          target_hint(&e.info.kind,&parser.screen().contents())
      });
-     if let Some(h)=hint {if t["status"]=="sent" || h=="project_trust" {t["target_hint"]=json!(h)}}
+     if let Some(h)=hint {if t["status"]=="sent" || matches!(h,"project_trust"|"update_available") {t["target_hint"]=json!(h)}}
  }Ok(json!(items))}
  "queue"=>{let src=v["from"].as_str().context("Missing source")?;let dst=v["to"].as_str().context("Missing target")?;
  ensure!(src!=dst && self.entries.contains_key(src),"Select another native conversation");ensure!(self.entries.get(dst).is_some_and(|e|e.session.alive()),"Target is external, closed or unavailable");
  let body=v["body"].as_str().context("Missing task")?;ensure!(!body.trim().is_empty() && body.len()<=16000 && !body.chars().any(char::is_control),"Invalid task text");
  let db=self.db()?;let task:String=db.query_row("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return) VALUES(lower(hex(randomblob(16))),?1,?2,?3,?4) RETURNING task_id",rusqlite::params![src,dst,body,v["auto"].as_bool().unwrap_or(false)],|r|r.get(0))?;
  self.pump()?;Ok(json!(task))}
- "ready"=>{let id=v["id"].as_str().unwrap_or("");
+ "ready"|"receive-grant"=>{let id=v["id"].as_str().unwrap_or("");
+ let (count,minutes)=if op=="ready"{(1,5)}else{
+     let count=v["count"].as_u64().context("Select a task count")?;
+     let minutes=v["minutes"].as_u64().context("Select a time limit")?;
+     ensure!(count<=20 && minutes<=60,"Choose up to 20 tasks and 60 minutes, or a session limit");
+     (count,minutes)
+ };
  let awaiting:bool=self.db()?.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=? AND status='sent')",[id],|r|r.get(0))?;
  ensure!(!awaiting,"Previous task is awaiting a receipt. Ready was not recorded.");
- let e=self.entries.get_mut(id).context("Select native target")?;ensure!(e.session.alive() && e.writer.is_none(),"Window closed or input held");e.ready=true;self.pump()?;Ok(Value::Null)}
+ let e=self.entries.get_mut(id).context("Select native target")?;
+ ensure!(e.session.alive() && e.writer.is_none(),"Window closed or input held");
+ if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {
+     let p=e.session.parser.lock().map_err(|_|anyhow!("Target screen unavailable"))?;
+     if let Some(h)=startup_hint(&e.info.kind,&p.screen().contents()) {
+         e.grant=None;
+         bail!("{}",if h=="update_available" {"Choose Skip in the Codex update menu, then allow the task."} else {"Review project trust in the target window, then allow the task."})
+     }
+ }
+ ensure!(count==1 || supports_followup(&e.info.kind),"This client requires confirmation for each task");
+ e.grant=Some(ReceiveGrant{left:if count==0{u64::MAX}else{count},
+     expires:(minutes!=0).then(||Instant::now()+Duration::from_secs(minutes*60)),explicit:true,sent:None});
+ self.pump()?;Ok(Value::Null)}
+ "receive-stop"=>{let id=v["id"].as_str().context("Select native target")?;
+ let e=self.entries.get_mut(id).context("Select native target")?; e.grant=None; Ok(Value::Null)}
  "reply"=>{let task=v["task"].as_str().context("Missing task")?;let msg=v["summary"].as_str().context("Missing summary")?;ensure!(!msg.trim().is_empty() && msg.len()<=4096 && !msg.chars().any(char::is_control),"Invalid summary");
  let dst:String=self.db()?.query_row("SELECT to_window FROM tasks WHERE task_id=?",[task],|r|r.get(0))?;
  ensure!(self.entries.get(&dst).is_some_and(|e|Some(e.token.as_str())==v["token"].as_str()),"Reply must come from the target window");
- let n=self.db()?.execute("UPDATE tasks SET reply_summary=?1,status='done' WHERE task_id=?2 AND status='sent'",[msg,task])?;ensure!(n==1,"Task is not awaiting a reply");Ok(Value::Null)}
+ let n=self.db()?.execute("UPDATE tasks SET reply_summary=?1,status='done' WHERE task_id=?2 AND status='sent'",[msg,task])?;ensure!(n==1,"Task is not awaiting a reply");
+ if let Some((at,_))=self.entries.get_mut(&dst).and_then(|e|e.grant.as_mut()).and_then(|g|g.sent.as_mut()){
+     *at=Instant::now();
+ }
+ Ok(Value::Null)}
  "list"=>Ok(json!(self.entries.values().map(getinfo).collect::<Vec<_>>())),
  "close"=>{let id=v["id"].as_str().context("Select a conversation")?;
  let entry=self.entries.get(id).context("Conversation no longer available")?;
@@ -228,15 +368,35 @@ impl Hub{
  ensure!(self.entries.len()<256,"Session history limit reached");let (r,c)=dims(&v)?;let token:String=self.db()?.query_row("SELECT lower(hex(randomblob(32)))",[],|r|r.get(0))?;
  let exe=std::env::current_exe()?;let bin=exe.to_string_lossy();let child_path=std::env::join_paths(std::iter::once(exe.parent().unwrap().to_owned()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())))?;let session=Session::spawn_with_args(&cwd,&kind,r,c,v["color"].as_bool(),&[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],args.as_ref().map_or(&[][..],|a|a.as_slice()))?;
  self.next+=1;let n=self.next;let id=format!("native-{:x}-{:x}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),n);
- let name=if history.is_some(){format!("{kind} (resumed) #{n}")}else{format!("{kind} #{n}")};let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true};
- self.entries.insert(id,Entry{ready:info.kind=="shell",token,info:info.clone(),session,writer:None,history});Ok(json!(info))}
+ let name=format!("{kind} #{n}");let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true,receive_left:0};
+ let grant=(info.kind=="shell").then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
+ self.entries.insert(id,Entry{grant,token,info:info.clone(),session,writer:None,history});Ok(json!(info))}
  _=>{let e=self.entries.get_mut(v["id"].as_str().unwrap_or("")).context("Conversation no longer available")?;
  match op{
- "snapshot"=>{let mut p=e.session.parser.lock().map_err(|_|anyhow!("Terminal unavailable"))?;p.set_scrollback(v["scroll"].as_u64().unwrap_or(0).min(4000) as usize);
- let (r,c)=p.screen().size();let s=Snapshot{data:p.screen().contents_formatted(),rows:r,cols:c,scroll:p.screen().scrollback(),generation:e.session.generation.load(Ordering::Relaxed)};p.set_scrollback(0);Ok(json!(s))}
- "acquire"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Input belongs to another window");ensure!(e.session.alive(),"Session has exited");e.writer=Some(conn);Ok(Value::Null)}
+ "snapshot"=>{let mut p=e.session.parser.lock().map_err(|_|anyhow!("Terminal unavailable"))?;
+ let s=snapshot_at(&mut p,v["scroll"].as_u64().unwrap_or(0).min(4000) as usize,e.session.generation.load(Ordering::Relaxed));Ok(json!(s))}
+ "wheel"=>{
+    ensure!(e.writer==Some(conn),"Read only");
+    ensure!(e.session.alive() && !e.session.submitting(),"Terminal unavailable for navigation");
+    let (row,col,up):(u16,u16,bool)=serde_json::from_value(json!([v["row"],v["col"],v["up"]]))?;
+    let parser=e.session.parser.lock().map_err(|_|anyhow!("Terminal unavailable"))?;
+    let bytes=wheel_bytes(parser.screen(),row,col,up)?;
+    e.session.input(&bytes)?;Ok(Value::Null)}
+ "acquire"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Input belongs to another window");ensure!(e.session.alive(),"Session has exited");ensure!(!e.session.submitting(),"A queued task is submitting. Try typing again shortly.");e.writer=Some(conn);Ok(Value::Null)}
  "release"=>{ensure!(e.writer==Some(conn),"No input lease");e.writer=None;Ok(Value::Null)}
- "input"=>{ensure!(e.writer==Some(conn),"Read only");let b:Vec<u8>=serde_json::from_value(v["bytes"].clone())?;ensure!(b.len()<=65536,"Input too large");e.ready=false;e.session.input(&b)?;Ok(Value::Null)}
+ "input"=>{
+    ensure!(e.writer==Some(conn),"Read only");
+    let b:Vec<u8>=serde_json::from_value(v["bytes"].clone())?;
+    ensure!(b.len()<=65536,"Input too large");
+    let approval_key = matches!(b.as_slice(), b"\r" | b"\x1b[A" | b"\x1b[B");
+    let reviewing = approval_key && e.info.kind=="codex" &&
+        e.grant.as_ref().is_some_and(|g|g.explicit && g.sent.is_some()) &&
+        self.db.as_ref().is_some_and(|db|db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=? AND status='sent')",
+            [&e.info.id], |r|r.get::<_,bool>(0)).unwrap_or(false)) &&
+        e.session.parser.lock().is_ok_and(|p|target_hint("codex",&p.screen().contents())==Some("approval_prompt"));
+    if !reviewing {e.grant=None;}
+    e.session.input(&b)?;Ok(Value::Null)}
  "resize"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Size belongs to another window");let (r,c)=dims(&v)?;e.session.resize(r,c)?;Ok(Value::Null)}
  _=>bail!("Unknown host operation")}}}}
  fn detach(&mut self,id:u64){for e in self.entries.values_mut(){if e.writer==Some(id){e.writer=None;}}}
@@ -304,9 +464,15 @@ impl Host{
  pub fn acquire(&self,id:&str)->Result<()>{self.rpc(json!({"op":"acquire","id":id}))?;Ok(())}
  pub fn release(&self,id:&str)->Result<()>{self.rpc(json!({"op":"release","id":id}))?;Ok(())}
  pub fn input(&self,id:&str,bytes:&[u8])->Result<()>{self.rpc(json!({"op":"input","id":id,"bytes":bytes}))?;Ok(())}
+ /// Coordinates are zero-based within the child viewport. The host rechecks the
+ /// lease and terminal mode when consuming the event.
+ pub fn wheel(&self,id:&str,row:u16,col:u16,up:bool)->Result<()>{
+    self.rpc(json!({"op":"wheel","id":id,"row":row,"col":col,"up":up}))?;Ok(())
+ }
  pub fn queue(&self,src:&str,dst:&str,body:&str,auto:bool)->Result<String>{Ok(serde_json::from_value(self.rpc(json!({"op":"queue","from":src,"to":dst,"body":body,"auto":auto}))?)?)}
  pub fn tasks(&self)->Result<Vec<Value>>{Ok(serde_json::from_value(self.rpc(json!({"op":"tasks"}))?)?)}
- pub fn ready(&self,id:&str)->Result<()>{self.rpc(json!({"op":"ready","id":id}))?;Ok(())}
+ pub fn receive(&self,id:&str,count:u64,minutes:u64)->Result<()>{ensure!(!self.skew,SKEW_NOTE);self.rpc(json!({"op":"receive-grant","id":id,"count":count,"minutes":minutes}))?;Ok(())}
+ pub fn stop_receiving(&self,id:&str)->Result<()>{ensure!(!self.skew,SKEW_NOTE);self.rpc(json!({"op":"receive-stop","id":id}))?;Ok(())}
  pub fn reply(&self,id:&str,msg:&str,token:&str)->Result<()>{self.rpc(json!({"op":"reply","task":id,"summary":msg,"token":token}))?;Ok(())}
  pub fn task(&self,id:&str,text:&str)->Result<()>{
     ensure!(!text.trim().is_empty() && text.len()<=16000 && !text.chars().any(char::is_control),"Task must be one printable message (up to 16000 bytes)");
@@ -402,6 +568,155 @@ mod pipe{ use super::*;pub fn name(_: &Path)->Result<String>{bail!("Native host 
 #[cfg(all(test,windows))]
 mod tests {
  use super::*;
+ #[test]
+ fn snapshots_preserve_cursor_modes_and_bound_history() -> Result<()> {
+    let mut p=vt100::Parser::new(3,12,20);
+    p.process(b"1\r\n2\r\n3\r\n4\r\n5");
+    let history=snapshot_at(&mut p,usize::MAX,7);
+    assert_eq!((history.scroll,history.max_scroll),(2,Some(2)));
+    assert_eq!(p.screen().scrollback(),0);
+    p.process(b"\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[2;7H");
+    let s=snapshot_at(&mut p,0,8);
+    assert_eq!(s.cursor_position,Some((1,6)));
+    assert!(s.hide_cursor && s.mouse_mode && s.alternate_screen);
+    p.process(b"\x1b[?25h\x1b[?1000l\x1b[?1049l");
+    let s=snapshot_at(&mut p,0,9);
+    assert!(!s.hide_cursor && !s.mouse_mode && !s.alternate_screen);
+    let legacy:Snapshot=serde_json::from_value(json!({"data":[],"rows":3,"cols":12,"scroll":0,"generation":2}))?;
+    assert_eq!((legacy.cursor_position,legacy.max_scroll),(None,None));
+    Ok(())
+ }
+ #[test]
+ fn wheel_uses_child_coordinates_modes_and_lease() -> Result<()> {
+    let mut p=vt100::Parser::new(24,300,20);
+    assert!(wheel_bytes(p.screen(),1,2,true).is_err());
+    p.process(b"\x1b[?1049h");
+    assert_eq!(wheel_bytes(p.screen(),1,2,true)?,b"\x1b[A");
+    p.process(b"\x1b[?1h");
+    assert_eq!(wheel_bytes(p.screen(),1,2,false)?,b"\x1bOB");
+    p.process(b"\x1b[?1000h");
+    assert_eq!(wheel_bytes(p.screen(),1,2,false)?,b"\x1b[Ma#\x22");
+    assert!(wheel_bytes(p.screen(),1,230,true).is_err());
+    p.process(b"\x1b[?1005h");
+    assert_eq!(wheel_bytes(p.screen(),1,230,true)?,b"\x1b[M\x60\xc4\x87\x22");
+    p.process(b"\x1b[?1006h");
+    assert_eq!(wheel_bytes(p.screen(),1,230,true)?,b"\x1b[<64;231;2M");
+    assert!(wheel_bytes(p.screen(),24,2,true).is_err());
+    let mut hub=Hub{db:Some(rusqlite::Connection::open_in_memory()?),..Default::default()};
+    let a=hub.op(1,json!({"op":"create","kind":"shell","cwd":std::env::temp_dir(),"rows":12,"cols":60}))?;
+    let id=a["id"].as_str().unwrap();
+    let wheel=json!({"op":"wheel","id":id,"row":1,"col":2,"up":true});
+    assert!(hub.op(1,wheel.clone()).is_err());
+    hub.op(1,json!({"op":"acquire","id":id}))?;
+    let e=hub.entries.get_mut(id).unwrap();
+    e.grant=Some(ReceiveGrant{left:8,expires:None,explicit:true,sent:None});
+    e.session.parser.lock().unwrap().process(b"\x1b[?1000h\x1b[?1006h");
+    assert!(hub.op(2,wheel.clone()).is_err());
+    hub.op(1,wheel.clone())?;
+    assert_eq!(hub.entries[id].grant.as_ref().unwrap().left,8);
+    hub.entries[id].session.parser.lock().unwrap().process(b"\x1b[?1000l");
+    assert!(hub.op(1,wheel).is_err());
+    Ok(())
+ }
+ #[test]
+ fn codex_idle_prompt_after_soft_wrapped_border() {
+    let mut p=vt100::Parser::new(12,40,0);
+    p.process(format!("{}› Ask Codex to do anything","─".repeat(40)).as_bytes());
+    assert!(p.screen().contents().contains("─›"));
+    assert!(followup_prompt("codex",p.screen()));
+    p.process(b" draft");
+    assert!(!followup_prompt("codex",p.screen()));
+ }
+ #[test]
+ fn receiving_limits_serialize_tasks_and_stop_without_draining() -> Result<()> {
+    let dir=std::env::temp_dir().join(format!("maid-receive-grant-{}",std::process::id()));
+    std::fs::create_dir(&dir)?;
+    let db=rusqlite::Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE tasks(task_id TEXT PRIMARY KEY,from_window TEXT NOT NULL,to_window TEXT NOT NULL,body TEXT NOT NULL,auto_return INTEGER NOT NULL,status TEXT DEFAULT 'queued',reply_summary TEXT DEFAULT '',failure_reason TEXT DEFAULT '')")?;
+    let mut h=Hub{db:Some(db),state:dir.display().to_string(),..Default::default()};
+    let a=h.op(1,json!({"op":"create","kind":"shell","cwd":dir,"rows":16,"cols":120}))?;
+    let b=h.op(1,json!({"op":"create","kind":"shell","cwd":dir,"rows":16,"cols":120}))?;
+    let (src,dst)=(a["id"].as_str().unwrap(),b["id"].as_str().unwrap());
+    let token=h.entries[dst].token.clone();
+    let status=|h:&Hub,task:&Value|->Result<String>{Ok(h.db()?.query_row("SELECT status FROM tasks WHERE task_id=?",[task.as_str().unwrap()],|r|r.get(0))?)};
+    let wait=|h:&mut Hub,task:&Value|->Result<()>{
+        let end=Instant::now()+Duration::from_secs(6);
+        while Instant::now()<end {
+            h.pump()?;
+            if status(h,task)?=="sent"{return Ok(())}
+            thread::sleep(Duration::from_millis(40));
+        }
+        bail!("Task did not leave the queue");
+    };
+    h.op(1,json!({"op":"receive-stop","id":dst}))?;
+    for (kind, dialog, hint) in [
+        ("codex","Update available!\r\n1. Update now\r\n2. Skip","update_available"),
+        ("agy","Do you trust the contents of this project?\r\nYes, I trust this folder","project_trust"),
+    ] {
+        h.entries.get_mut(dst).unwrap().info.kind=kind.into();
+        let screen = h.entries[dst].session.parser.clone();
+        screen.lock().unwrap().process(b"\x1b[2J\x1b[H");
+        h.op(1,json!({"op":"ready","id":dst}))?;
+        screen.lock().unwrap().process(dialog.as_bytes());
+        let task=h.op(1,json!({"op":"queue","from":src,"to":dst,"body":"echo guard"}))?;
+        assert_eq!(status(&h,&task)?,"queued");
+        assert!(h.entries[dst].grant.is_none());
+        for op in ["ready","receive-grant"] {
+            assert!(h.op(1,json!({"op":op,"id":dst,"count":1,"minutes":5})).is_err());
+        }
+        let rows=h.op(1,json!({"op":"tasks"}))?;
+        assert!(rows.as_array().unwrap().iter().any(|r|r["task_id"]==task && r["target_hint"]==hint));
+        h.db()?.execute("DELETE FROM tasks WHERE task_id=?", [task.as_str().unwrap()])?;
+        screen.lock().unwrap().process(b"\x1b[2J\x1b[H");
+        assert_eq!(target_hint(kind,"editor ready"),None);
+    }
+    h.entries.get_mut(dst).unwrap().info.kind="shell".into();
+    let mut tasks=Vec::new();
+    for body in ["echo FIRST", "echo SECOND", "echo THIRD", "echo FOURTH", "echo FIFTH"] {
+        tasks.push(h.op(1,json!({"op":"queue","from":src,"to":dst,"body":body}))?);
+    }
+    h.op(1,json!({"op":"receive-grant","id":dst,"count":2,"minutes":5}))?;
+    assert_eq!(status(&h,&tasks[0])?,"sent");
+    h.pump()?;
+    assert_eq!(status(&h,&tasks[1])?,"queued");
+    assert!(h.op(1,json!({"op":"reply","task":tasks[0],"summary":"first","token":"bad"})).is_err());
+    assert_eq!(status(&h,&tasks[0])?,"sent");
+    h.op(1,json!({"op":"reply","task":tasks[0],"summary":"first","token":token}))?;
+    h.pump()?;
+    assert_eq!(status(&h,&tasks[1])?,"queued");
+    wait(&mut h,&tasks[1])?;
+    h.op(1,json!({"op":"reply","task":tasks[1],"summary":"second","token":token}))?;
+    h.pump()?;
+    assert_eq!(status(&h,&tasks[2])?,"queued");
+    h.op(1,json!({"op":"receive-grant","id":dst,"count":0,"minutes":0}))?;
+    assert_eq!(getinfo(&h.entries[dst]).receive_left,u64::MAX);
+    h.op(1,json!({"op":"reply","task":tasks[2],"summary":"third","token":token}))?;
+    wait(&mut h,&tasks[3])?;
+    h.op(2,json!({"op":"receive-stop","id":dst}))?;
+    h.op(1,json!({"op":"reply","task":tasks[3],"summary":"fourth","token":token}))?;
+    assert_eq!(getinfo(&h.entries[dst]).receive_left,0);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while h.entries[dst].session.submitting() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!h.entries[dst].session.submitting());
+    h.op(2,json!({"op":"acquire","id":dst}))?;
+    assert!(h.op(1,json!({"op":"receive-grant","id":dst,"count":0,"minutes":0})).is_err());
+    h.op(2,json!({"op":"release","id":dst}))?;
+    // Inject a past deadline without waiting a minute. The queued item remains intact.
+    h.entries.get_mut(dst).unwrap().grant=Some(ReceiveGrant{left:3,expires:Some(Instant::now()),explicit:true,sent:None});
+    h.pump()?;
+    assert_eq!(getinfo(&h.entries[dst]).receive_left,0);
+    assert_eq!(status(&h,&tasks[4])?,"queued");
+    drop(h);
+    // ConPTY can hold the child cwd briefly after the job exits.
+    for _ in 0..40 {
+        if std::fs::remove_dir(&dir).is_ok() {return Ok(())}
+        thread::sleep(Duration::from_millis(25));
+    }
+    std::fs::remove_dir(dir).context("Clean up the isolated shell fixture")
+ }
+
  #[test] fn abandoned_client_before_accept_keeps_next_connection_usable(){
     let name=format!(r"\\.\pipe\MAID-abandoned-test-{}",std::process::id());
     let first=pipe::listener(&name,true).unwrap();

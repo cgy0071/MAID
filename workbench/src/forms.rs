@@ -2,7 +2,7 @@
 use super::*;
 
 struct Row { line:Line<'static>, hits:Vec<(u16,u16,Click)>, focus:bool, style:Style }
-struct Body { rows:Vec<Row>, width:u16, color:bool }
+struct Body { caret:Option<(usize,u16)>, carets:[usize;5], rows:Vec<Row>, width:u16, color:bool }
 impl Body {
     fn row(&mut self,line:Line<'static>,focus:bool,style:Style,hit:Option<Click>){
         self.rows.push(Row{line,hits:hit.map(|h|vec![(0,self.width,h)]).unwrap_or_default(),focus,style});
@@ -17,19 +17,42 @@ impl Body {
             self.row(Line::from(format!("{} {line}",if on && i==0{">"}else{" "})),on,if on{self.active()}else{themed(self.color,Color::White)},hit);
         }
     }
+    fn target(&mut self,a:&App,id:Option<&str>,fallback:&str,on:bool,hit:Click){
+        self.label("To");
+        let width=usize::from(self.width.saturating_sub(2));
+        let mut line=id.and_then(|id|target_label(a,id,width))
+            .unwrap_or_else(||Line::from(fit_label(fallback,width)));
+        line.spans.insert(0,Span::raw(if on {"> "} else {"  "}));
+        self.row(line,on,if on{self.active()}else{themed(self.color,Color::White)},Some(hit));
+    }
     fn input(&mut self,label:&str,value:&str,hint:&str,on:bool,hit:Option<Click>,height:usize){
         self.label(label);
         let base=if on{self.active()}else if self.color{Style::default().bg(Color::Rgb(18,26,33))}else{Style::default()};
-        let cursor_width=u16::from(on && value.is_empty());
-        let lines=wrap(&if value.is_empty(){hint.into()}else{format!("{value}{}",if on{"▏"}else{""})},self.width.saturating_sub(2+cursor_width).max(1));
+        let width=self.width.saturating_sub(2).max(1);
+        let mut lines=wrap(if value.is_empty(){hint}else{value},width);
         let height=if value.is_empty() && self.width>=30{height.max(lines.len())}else{height};
-        let start=if on && !value.is_empty(){lines.len().saturating_sub(height)}else{0};
+        let field=match hit {Some(Click::Message)=>0,Some(Click::Field(i))=>1+i,_=>4};
+        let at=self.carets[field].min(value.len());
+        let (mut row,mut col)=(0,0);
+        if on && !value.is_empty() {
+            let mut offset=0;
+            for (i,line) in lines.iter().enumerate() {
+                let end=offset+line.len();
+                if at<end || i+1==lines.len() || value.as_bytes().get(end)==Some(&b'\n') && at==end {
+                    row=i;col=Span::raw(&line[..at.saturating_sub(offset).min(line.len())]).width() as u16;
+                    break
+                }
+                offset=end+usize::from(value.as_bytes().get(end)==Some(&b'\n'));
+            }
+            if col>=width {row+=1;col=0;if row==lines.len(){lines.push(String::new());}}
+        }
+        let start=if on{(row+1).saturating_sub(height)}else{0};
         for i in 0..height{
             let prefix=if on && i==0{"▸ "}else{"│ "};
             let content=lines.get(start+i).map(String::as_str).unwrap_or("");
-            let cursor=if on && value.is_empty() && i==0{"▏"}else{""};
             let style=if value.is_empty(){self.muted()}else{themed(self.color,Color::White)};
-            self.row(Line::from(vec![Span::raw(format!("{prefix}{cursor}")),Span::styled(content.to_owned(),style)]),on,base,hit);
+            if on && start+i==row && col+2<self.width {self.caret=Some((self.rows.len(),col+2));}
+            self.row(Line::from(vec![Span::raw(prefix),Span::styled(content.to_owned(),style)]),on,base,hit);
         }
     }
     fn chips(&mut self,items:&[(&str,Click,bool)]){
@@ -64,11 +87,11 @@ fn wrap(s:&str,w:u16)->Vec<String>{
 pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
     let pad=if r.width>=42{2}else{0};
     let area=Rect::new(r.x+pad,r.y,r.width.saturating_sub(2*pad),r.height);
-    let mut b=Body{rows:vec![],width:area.width,color:a.color};
+    let mut b=Body{caret:None,carets:a.carets,rows:vec![],width:area.width,color:a.color};
     let editing=!a.save_focus;
     let (title,submit,primary)=match &a.page{
         Page::Send(_,dst,msg,j)=>{
-            b.value("To",&destination(a,dst),*j==0,Some(Click::Target));b.gap();
+            b.target(a,Some(dst),"No available window",*j==0,Click::Target);b.gap();
             b.input("Message",msg,"e.g. Run checks and reply: maid reply {task_id} <summary>",*j==1,Some(Click::Message),usize::from(area.height.saturating_sub(13).clamp(1,5)));
             let labels=if area.width<25{("[Task]","[Handoff]")}else{("[Use task]","[Use handoff]")};
             b.chips(&[(labels.0,Click::ImportTask,*j==2),(labels.1,Click::ImportNote,*j==3)]);b.gap();
@@ -91,8 +114,8 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
             }b.gap();
             if let Page::Transfer(j)=&a.page{
                 let targets=a.window().map(|i|a.targets(i)).unwrap_or_default();
-                let to=targets.get(*j).map(|&i|destination(a,&a.wins[i].id)).unwrap_or_else(||"No existing target".into());
-                b.value("To",&to,editing,Some(Click::Field(0)));b.chips(&[("[New target]",Click::NewTarget,false)]);
+                let to=targets.get(*j).map(|&i|a.wins[i].id.as_str());
+                b.target(a,to,"No existing target",editing,Click::Field(0));b.chips(&[("[New target]",Click::NewTarget,false)]);
                 ("Transfer role","Transfer",a.save_focus)
             }else if let Page::TransferNew(p,c,client)=&a.page{
                 b.value("Project",&a.projects[*p].0,editing && !client,Some(Click::Field(0)));b.gap();
@@ -122,9 +145,11 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
     // Keep the field label only if a row remains after the focused content.
     let anchor=if last-first+1<room{first.saturating_sub(1)}else{last};
     let start=(last+1).saturating_sub(room).min(anchor).min(b.rows.len().saturating_sub(room));
+    let start=if let Some((row,_))=b.caret {start.min(row).max((row+1).saturating_sub(room))}else{start};
     for (i,row) in b.rows.iter().skip(start).take(room).enumerate(){
         let y=body_y+i as u16;
         f.render_widget(Paragraph::new(row.line.clone()).style(row.style),Rect::new(area.x,y,area.width,1));
+        if let Some((index,col))=b.caret {if index==start+i {f.set_cursor_position((area.x+col,y));}}
         for &(x,w,h) in &row.hits{a.buttons.push((Rect::new(area.x+x,y,w,1),h));}
     }
     let mut x=area.x;

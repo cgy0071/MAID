@@ -13,7 +13,12 @@ fn geometry(rows: u16, cols: u16) -> PtySize {
 }
 
 /// Only this process's terminals are managed. No enumeration or attachment to external windows.
-enum Input { Raw(Vec<u8>), Prompt(Vec<u8>) }
+use std::sync::atomic::{AtomicBool, Ordering};
+enum Input { Raw(Vec<u8>), Task(Vec<u8>, bool, PendingSubmit) }
+struct PendingSubmit(Arc<AtomicBool>);
+impl Drop for PendingSubmit {
+    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+}
 struct ReceiptOverlay(std::path::PathBuf);
 impl Drop for ReceiptOverlay {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
 impl ReceiptOverlay {
@@ -35,6 +40,7 @@ pub struct Session {
     master: Box<dyn MasterPty + Send>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     tx: SyncSender<Input>,
+    submitting: Arc<AtomicBool>,
     _receipt_overlay: Option<ReceiptOverlay>,
     #[cfg(windows)]
     job: Option<job::Job>,
@@ -113,7 +119,7 @@ impl Session {
         let (tx, rx) = mpsc::sync_channel::<Input>(128);
         // The guard owns the child before we attempt to create fallible threads.
         let session = Self {
-            parser, generation, master: pair.master, child: Mutex::new(child), tx, _receipt_overlay:receipt_overlay,
+            parser, generation, master: pair.master, child: Mutex::new(child), tx, submitting:Arc::new(AtomicBool::new(false)), _receipt_overlay:receipt_overlay,
             #[cfg(windows)]
             job,
         };
@@ -135,7 +141,10 @@ impl Session {
         })?;
         thread::Builder::new().name("maid-pty-input".into()).spawn(move || {
             while let Ok(chunk) = rx.recv() {
-                let (bytes,submit)=match chunk {Input::Raw(bytes)=>(bytes,false),Input::Prompt(bytes)=>(bytes,true)};
+                let (bytes,submit,_pending)=match chunk {
+                    Input::Raw(bytes)=>(bytes,false,None),
+                    Input::Task(bytes,submit,pending)=>(bytes,submit,Some(pending)),
+                };
                 if writer.write_all(&bytes).and_then(|_| writer.flush()).is_err() { break; }
                 if submit {
                     // Burst-aware clients treat Enter in the text burst as a pasted newline.
@@ -177,8 +186,15 @@ impl Session {
         let parser=self.parser.lock().map_err(|_|anyhow!("Terminal state unavailable"))?;
         let bytes=prompt_frame(text, parser.screen().bracketed_paste())?;
         drop(parser);
-        self.enqueue(Input::Prompt(bytes))
+        self.submit_task(bytes,true)
     }
+
+    pub fn submit_task(&self, bytes:Vec<u8>, separate_enter:bool)->Result<()> {
+        ensure!(!self.submitting.swap(true,Ordering::AcqRel),"Task delivery is still submitting");
+        self.enqueue(Input::Task(bytes,separate_enter,PendingSubmit(self.submitting.clone())))
+    }
+
+    pub fn submitting(&self)->bool {self.submitting.load(Ordering::Acquire)}
 
     fn enqueue(&self, input:Input)->Result<()> {
         if !self.alive() { anyhow::bail!("Session has exited"); }
