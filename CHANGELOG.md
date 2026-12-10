@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.2 - Refresh saved conversations
+
+- Press R or click Refresh to recheck saved conversations and external windows while keeping the same selection when available.
+- Resume now reports when a client session lock cannot be checked.
+
 ## v0.5.1 - Workbench navigation and queue controls
 
 - Drag the divider to resize the sidebar. Assigned roles appear in session lists and target selectors.
