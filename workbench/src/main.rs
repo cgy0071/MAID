@@ -121,11 +121,11 @@ fn main() -> Result<()> {
         Some("--m2-probe-phase") => m2_probe::phase(&args.next().unwrap_or_default(), std::path::Path::new(&args.next().ok_or_else(||anyhow::anyhow!("Missing state directory"))?)),
         Some("--retire-idle-host") => {
             let state = args.next().context("Missing host state directory")?;
-            let h = host::Host::negotiated_existing(std::path::Path::new(&state))?;
+            let state = std::path::Path::new(&state);
+            let h = host::Host::negotiated_existing(state)?;
             if h.skew {
-                let count = h.list()?.iter().filter(|w| w.alive).count();
-                if count == 0 { h.stop_if_idle()?; println!("Retired idle host."); }
-                else { println!("Kept {count} live conversation(s) on the previous host."); }
+                if h.retire_if_safe(state, &h.list()?)? { println!("Retired idle host."); }
+                else { println!("Kept the previous host: it still has live conversations or unfinished tasks."); }
             }
             Ok(())
         },

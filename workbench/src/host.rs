@@ -25,6 +25,32 @@ pub struct Snapshot{
 }
 struct Entry{grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,history:Option<crate::history::Key>}
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UpgradeBlocker {
+    LegacyHostNoCheckpoint,
+    InputHeld,
+    InputInFlight,
+    UnfinishedTask,
+    UnsupportedClient,
+    NoBoundHistory,
+    AwaitingClientCheckpoint,
+}
+
+impl UpgradeBlocker {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::LegacyHostNoCheckpoint => "This older host cannot verify or restore session checkpoints. Close its sessions before upgrading.",
+            Self::InputHeld => "Input is in use.",
+            Self::InputInFlight => "The client is receiving input.",
+            Self::UnfinishedTask => "A task is queued or awaiting a reply.",
+            Self::UnsupportedClient => "This client must exit before the host can switch.",
+            Self::NoBoundHistory => "The live window has no bound saved conversation.",
+            Self::AwaitingClientCheckpoint => "The client has not confirmed a safe restart.",
+        }
+    }
+}
+
 fn snapshot_at(parser:&mut vt100::Parser, requested:usize, generation:u64)->Snapshot{
     parser.set_scrollback(4000);
     let max_scroll=parser.screen().scrollback();
@@ -233,6 +259,51 @@ fn receipt_paths_are_quoted_for_the_target_shell() {
 
 impl Hub{
  fn db(&self)->Result<&rusqlite::Connection>{self.db.as_ref().context("Task registry unavailable")}
+ fn upgrade_blockers(&self) -> Result<BTreeMap<String, UpgradeBlocker>> {
+    use UpgradeBlocker::*;
+    let mut tasks = self.db()?.prepare(
+        "SELECT from_window, to_window FROM tasks WHERE status IN ('queued','sent')"
+    )?;
+    let mut unfinished = std::collections::HashSet::new();
+    for task in tasks.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (source, destination) = task?;
+        unfinished.extend([source, destination]);
+    }
+    let mut blockers = BTreeMap::new();
+    for (id, entry) in &self.entries {
+        let reason = if entry.writer.is_some() {
+            Some(InputHeld)
+        } else if entry.session.submitting() {
+            Some(InputInFlight)
+        } else if unfinished.contains(id) {
+            Some(UnfinishedTask)
+        } else if !entry.session.alive() {
+            None
+        } else if !matches!(entry.info.kind.as_str(), "codex" | "claude" | "agy") {
+            Some(UnsupportedClient)
+        } else if entry.history.is_none() {
+            Some(NoBoundHistory)
+        } else {
+            Some(AwaitingClientCheckpoint)
+        };
+        if let Some(reason) = reason { blockers.insert(id.clone(), reason); }
+    }
+    // Keep unresolved ledger work visible even if its client process exited.
+    for id in unfinished {
+        blockers.entry(id).or_insert(UnfinishedTask);
+    }
+    Ok(blockers)
+ }
+ fn can_stop_if_idle(&self) -> Result<bool> {
+    if self.entries.values().any(|entry| entry.session.alive() || entry.writer.is_some() || entry.session.submitting()) {
+        return Ok(false);
+    }
+    let has_unfinished: bool = self.db()?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','sent'))",
+        [], |row| row.get(0)
+    )?;
+    Ok(!has_unfinished)
+ }
  fn pump(&mut self)->Result<()>{
     let Some(db)=&self.db else{return Ok(())};
     for(id,e)in self.entries.iter_mut(){
@@ -279,6 +350,9 @@ impl Hub{
  fn op(&mut self,conn:u64,v:Value)->Result<Value>{
  let op=v["op"].as_str().unwrap_or("");
  match op{
+ #[cfg(test)]
+ "upgrade-blockers" if std::env::var_os("MAID_OLD_PROTOCOL_FIXTURE").is_some()=>bail!("Unknown host operation"),
+ "upgrade-blockers"=>Ok(serde_json::to_value(self.upgrade_blockers()?)?),
  "tasks"=>{let mut query=self.db()?.prepare("SELECT task_id,from_window,to_window,auto_return,status,reply_summary,failure_reason FROM tasks ORDER BY rowid DESC LIMIT 256")?;
  let mut items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?,"failure_reason":r.get::<_,String>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
  // All tasks for a window observe the same frame in this response. Never retain
@@ -403,19 +477,23 @@ impl Hub{
 }
 
 const BUILD:&str=env!("MAID_BUILD");
-pub struct Host{ pipe:Mutex<File>, pub(crate) skew:bool }
-const SKEW_NOTE:&str="Update ready. MAID will switch automatically when the previous host has no live conversations.";
+const HOST_BUILD:&str=env!("MAID_HOST_BUILD");
+pub struct Host{ pipe:Mutex<File>, pub(crate) skew:bool, legacy_protocol:bool }
+const SKEW_NOTE:&str="Update ready. The previous host can switch only after conversations, input leases, and unfinished tasks are clear.";
 impl Host { pub fn warning(&self)->Option<&'static str>{self.skew.then_some(SKEW_NOTE)} }
 impl Host{
- #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{skew:false,pipe:Mutex::new(File::open(std::env::current_exe().unwrap()).unwrap())}}
+ #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{skew:false,legacy_protocol:false,pipe:Mutex::new(File::open(std::env::current_exe().unwrap()).unwrap())}}
  // The pipe identifies the state directory, not protocol compatibility.
  pub(crate) fn negotiated_existing(state:&Path)->Result<Self>{Self::negotiated(pipe::open(&pipe::name(state)?)?)}
  fn negotiated(f:File)->Result<Self>{
-    let mut host=Self{skew:false,pipe:Mutex::new(f)};
+    let mut host=Self{skew:false,legacy_protocol:false,pipe:Mutex::new(f)};
     let hello=host.rpc(json!({"op":"hello","protocol":1})).context("Session host handshake failed")?;
     ensure!(hello["service"]=="maid.sessions" && hello["protocol"]==1 && hello["ready"]==true,
         "Incompatible session host; existing conversations were left open");
-    host.skew=hello["build"].as_str()!=Some(BUILD);
+    host.legacy_protocol=hello["host_build"].as_str().is_none();
+    // A package version alone cannot identify the background-host build. Old
+    // binaries from the same semver release are still potentially different.
+    host.skew=hello["host_build"].as_str().map_or(true,|build|build!=HOST_BUILD);
     Ok(host)
  }
  pub fn connect(state:&Path)->Result<Self>{
@@ -458,7 +536,7 @@ impl Host{
                         }
                         Err(e)=>return Err(e)
                     };
-                    if rows.iter().all(|w|!w.alive) && host.stop_if_idle().is_ok(){
+                    if rows.iter().all(|w|!w.alive) && host.retire_if_safe(state,&rows).unwrap_or(false){
                        retiring=true; drop(host);thread::sleep(Duration::from_millis(25));continue
                     }
                 }
@@ -482,6 +560,22 @@ impl Host{
  }
  fn rpc(&self,v:Value)->Result<Value>{let mut f=self.pipe.lock().map_err(|_|anyhow!("Host connection unavailable"))?;send(&mut f,&v)?;let r=read_frame(&mut f)?;if let Some(e)=r["error"].as_str(){bail!("{e}")} Ok(r["ok"].clone())}
  pub fn list(&self)->Result<Vec<Info>>{Ok(serde_json::from_value(self.rpc(json!({"op":"list"}))?)?)}
+ pub(crate) fn upgrade_blockers(&self) -> Result<BTreeMap<String, UpgradeBlocker>> {
+    if self.legacy_protocol {
+            // Older hosts do not expose lease, task, or resume-ID checkpoint data.
+            // Never infer that their live children are safe to close.
+            let mut blockers=self.list()?.into_iter().filter(|item| item.alive)
+                .map(|item| (item.id, UpgradeBlocker::LegacyHostNoCheckpoint)).collect::<BTreeMap<_,_>>();
+            for task in self.tasks()? {
+                if !matches!(task["status"].as_str(),Some("queued"|"sent")){continue}
+                for field in ["from","to"] {
+                    if let Some(id)=task[field].as_str(){blockers.insert(id.to_owned(),UpgradeBlocker::UnfinishedTask);}
+                }
+            }
+            return Ok(blockers);
+    }
+    Ok(serde_json::from_value(self.rpc(json!({"op":"upgrade-blockers"}))?)?)
+ }
  pub fn create(&self,cwd:&Path,kind:&str,secretary:bool,rows:u16,cols:u16)->Result<Info>{ensure!(!self.skew,SKEW_NOTE);Ok(serde_json::from_value(self.rpc(json!({"op":"create","color":std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"kind":kind,"secretary":secretary,"rows":rows,"cols":cols}))?)?)}
  pub fn resume(&self,cwd:&Path,key:&crate::history::Key,rows:u16,cols:u16)->Result<Info>{ensure!(!self.skew,SKEW_NOTE);Ok(serde_json::from_value(self.rpc(json!({"op":"resume","color":std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"history":key,"rows":rows,"cols":cols}))?)?)}
  pub fn acquire(&self,id:&str)->Result<()>{self.rpc(json!({"op":"acquire","id":id}))?;Ok(())}
@@ -510,10 +604,39 @@ impl Host{
  pub fn snapshot(&self,id:&str,scroll:usize)->Result<Snapshot>{Ok(serde_json::from_value(self.rpc(json!({"op":"snapshot","id":id,"scroll":scroll}))?)?)}
  pub fn close(&self,id:&str)->Result<()>{self.rpc(json!({"op":"close","id":id}))?;Ok(())}
  pub fn stop_if_idle(&self)->Result<()>{self.rpc(json!({"op":"stop-if-idle"}))?;Ok(())}
+ pub(crate) fn retire_if_safe(&self,state:&Path,rows:&[Info])->Result<bool>{
+    if rows.iter().any(|row|row.alive){return Ok(false)}
+    if self.legacy_protocol && legacy_host_has_pending_tasks(state)?{return Ok(false)}
+    self.stop_if_idle()?;
+    Ok(true)
+ }
+}
+
+fn legacy_host_has_pending_tasks(state:&Path)->Result<bool>{
+    let path=state.join("window-tasks.sqlite3");
+    ensure!(path.is_file(),"Cannot verify legacy host task ledger; leaving the host untouched");
+    let db=rusqlite::Connection::open_with_flags(&path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
+    let has_table:bool=db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks')",
+        [],|row|row.get(0)
+    )?;
+    ensure!(has_table,"Cannot verify legacy host task ledger; leaving the host untouched");
+    db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','sent'))",[],|row|row.get(0)).map_err(Into::into)
 }
 fn reported_build()->&'static str{
  #[cfg(test)] if std::env::var_os("MAID_LEGACY_FIXTURE").is_some(){return "previous-test-build"}
  BUILD
+}
+fn reported_host_build()->&'static str{
+ #[cfg(test)] if std::env::var_os("MAID_LEGACY_FIXTURE").is_some(){return "host-1-previous-test-build"}
+ HOST_BUILD
+}
+fn reported_version()->&'static str{
+ #[cfg(test)] if std::env::var_os("MAID_OLD_PROTOCOL_FIXTURE").is_some(){
+     return if std::env::var_os("MAID_COMPATIBLE_LEGACY_FIXTURE").is_some(){"0.5.4"}else{"0.5.3"}
+ }
+ env!("CARGO_PKG_VERSION")
 }
 fn idle_timeout()->Duration{
  #[cfg(test)] if std::env::var_os("MAID_SHORT_IDLE_FIXTURE").is_some(){return Duration::from_millis(450)}
@@ -532,7 +655,7 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  let observers=clients.clone();
  let worker=hub.clone();thread::spawn(move||loop{thread::sleep(Duration::from_millis(220));if let Ok(mut h)=worker.lock(){let mut c=observers.lock().unwrap();
  if c.0!=0 || h.entries.values().any(|e|e.session.alive()){c.1=std::time::Instant::now()}
- else if c.1.elapsed()>=idle_timeout(){std::process::exit(0)}drop(c);
+ else if c.1.elapsed()>=idle_timeout() && h.can_stop_if_idle().unwrap_or(false){std::process::exit(0)}drop(c);
  if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}}});let next=AtomicU64::new(1);
  loop{let connected=pipe::accept(&listener)?;let mut f=listener;if connected{clients.lock().unwrap().0+=1;}listener=pipe::listener(&name,false)?;if !connected{continue}
  let active=clients.clone();
@@ -541,12 +664,27 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  while let Ok(v)=read_frame(&mut f){
  if v["op"]=="hello" {
     negotiated=v["protocol"]==1;
-    let reply=if negotiated{json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true,"build":reported_build(),"version":env!("CARGO_PKG_VERSION")}})}else{json!({"error":"Unsupported session protocol"})};
+    let reply=if negotiated{
+        let hello=json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true,"build":reported_build(),"version":reported_version(),"host_build":reported_host_build()}});
+        #[cfg(test)]
+        let hello=if std::env::var_os("MAID_OLD_PROTOCOL_FIXTURE").is_some(){
+            let mut legacy=hello;
+            legacy["ok"].as_object_mut().unwrap().remove("host_build");
+            legacy
+        }else{hello};
+        hello
+    }else{json!({"error":"Unsupported session protocol"})};
     if send(&mut f,&reply).is_err() || !negotiated{break} continue
  }
  if !negotiated {let _=send(&mut f,&json!({"error":"Session handshake required; no action was sent"}));break}
  let mut h=match data.lock(){Ok(l)=>l,Err(_)=>break};
- if v["op"]=="stop-if-idle"&&!h.entries.values().any(|e|e.session.alive()){let _=send(&mut f,&json!({"ok":null}));std::process::exit(0)}
+ if v["op"]=="stop-if-idle" {
+    match h.can_stop_if_idle() {
+        Ok(true) => { let _=send(&mut f,&json!({"ok":null}));std::process::exit(0); }
+        Ok(false) => { let _=send(&mut f,&json!({"error":"Host still owns a live session, input lease, or unfinished task"}));continue; }
+        Err(error) => { let _=send(&mut f,&json!({"error":format!("Cannot verify host shutdown safety: {error:#}")}));continue; }
+    }
+ }
  let result=h.op(id,v);drop(h);let response=match result{Ok(v)=>json!({"ok":v}),Err(e)=>json!({"error":format!("{e:#}")})};if send(&mut f,&response).is_err(){break;}}
  if let Ok(mut h)=data.lock(){h.detach(id);} let mut c=active.lock().unwrap();c.0-=1;c.1=std::time::Instant::now(); });}
 }
@@ -758,18 +896,181 @@ mod tests {
     if old{cmd.env("MAID_LEGACY_FIXTURE","1");}
     cmd.spawn().unwrap()
  }
+ fn legacy_protocol_fixture(state:&Path)->std::process::Child{
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact","host::tests::serve_fixture","--nocapture"])
+        .env("MAID_TEST_PIPE_STATE",state).env("MAID_SHORT_IDLE_FIXTURE","1")
+        .env("MAID_LEGACY_FIXTURE","1").env("MAID_OLD_PROTOCOL_FIXTURE","1")
+        .spawn().unwrap()
+ }
+ fn compatible_legacy_protocol_fixture(state:&Path)->std::process::Child{
+    if let Some(binary)=std::env::var_os("MAID_TEST_RELEASE_054") {
+        return std::process::Command::new(binary).arg("--native-host").arg(state).spawn().unwrap();
+    }
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact","host::tests::serve_fixture","--nocapture"])
+        .env("MAID_TEST_PIPE_STATE",state).env("MAID_SHORT_IDLE_FIXTURE","1")
+        .env("MAID_LEGACY_FIXTURE","1").env("MAID_OLD_PROTOCOL_FIXTURE","1")
+        .env("MAID_COMPATIBLE_LEGACY_FIXTURE","1").spawn().unwrap()
+ }
  fn ready(state:&Path)->Host{let deadline=std::time::Instant::now()+Duration::from_secs(5);
     loop{if let Ok(f)=pipe::open(&pipe::name(state).unwrap()){return Host::negotiated(f).unwrap()}
     assert!(std::time::Instant::now()<deadline);thread::sleep(Duration::from_millis(15));}}
+ #[test]
+ fn upgrade_preflight_preserves_lease_and_queued_task() -> Result<()> {
+    use UpgradeBlocker::*;
+    let state = std::env::temp_dir().join(format!("maid-preflight-{}", std::process::id()));
+    std::fs::create_dir_all(&state)?;
+    let mut process = fixture(&state, true);
+    let host = ready(&state);
+    let result = (|| -> Result<()> {
+        let start = || -> Result<Info> {
+            Ok(serde_json::from_value(host.rpc(json!({
+                "op":"create", "kind":"shell", "cwd":state, "rows":16, "cols":60
+            }))?)?)
+        };
+        let source = start()?;
+        let target = start()?;
+        host.acquire(&target.id)?;
+        let task = host.queue(&source.id, &target.id, "echo preflight-demo", false)?;
+        let blockers = host.upgrade_blockers()?;
+        assert_eq!(blockers.get(&source.id), Some(&UnfinishedTask));
+        assert_eq!(blockers.get(&target.id), Some(&InputHeld));
+        assert!(host.rpc(json!({"op":"stop-if-idle"})).is_err());
+        assert_eq!(host.list()?.iter().filter(|row| row.alive).count(), 2);
+        let tasks = host.tasks()?;
+        assert_eq!(tasks.iter().find(|item| item["task_id"] == task).unwrap()["status"], "queued");
+        host.close(&target.id)?;
+        assert_eq!(host.upgrade_blockers()?.get(&source.id), Some(&UnsupportedClient));
+        host.close(&source.id)?;
+        assert!(host.upgrade_blockers()?.is_empty());
+        host.stop_if_idle()?;
+        Ok(())
+    })();
+    if result.is_err() { let _ = process.kill(); }
+    let _ = process.wait();
+    result
+ }
+ #[test]
+ fn legacy_054_host_is_replaced_only_after_read_only_task_check() -> Result<()> {
+    let state=std::env::temp_dir().join(format!("maid-legacy-upgrade-{}",std::process::id()));
+    std::fs::create_dir_all(&state)?;
+    let mut old=compatible_legacy_protocol_fixture(&state);
+    drop(ready(&state));
+    let mut replacement=None;
+    let (reader,writer)=Host::upgrade_connections(&state,|path|Host::connect_with(path,|p|{
+        assert!(replacement.is_none());
+        replacement=Some(fixture(p,false));
+        Ok(())
+    }))?.context("idle legacy host should upgrade")?;
+    assert!(old.wait()?.success());
+    assert!(writer.warning().is_none());
+    assert!(reader.list()?.is_empty());
+    let session=writer.create(&state,"shell",false,12,60)?;
+    writer.close(&session.id)?;
+    writer.stop_if_idle()?;
+    assert!(replacement.unwrap().wait()?.success());
+    Ok(())
+ }
+ #[test]
+ fn legacy_host_with_unfinished_task_is_not_retired() -> Result<()> {
+    let state=std::env::temp_dir().join(format!("maid-legacy-pending-{}",std::process::id()));
+    std::fs::create_dir_all(&state)?;
+    let mut old=compatible_legacy_protocol_fixture(&state);
+    drop(ready(&state));
+    let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
+    db.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,status) VALUES('pending-legacy','a','b','demo',0,'queued')",[])?;
+    let result=(||->Result<()>{
+        let host=Host::connect_with(&state, |_|bail!("pending legacy work must block replacement"))?;
+        assert!(host.skew);
+        assert_eq!(host.upgrade_blockers()?.get("a"),Some(&UpgradeBlocker::UnfinishedTask));
+        assert_eq!(host.upgrade_blockers()?.get("b"),Some(&UpgradeBlocker::UnfinishedTask));
+        assert!(!host.retire_if_safe(&state,&host.list()?)?);
+        assert_eq!(db.query_row("SELECT status FROM tasks WHERE task_id='pending-legacy'",[],|row|row.get::<_,String>(0))?,"queued");
+        db.execute("UPDATE tasks SET status='failed' WHERE task_id='pending-legacy'",[])?;
+        assert!(host.retire_if_safe(&state,&host.list()?)?);
+        Ok(())
+    })();
+    if result.is_err(){let _=old.kill();}
+    let status=old.wait()?;
+    result?;
+    assert!(status.success());
+    Ok(())
+ }
+ #[test]
+ fn stop_if_idle_preserves_unfinished_tasks_without_live_sessions() -> Result<()> {
+    let state=std::env::temp_dir().join(format!("maid-idle-pending-{}",std::process::id()));
+    std::fs::create_dir_all(&state)?;
+    let mut process=fixture(&state,false);
+    let host=ready(&state);
+    let result=(||->Result<()>{
+        let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
+        db.execute(
+            "INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,status) VALUES('pending-test','gone-source','gone-target','demo',0,'queued')",
+            []
+        )?;
+        assert_eq!(host.upgrade_blockers()?.get("gone-source"),Some(&UpgradeBlocker::UnfinishedTask));
+        assert_eq!(host.upgrade_blockers()?.get("gone-target"),Some(&UpgradeBlocker::UnfinishedTask));
+        assert!(host.stop_if_idle().is_err());
+        db.execute("UPDATE tasks SET status='failed' WHERE task_id='pending-test'",[])?;
+        host.stop_if_idle()?;
+        Ok(())
+    })();
+    if result.is_err(){let _=process.kill();}
+    let status=process.wait()?;
+    result?;
+    assert!(status.success());
+    Ok(())
+ }
+ #[test]
+ fn stop_if_idle_refuses_a_stale_input_lease_on_an_exited_entry() -> Result<()> {
+    let state=std::env::temp_dir().join(format!("maid-dead-lease-{}",std::process::id()));
+    std::fs::create_dir_all(&state)?;
+    let db=rusqlite::Connection::open(state.join("lease-fixture.sqlite3"))?;
+    db.execute_batch("CREATE TABLE tasks(task_id TEXT PRIMARY KEY,from_window TEXT,to_window TEXT,body TEXT,auto_return INTEGER,status TEXT,reply_summary TEXT);")?;
+    let session=Session::spawn(&state,12,60)?;
+    session.input(if cfg!(windows){b"exit\r"}else{b"exit\n"})?;
+    let info=Info{id:"dead-lease".into(),cwd:state.to_string_lossy().into_owned(),kind:"codex".into(),name:"Codex".into(),secretary:false,alive:false,receive_left:0};
+    let mut hub=Hub{db:Some(db),..Default::default()};
+    hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),history:None});
+    let deadline=Instant::now()+Duration::from_secs(2);
+    while hub.entries["dead-lease"].session.alive() && Instant::now()<deadline {thread::sleep(Duration::from_millis(10));}
+    assert!(!hub.entries["dead-lease"].session.alive());
+    assert_eq!(hub.upgrade_blockers()?.get("dead-lease"),Some(&UpgradeBlocker::InputHeld));
+    assert!(!hub.can_stop_if_idle()?);
+    hub.entries.get_mut("dead-lease").unwrap().writer=None;
+    assert!(hub.can_stop_if_idle()?);
+    Ok(())
+ }
+ #[test]
+ fn idle_timeout_keeps_unfinished_tasks_until_they_are_settled() -> Result<()> {
+    let state=std::env::temp_dir().join(format!("maid-timeout-pending-{}",std::process::id()));
+    std::fs::create_dir_all(&state)?;
+    let mut process=fixture(&state,false);
+    let host=ready(&state);
+    let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
+    db.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,status) VALUES('pending-timeout','a','b','demo',0,'sent')",[])?;
+    drop(host);
+    thread::sleep(Duration::from_millis(900));
+    assert!(process.try_wait()?.is_none());
+    db.execute("UPDATE tasks SET status='done' WHERE task_id='pending-timeout'",[])?;
+    let deadline=Instant::now()+Duration::from_secs(3);
+    loop{if let Some(status)=process.try_wait()?{assert!(status.success());break}
+        assert!(Instant::now()<deadline,"idle host did not exit after task settlement");
+        thread::sleep(Duration::from_millis(25));}
+    Ok(())
+ }
  #[test] fn skew_keeps_live_child_then_upgrades_empty_host(){
     let state=std::env::temp_dir().join(format!("maid-skew-test-{}",std::process::id()));
-    std::fs::create_dir_all(&state).unwrap();let mut old=fixture(&state,true);
+    std::fs::create_dir_all(&state).unwrap();let mut old=legacy_protocol_fixture(&state);
     let admin=ready(&state);let info=admin.rpc(json!({"op":"create","kind":"shell","secretary":false,"cwd":state,"rows":16,"cols":60})).unwrap();
     let view=Host::connect_with(&state,|_|panic!("must retain live host")).unwrap();
-    assert!(view.warning().unwrap().contains("switch automatically"));
+    assert!(view.warning().unwrap().contains("switch only after"));
+    assert_eq!(view.upgrade_blockers().unwrap().get(info["id"].as_str().unwrap()),Some(&UpgradeBlocker::LegacyHostNoCheckpoint));
     assert!(view.create(&state,"shell",false,16,60).is_err());assert_eq!(view.list().unwrap().len(),1);
     assert!(Host::upgrade_connections(&state, |p| Host::connect_with(p, |_| panic!("must retain live host"))).unwrap().is_none());
     view.close(info["id"].as_str().unwrap()).unwrap();
+    assert!(view.upgrade_blockers().unwrap().is_empty());
     let mut replacement=None;
     let (reader, upgraded)=Host::upgrade_connections(&state,|path|Host::connect_with(path,|p|{
         assert!(replacement.is_none());replacement=Some(fixture(p,false));Ok(())
@@ -815,6 +1116,7 @@ mod tests {
  b.release(&i.id).unwrap();drop(b);let c=open();assert_eq!(c.list().unwrap()[0].id,i.id);
  c.acquire(&i.id).unwrap();c.input(&i.id,b"exit\r").unwrap();
  let until=std::time::Instant::now()+Duration::from_secs(5);while c.list().unwrap()[0].alive{assert!(std::time::Instant::now()<until);thread::sleep(Duration::from_millis(10));}
+ c.release(&i.id).unwrap();
  let live=c.create(&dir,"shell",false,14,64).unwrap();let observer=open();
  c.acquire(&live.id).unwrap();assert!(observer.close(&live.id).is_err());
  assert!(observer.list().unwrap().iter().any(|entry|entry.id==live.id&&entry.alive));

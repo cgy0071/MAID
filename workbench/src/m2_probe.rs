@@ -36,6 +36,7 @@ pub fn phase(which:&str,dir:&Path)->Result<()> {
     h.input(&id,b"exit\r")?;
     let end=Instant::now()+Duration::from_secs(5);
     while h.list()?.iter().any(|e|e.alive) && Instant::now()<end {thread::sleep(Duration::from_millis(50));}
+    h.release(&id)?;
     h.stop_if_idle()?;
     check
 }
