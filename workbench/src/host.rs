@@ -955,6 +955,19 @@ mod pipe{ use super::*;pub fn name(_: &Path)->Result<String>{bail!("Native host 
 mod tests {
  use super::*;
  #[test]
+ fn deep_scrollback_snapshots_keep_only_the_requested_visible_rows() {
+    let mut p=vt100::Parser::new(4,20,100);
+    p.process((1..=80).map(|line|format!("LINE-{line:02}")).collect::<Vec<_>>().join("\r\n").as_bytes());
+    for (offset,first) in [(76,1),(73,4),(0,77)] {
+        let frame=snapshot_at(&mut p,offset,1);
+        assert_eq!((frame.scroll,frame.max_scroll),(offset,Some(76)));
+        let mut replay=vt100::Parser::new(frame.rows,frame.cols,0);
+        replay.process(&frame.data);
+        let expected=(first..first+4).map(|line|format!("LINE-{line:02}")).collect::<Vec<_>>().join("\n");
+        assert_eq!(replay.screen().contents(),expected);
+    }
+ }
+ #[test]
  fn snapshots_preserve_cursor_modes_and_bound_history() -> Result<()> {
     let mut p=vt100::Parser::new(3,12,20);
     p.process(b"1\r\n2\r\n3\r\n4\r\n5");

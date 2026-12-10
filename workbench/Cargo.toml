@@ -18,3 +18,6 @@ rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = ["handleapi", "jobapi2", "winnt","sddl","securitybaseapi","processthreadsapi","namedpipeapi","winbase","memoryapi","fileapi"] }
+
+[patch.crates-io]
+vt100 = { path = "third_party/vt100" }

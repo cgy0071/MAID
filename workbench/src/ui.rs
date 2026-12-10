@@ -119,7 +119,10 @@ impl App {
             Node::Project(p)=>self.wins.iter().filter(|w|w.p==p && w.visible && !w.secretary).count().saturating_sub(self.project_area.height.saturating_sub(6).max(1) as usize),
             _=>self.window().map_or(0,|i|self.wins[i].max_scroll),
         };
-        self.scroll=if down==self.top_scroll(){self.scroll.saturating_add(n).min(limit)}else{self.scroll.saturating_sub(n)};
+        // Start from a reachable position in either direction. Extra wheel
+        // ticks at a boundary must not accumulate behind the visible edge.
+        let current=self.scroll.min(limit);
+        self.scroll=if down==self.top_scroll(){current.saturating_add(n).min(limit)}else{current.saturating_sub(n)};
     }
     fn navigate(&mut self,n:Node){self.selected=n;self.typing=false;self.scroll=0;self.note.clear();}
 }
@@ -1069,18 +1072,51 @@ fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::HostUpgraded(
     },Update::Available(version)=>a.available=Some(version),Update::Tasks(v)=>a.envelopes=v,Update::External(path,items)=>{if let Some(p)=a.projects.iter().position(|(_,root)|root==&path){for w in &mut a.wins{if w.p==p && w.external.is_some(){w.visible=false;}}for(r,body)in items{apply_external(a,db,p,r,body)?;}for w in &mut a.wins{if w.p==p && w.external.is_some() && !w.visible{w.body.clear();}}if let Some(i)=a.window(){if !a.wins[i].visible{a.navigate(Node::Project(p));a.page=Page::Home;a.note="External binding changed. Refresh with A.".into();}}}},Update::Error(e)=>a.note=e,Update::List(items)=>{let previous=if a.selected==Node::Secretary{a.window()}else{None};for row in items{
     if let Some(w)=a.wins.iter_mut().find(|w|w.id==row.id){w.alive=row.alive;w.receive_left=row.receive_left;continue}
     let p=if row.secretary{usize::MAX}else if let Some(p)=a.projects.iter().position(|(_,p)|paths_same(p,Path::new(&row.cwd))){p}else{continue};
-    let role=ledger::role(db,&row.id)?;a.wins.push(Win{p,name:row.name.replace(" (resumed) #", " #"),id:row.id.clone(),kind:row.kind,role,alive:row.alive,receive_left:row.receive_left,secretary:row.secretary,external:None,body:String::new(),visible:true,screen:None,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(24,80)});
+    let role=ledger::role(db,&row.id)?;a.wins.push(Win{p,name:row.name.replace(" (resumed) #", " #"),id:row.id.clone(),kind:row.kind,role,alive:row.alive,receive_left:row.receive_left,secretary:row.secretary,external:None,body:String::new(),visible:true,screen:None,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:0,size:(24,80)});
     }if previous.is_some() && previous!=a.window() && matches!(a.page,Page::Conversation|Page::ConfirmX(..)){a.typing=false;a.folded=false;a.scroll=0;a.page=Page::Home;}if let Some(i)=a.wins.iter().position(|w|Some(&w.id)==a.awaiting.as_ref() && w.alive){let sec=a.wins[i].secretary;a.navigate(if sec{Node::Secretary}else{Node::Window(i)});a.awaiting=None;a.page=Page::Conversation;}}
     Update::Screen(id,request,s)=>{if let Some(i)=a.window(){let w=&mut a.wins[i];if w.id==id{
+        let same_geometry=w.screen.as_ref().is_some_and(|p|p.screen().size()==(s.rows,s.cols))
+            && w.alternate_screen==s.alternate_screen;
+        w.max_scroll=s.max_scroll.unwrap_or_else(||if s.scroll<request{s.scroll}
+            else if same_geometry{w.max_scroll.max(s.scroll)}else{s.scroll});
+        a.scroll=if a.scroll==request{s.scroll}else{a.scroll.min(w.max_scroll)};
+        // An older request can still show progress, but must not move the
+        // viewport away from the current target after a direction change.
+        let displayed=w.displayed_scroll;
+        if same_geometry && !(displayed.min(a.scroll)..=displayed.max(a.scroll)).contains(&s.scroll){
+            return Ok(())
+        }
         let mut p=vt100::Parser::new(s.rows.max(1),s.cols.max(1),0);
         p.process(&s.data);
         w.screen=Some(p);w.cursor_position=s.cursor_position;w.hide_cursor=s.hide_cursor;
         w.alternate_screen=s.alternate_screen;w.mouse_mode=s.mouse_mode;w.displayed_scroll=s.scroll;
-        w.max_scroll=s.max_scroll.unwrap_or(if s.scroll<request{s.scroll}else{4000});
-        // Show completed frames while preserving newer wheel intent.
-        a.scroll=if a.scroll==request{s.scroll}else{a.scroll.min(w.max_scroll)};
     }}}
     }Ok(())}
+// Older hosts do not report the scroll limit. Resolve it on the snapshot
+// worker, where a probe cannot stall input or the renderer.
+type ScrollFrame = (u64,u16,u16,bool);
+const HISTORY_CAP:usize=4000;
+#[derive(Default)]
+struct LegacyScrollBounds(Option<(String,ScrollFrame,usize)>);
+impl LegacyScrollBounds{
+    fn snapshot(&mut self,id:&str,offset:usize,mut read:impl FnMut(usize)->Result<crate::host::Snapshot>)->Result<crate::host::Snapshot>{
+        let mut frame=read(offset)?;
+        if frame.max_scroll.is_some(){return Ok(frame)}
+        let stamp=|s:&crate::host::Snapshot|(s.generation,s.rows,s.cols,s.alternate_screen);
+        let key=stamp(&frame);
+        if frame.scroll<offset || offset==HISTORY_CAP{
+            self.0=Some((id.to_owned(),key,frame.scroll));
+        }else if !self.0.as_ref().is_some_and(|(session,k,_)|session==id && *k==key){
+            // Only use a limit for the matching terminal frame. While new
+            // output is arriving, the next refresh can reuse the probe.
+            if let Ok(top)=read(HISTORY_CAP){
+                self.0=Some((id.to_owned(),stamp(&top),top.scroll));
+            }
+        }
+        frame.max_scroll=self.0.as_ref().filter(|(session,k,_)|session==id && *k==key).map(|(_,_,n)|*n);
+        Ok(frame)
+    }
+}
 pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:bool)->Result<()>{
     ensure!(io::stdin().is_terminal() && io::stdout().is_terminal(),"Interactive terminal required. Try --help.");
     enable_raw_mode()?;let _guard=Guard;execute!(io::stdout(),EnterAlternateScreen,event::EnableBracketedPaste,EnableMouseCapture)?;
@@ -1093,7 +1129,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
     if host.skew && !reader.skew { host=Host::connect(state)?; }
     let clients=crate::session::CLIENTS.iter().filter(|k|crate::session::available(k)).map(|k|k.to_string()).collect::<Vec<_>>();
     ensure!(!clients.is_empty(),"No supported native client found");
-    let want=Arc::new(Mutex::new(None::<(String,usize)>));let demand=want.clone();
+    let want=Arc::new(Mutex::new((0u64,None::<(String,usize)>)));let demand=want.clone();
     let (tx,rx)=mpsc::sync_channel(4);
     if !demo && std::env::var_os("MAID_NO_UPDATE_CHECK").is_none() {
         let updates = tx.clone();
@@ -1117,6 +1153,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
     let host_state=state.to_owned();
     let snapshots=std::thread::spawn(move||{let mut last=Instant::now()-Duration::from_secs(5);let mut prev=None;
         let mut reader=reader;
+        let mut bounds=LegacyScrollBounds::default();
         let mut recovery_notified=false;
         loop{if last.elapsed()>Duration::from_millis(350){
             let roster=reader.list();
@@ -1136,6 +1173,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                     Ok(Some((next_reader, writer)))=>{
                         if tx.send(Update::HostUpgraded(writer)).is_err(){break}
                         reader=next_reader;
+                        bounds=LegacyScrollBounds::default();
                         prev=None;
                         continue;
                     }
@@ -1159,8 +1197,16 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             }
             last=Instant::now();
         }
-        let selected=demand.lock().unwrap().clone();
-        if let Some((id,scroll))=selected{if let Ok(s)=reader.snapshot(&id,scroll){let stamp=(id.clone(),scroll,s.generation,s.rows,s.cols);if prev.as_ref()!=Some(&stamp){prev=Some(stamp);if tx.send(Update::Screen(id,scroll,s)).is_err(){break}}}}else{prev=None}
+        let (revision,selected)=demand.lock().unwrap().clone();
+        if let Some((id,scroll))=selected{
+            if let Ok(s)=bounds.snapshot(&id,scroll,|offset|reader.snapshot(&id,offset)){
+                let stamp=(revision,s.generation,s.rows,s.cols,s.scroll,s.max_scroll);
+                if prev.as_ref()!=Some(&stamp){
+                    prev=Some(stamp);
+                    if tx.send(Update::Screen(id,scroll,s)).is_err(){break}
+                }
+            }
+        }else{prev=None}
         std::thread::park_timeout(Duration::from_millis(75));}});
     let mut retry_resize=Instant::now();let mut geometry=None;let mut observed_geometry=None;let mut settled_since=Instant::now();let mut a=App{upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
 
@@ -1180,7 +1226,15 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         }
         if dirty { term.draw(|f|{hit=draw(f,&mut a)})?; dirty=false; }
         *watch.lock().unwrap()=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
-        {let next=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));let mut demand=want.lock().unwrap();if *demand!=next{*demand=next;drop(demand);snapshots.thread().unpark();}}
+        {let next=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));
+            let mut demand=want.lock().unwrap();
+            if demand.1!=next{
+                // Publish A again after A -> B -> A, even when the PTY
+                // has not produced any output between wheel moves.
+                demand.0+=1;demand.1=next;
+                drop(demand);snapshots.thread().unpark();
+            }
+        }
         let visible=a.window().filter(|&i|a.wins[i].external.is_none() && a.wins[i].alive)
             .filter(|_|matches!(a.page,Page::Conversation) || (matches!(a.page,Page::Home) && (!a.compact || a.folded)));
         let desired=visible.map(|i|{let w=&a.wins[i];(w.id.clone(),w.size)});
@@ -1327,6 +1381,60 @@ mod tests{
         a.note.clear();
         wheel(&mut a,left,up(50,2)).unwrap();
         assert!(a.note.is_empty());
+    }
+
+    #[test]
+    fn reversing_from_the_top_does_not_have_to_consume_extra_wheel_ticks(){
+        use crate::host::Snapshot;
+        let db=Path::new("unused");
+        let wheel_at=|kind|event::MouseEvent{kind,column:50,row:8,modifiers:Mod::NONE};
+        for limit in [Some(11),None]{
+            let mut a=test_app();
+            a.page=Page::Conversation;
+            a.viewport=Rect::new(35,6,60,15);
+            a.scroll=30;
+            let frame=|scroll|Snapshot{data:format!("row at {scroll}").into_bytes(),rows:15,cols:60,
+                scroll,generation:1,cursor_position:None,hide_cursor:true,alternate_screen:false,
+                mouse_mode:false,max_scroll:limit};
+            apply(&mut a,db,Update::Screen("test".into(),30,frame(11))).unwrap();
+            wheel(&mut a,Rect::default(),wheel_at(event::MouseEventKind::ScrollDown)).unwrap();
+            apply(&mut a,db,Update::Screen("test".into(),8,frame(8))).unwrap();
+            wheel(&mut a,Rect::default(),wheel_at(event::MouseEventKind::ScrollUp)).unwrap();
+            apply(&mut a,db,Update::Screen("test".into(),11,frame(11))).unwrap();
+            for _ in 0..64{
+                wheel(&mut a,Rect::default(),wheel_at(event::MouseEventKind::ScrollUp)).unwrap();
+            }
+            assert_eq!(a.scroll,11,"at top, with host bound {limit:?}");
+            wheel(&mut a,Rect::default(),wheel_at(event::MouseEventKind::ScrollDown)).unwrap();
+            assert_eq!(a.scroll,8,"first reverse tick must move from the actual top");
+            // A frame requested before reversing must not snap the viewport up.
+            apply(&mut a,db,Update::Screen("test".into(),8,frame(8))).unwrap();
+            apply(&mut a,db,Update::Screen("test".into(),11,frame(11))).unwrap();
+            assert_eq!((a.scroll,a.wins[0].displayed_scroll),(8,8));
+        }
+    }
+
+    #[test]
+    fn legacy_history_bound_follows_the_session_and_terminal_geometry(){
+        use crate::host::Snapshot;
+        let mut bounds=LegacyScrollBounds::default();
+        let mut calls=Vec::new();
+        let mut get=|id,offset,generation,rows,len|{
+            calls.clear();
+            let frame=bounds.snapshot(id,offset,|requested|{
+                calls.push(requested);
+                Ok(Snapshot{data:vec![],rows,cols:60,scroll:requested.min(len),
+                    generation,cursor_position:None,hide_cursor:true,alternate_screen:false,
+                    mouse_mode:false,max_scroll:None})
+            }).unwrap();
+            (frame.scroll,frame.max_scroll,calls.clone())
+        };
+        assert_eq!(get("first",0,1,15,11),(0,Some(11),vec![0,HISTORY_CAP]));
+        assert_eq!(get("first",8,1,15,11),(8,Some(11),vec![8]));
+        assert_eq!(get("first",11,1,15,11),(11,Some(11),vec![11]));
+        assert_eq!(get("other",0,1,15,6),(0,Some(6),vec![0,HISTORY_CAP]));
+        assert_eq!(get("other",0,1,20,4),(0,Some(4),vec![0,HISTORY_CAP]));
+        assert_eq!(get("other",0,2,20,5),(0,Some(5),vec![0,HISTORY_CAP]));
     }
 
     #[test]

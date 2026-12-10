@@ -42,7 +42,7 @@ fn without_maid_package_version(lock: &str) -> Vec<u8> {
 
 fn main() {
     let mut app_paths = vec![];
-    for path in ["src", "Cargo.toml", "Cargo.lock", "build.rs"] {
+    for path in ["src", "Cargo.toml", "Cargo.lock", "build.rs", "third_party/vt100"] {
         println!("cargo:rerun-if-changed={path}");
         files(Path::new(path), &mut app_paths);
     }
@@ -58,6 +58,8 @@ fn main() {
         "src/external/live.rs", "src/projects.rs", "src/update.rs", "src/receipt_tool.rs", "src/dsh_receipts.yml",
     ].into_iter().map(PathBuf::from).collect::<Vec<_>>();
     host_paths.push(PathBuf::from("Cargo.lock"));
+    files(Path::new("third_party/vt100/src"), &mut host_paths);
+    host_paths.push(PathBuf::from("third_party/vt100/Cargo.toml"));
     host_paths.sort();
     for path in &host_paths {
         println!("cargo:rerun-if-changed={}", path.display());
