@@ -48,23 +48,37 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr window, uint
 }
 
 function Get-ReleaseAsset([string]$Tag) {
-    $endpoint = 'https://api.github.com/repos/cgy0071/MAID/releases'
-    $uri = if ($Tag) { "$endpoint/tags/$Tag" } else { "$endpoint/latest" }
-    $release = Invoke-RestMethod -UseBasicParsing -Uri $uri -TimeoutSec 30
-    if ($release.draft -or $release.prerelease -or $release.tag_name -notmatch '^v(\d+\.\d+\.\d+)$') {
+    $releaseRoot = 'https://github.com/cgy0071/MAID/releases'
+    if (-not $Tag) {
+        # GitHub redirects this public URL to the latest stable release tag.
+        $response = Invoke-WebRequest -UseBasicParsing -Uri "$releaseRoot/latest" -Method Head -TimeoutSec 30
+        $resolvedUri = if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            $response.BaseResponse.ResponseUri.AbsoluteUri
+        } else {
+            $response.BaseResponse.RequestMessage.RequestUri.AbsoluteUri
+        }
+        if ($resolvedUri -notmatch ('^' + [regex]::Escape("$releaseRoot/tag/") + '(v\d+\.\d+\.\d+)$')) {
+            throw 'Could not resolve the latest stable MAID release. Try the installer with -Version vX.Y.Z.'
+        }
+        $Tag = $Matches[1]
+    }
+    if ($Tag -notmatch '^v(\d+\.\d+\.\d+)$') {
         throw 'Expected a stable MAID release with a numeric version.'
     }
+
     $number = $Matches[1]
     $name = "MAID-$number-windows-x64.zip"
-    $url = "https://github.com/cgy0071/MAID/releases/download/v$number/$name"
-    $assets = @($release.assets | Where-Object { $_.name -ceq $name -and $_.state -eq 'uploaded' })
-    if ($assets.Count -ne 1 -or $assets[0].browser_download_url -cne $url) {
-        throw "Release v$number does not have the expected Windows x64 package."
+    $assetRoot = "$releaseRoot/download/$Tag"
+    $response = Invoke-WebRequest -UseBasicParsing -Uri "$assetRoot/MAID-$number-windows-x64.sha256" -TimeoutSec 30
+    $checksum = if ($response.Content -is [byte[]]) {
+        [Text.Encoding]::ASCII.GetString($response.Content)
+    } else {
+        [string]$response.Content
     }
-    if ($assets[0].digest -notmatch '^sha256:([a-fA-F0-9]{64})$') {
-        throw "Release v$number is missing a GitHub SHA-256 digest."
+    if ($checksum.Trim() -cnotmatch ('^([a-fA-F0-9]{64})[ \t]+\*?' + [regex]::Escape($name) + '$')) {
+        throw "Release $Tag is missing a valid SHA-256 checksum for $name."
     }
-    return @{ Version = $number; Url = $url; Sha256 = $Matches[1] }
+    return @{ Version = $number; Url = "$assetRoot/$name"; Sha256 = $Matches[1] }
 }
 
 function Expand-MaidPackage([string]$Archive, [string]$Destination) {
