@@ -291,11 +291,16 @@ fn scan_agy(roots: &Roots, project: &Path, id: Option<&str>) -> Result<Vec<Row>>
     Ok(rows)
 }
 
-fn lock_held(path: &Path) -> bool {
+fn lock_held(path: &Path) -> std::io::Result<bool> {
     // Existing lockfiles can outlive the process. Check the OS lock and never create a file.
     match File::open(path) {
-        Ok(f) => f.try_lock_shared().is_err(),
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Ok(f) => match f.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -333,13 +338,15 @@ fn active_claude(roots: &Roots) -> HashSet<String> {
     }).collect()
 }
 
-fn active(roots: &Roots, key: &Key, claude: &HashSet<String>) -> bool {
+fn active(roots: &Roots, key: &Key, claude: &HashSet<String>) -> std::io::Result<bool> {
     let file = format!("{}.lock", key.id);
     match key.client {
         Client::Codex => lock_held(&roots.codex.join("thread-writer-locks").join(file)),
-        Client::Claude => claude.contains(&key.id),
-        Client::Agy => lock_held(&roots.agy.join("presence").join(&file)) || roots.agy.parent()
-            .is_some_and(|parent| lock_held(&parent.join("antigravity/presence").join(file))),
+        Client::Claude => Ok(claude.contains(&key.id)),
+        Client::Agy => {
+            if lock_held(&roots.agy.join("presence").join(&file))? { return Ok(true); }
+            roots.agy.parent().map_or(Ok(false), |parent| lock_held(&parent.join("antigravity/presence").join(file)))
+        }
     }
 }
 
@@ -355,7 +362,7 @@ fn scan(roots: &Roots, project: &Path, clients: &[String]) -> Result<Catalog> {
         let result = if client == Client::Agy { scan_agy(roots, project, None) } else { scan_logs(roots, client, project) };
         match result {
             Ok(mut rows) => {
-                for row in &mut rows { row.possibly_open = active(roots, &row.key, &open_claude); }
+                for row in &mut rows { row.possibly_open = active(roots, &row.key, &open_claude).unwrap_or(true); }
                 catalog.rows.append(&mut rows);
             }
             Err(_) => catalog.unavailable.push(client.label()),
@@ -379,7 +386,7 @@ fn validate_in(roots: &Roots, key: &Key, project: &Path) -> Result<()> {
     };
     ensure!(matches, "Saved conversation changed or does not belong to this project. Reopen Resume.");
     let claude = if key.client == Client::Claude { active_claude(roots) } else { HashSet::new() };
-    ensure!(!active(roots, key, &claude), "Conversation is open elsewhere. Close it there before resuming, or select External read-only.");
+    ensure!(!active(roots, key, &claude).context("Cannot check the client session lock. Refresh and try again.")?, "Conversation is open elsewhere. Close it there before resuming, or select External read-only.");
     Ok(())
 }
 
@@ -503,7 +510,9 @@ mod tests {
         let lock = File::create(dir.join(format!("{OLD}.lock")))?;
         lock.try_lock()?;
         assert!(validate_in(&f.roots, &key, &f.project).unwrap_err().to_string().contains("open elsewhere"));
+        assert!(scan(&f.roots, &f.project, &["codex".into()])?.rows[0].possibly_open);
         drop(lock);
+        assert!(!scan(&f.roots, &f.project, &["codex".into()])?.rows[0].possibly_open);
         validate_in(&f.roots, &key, &f.project)?;
         Ok(())
     }

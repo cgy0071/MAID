@@ -16,12 +16,18 @@ pub(super) struct Picker {
     history: Option<Result<Catalog>>,
     external: Option<Result<Vec<external::Row>>>,
     inbox: Receiver<Discovery>,
+    scanning: bool,
     launch: Option<Receiver<Result<Info>>>,
     pub(super) error: Option<String>,
 }
 
 impl Picker {
     pub(super) fn scan(project: PathBuf, state: PathBuf, clients: Vec<String>, demo: bool) -> Result<Self> {
+        let inbox = Self::discover(project.clone(), state, clients, demo)?;
+        Ok(Self { project, section: Section::Resume, selected: 0, history: None, external: None, inbox, scanning: true, launch: None, error: None })
+    }
+
+    fn discover(project: PathBuf, state: PathBuf, clients: Vec<String>, demo: bool) -> Result<Receiver<Discovery>> {
         let (tx, inbox) = mpsc::channel();
         let folder = project.clone();
         thread::Builder::new().name("maid-history-index".into()).spawn(move || {
@@ -31,15 +37,39 @@ impl Picker {
                 let _ = tx.send(Discovery::External(external::list(&state, &folder)));
             }
         }).context("Start history scan")?;
-        Ok(Self { project, section: Section::Resume, selected: 0, history: None, external: None, inbox, launch: None, error: None })
+        Ok(inbox)
+    }
+
+    pub(super) fn refresh(&mut self, state: &Path, clients: &[String], demo: bool) -> Result<()> {
+        if !self.busy() && !self.scanning {
+            self.inbox = Self::discover(self.project.clone(), state.to_owned(), clients.to_owned(), demo)?;
+            self.scanning = true;
+            self.error = None;
+        }
+        Ok(())
     }
 
     pub(super) fn poll(&mut self) -> (bool, Option<Result<Info>>) {
         let mut updated = false;
         while let Ok(message) = self.inbox.try_recv() {
             match message {
-                Discovery::History(result) => self.history = Some(result),
-                Discovery::External(result) => self.external = Some(result),
+                Discovery::History(result) => {
+                    if self.section == Section::Resume {
+                        let previous = self.history.as_ref().and_then(|r| r.as_ref().ok()).and_then(|c| c.rows.get(self.selected));
+                        self.selected = previous.and_then(|old| result.as_ref().ok()?.rows.iter().position(|r|
+                            r.key.client == old.key.client && r.key.id == old.key.id)).unwrap_or(0);
+                    }
+                    self.history = Some(result);
+                }
+                Discovery::External(result) => {
+                    if self.section == Section::External {
+                        let previous = self.external_row();
+                        self.selected = previous.and_then(|old| result.as_ref().ok()?.iter().position(|r|
+                            r.source == old.source && r.id == old.id && r.instance == old.instance)).unwrap_or(0);
+                    }
+                    self.external = Some(result);
+                    self.scanning = false;
+                }
             }
             updated = true;
         }
@@ -104,6 +134,12 @@ impl Picker {
             buttons.push((hit, Click::ReopenSection(section)));
             x += width + 1;
         }
+        let label = "[R Refresh]";
+        if r.right().saturating_sub(x) >= label.len() as u16 {
+            let hit = Rect::new(x, r.y, label.len() as u16, 1);
+            f.render_widget(Paragraph::new(label).style(themed(color, Color::Cyan)), hit);
+            buttons.push((hit, Click::ReopenRefresh));
+        }
         let mut y = r.y + 1;
         let description = match self.section {
             Section::Resume => "Continue a saved chat in MAID. Close it elsewhere first.",
@@ -114,7 +150,7 @@ impl Picker {
             let h = (text.line_count(r.width) as u16).min(r.bottom().saturating_sub(*y));
             if h > 0 { f.render_widget(text, Rect::new(r.x, *y, r.width, h)); *y += h; }
         };
-        paragraph(description, Color::Gray, &mut y);
+        paragraph(if self.scanning { "Refreshing saved chats and windows..." } else { description }, Color::Gray, &mut y);
         if let Some(error) = &self.error { paragraph(error, Color::Yellow, &mut y); }
         if self.busy() { paragraph("Opening the saved chat...", Color::Cyan, &mut y); return; }
         let empty = match (self.section, &self.history, &self.external) {

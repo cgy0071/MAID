@@ -41,7 +41,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Send(String,String,String,usize), Home, Conversation, Help, Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{SwitchPane,Field(usize),NewTarget,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReceiveField(usize),Confirm,Cancel,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{SwitchPane,Field(usize),NewTarget,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -269,8 +269,8 @@ fn actions(page:&Page, node:Node, save:bool, typing:bool, writable:bool)->&'stat
         Page::Folder(..)|Page::SecBrowse(..)=>&[("↑↓","Move"),("←","Parent"),("Enter","Open"),("Ctrl+L","Path"),("Esc","Back")],
         Page::SecPath(..)=>&[("Enter","Use path"),("Esc","Cancel")],
         Page::ConfirmX(..)=>&[("Enter","Confirm"),("Esc","Cancel")],
-        Page::Reopen(picker) if picker.section == Section::Resume=>&[("Tab","Section"),("↑↓","Move"),("Enter","Resume"),("Esc","Back")],
-        Page::Reopen(..)=>&[("Tab","Section"),("↑↓","Move"),("Enter","Link"),("Esc","Back")],
+        Page::Reopen(picker) if picker.section == Section::Resume=>&[("R","Refresh"),("Tab","Section"),("↑↓","Move"),("Enter","Resume"),("Esc","Back")],
+        Page::Reopen(..)=>&[("R","Refresh"),("Tab","Section"),("↑↓","Move"),("Enter","Link"),("Esc","Back")],
         _ if save=>&[("←→","Button"),("Enter","Select"),("Esc","Cancel")],
         Page::Setup(_,_,false)=>&[("Enter","Browse"),("↑↓","Field"),("←→","Project"),("Esc","Back")],
         Page::Transfer(_)=>&[("←→","Target"),("↑↓","Field"),("N","New target"),("Esc","Back")],
@@ -636,6 +636,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
     if let Page::Reopen(picker) = &mut a.page {
         match action {
             Click::ReopenSection(section) => picker.select_section(section),
+            Click::ReopenRefresh => picker.refresh(&a.state, &a.clients, a.demo)?,
             Click::ReopenRow(index) => picker.select_row(index),
             _ => {},
         }
@@ -711,6 +712,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         if picker.busy() { return Ok(true); }
         match k.code {
             K::Esc => { a.page = Page::Home; a.note.clear(); }
+            K::Char('r' | 'R') => picker.refresh(&a.state, &a.clients, a.demo)?,
             K::Tab | K::BackTab | K::Left | K::Right => picker.select_section(
                 if picker.section == Section::Resume { Section::External } else { Section::Resume }),
             K::Up | K::Down => picker.select_row(step(picker.selected, picker.len(), k.code)),
@@ -1052,7 +1054,12 @@ mod tests{
             terminal.draw(|f| { draw(f, &mut a); }).unwrap();
             let text = terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>();
             assert!(text.contains("[Resume]") && text.contains("[External read-only]"));
+            assert!(text.contains("[R Refresh]"));
             click(&mut a, db, Click::ReopenSection(Section::External)).unwrap();
+            for code in [K::Char('r'), K::Char('R')] {
+                key(&mut a, KeyEvent::new(code, Mod::NONE), db, 1).unwrap();
+            }
+            click(&mut a, db, Click::ReopenRefresh).unwrap();
             assert!(matches!(a.page, Page::Reopen(ref picker) if picker.section == Section::External));
             key(&mut a, KeyEvent::new(K::Tab, Mod::NONE), db, 1).unwrap();
             assert!(matches!(a.page, Page::Reopen(ref picker) if picker.section == Section::Resume));
