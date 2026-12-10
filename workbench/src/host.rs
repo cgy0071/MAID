@@ -404,7 +404,7 @@ impl Hub{
 
 const BUILD:&str=env!("MAID_BUILD");
 pub struct Host{ pipe:Mutex<File>, pub(crate) skew:bool }
-const SKEW_NOTE:&str="Different background host: finish and close active sessions, then reopen MAID to upgrade.";
+const SKEW_NOTE:&str="Update ready. MAID will switch automatically when the previous host has no live conversations.";
 impl Host { pub fn warning(&self)->Option<&'static str>{self.skew.then_some(SKEW_NOTE)} }
 impl Host{
  #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{skew:false,pipe:Mutex::new(File::open(std::env::current_exe().unwrap()).unwrap())}}
@@ -426,6 +426,16 @@ impl Host{
         Ok(())
     })
  }
+ pub(crate) fn upgrade_connections(
+    state: &Path,
+    mut connect: impl FnMut(&Path) -> Result<Self>,
+ ) -> Result<Option<(Self, Self)>> {
+    let reader = connect(state)?;
+    if reader.skew { return Ok(None); }
+    let writer = connect(state)?;
+    ensure!(!writer.skew, "Session host changed during upgrade");
+    Ok(Some((reader, writer)))
+ }
  fn connect_with(state:&Path,mut launch:impl FnMut(&Path)->Result<()>)->Result<Self>{
     let mut launched=false; let mut retiring=false;
     let name=pipe::name(state)?;
@@ -434,14 +444,21 @@ impl Host{
             Ok(f)=>{
                 let host=match Self::negotiated(f){
                     Ok(host)=>host,
-                    Err(e) if retiring && e.downcast_ref::<std::io::Error>().is_some_and(|io|matches!(io.kind(),std::io::ErrorKind::UnexpectedEof|std::io::ErrorKind::BrokenPipe|std::io::ErrorKind::ConnectionReset))=>{
+                    Err(e) if Self::connection_closed(&e)=>{
                         thread::sleep(Duration::from_millis(25));continue
                     }
                     Err(e)=>return Err(e)
                 };
                 if host.skew {
                     if retiring { drop(host);thread::sleep(Duration::from_millis(25));continue }
-                    if host.list()?.iter().all(|w|!w.alive) && host.stop_if_idle().is_ok(){
+                    let rows=match host.list(){
+                        Ok(rows)=>rows,
+                        Err(e) if Self::connection_closed(&e)=>{
+                            thread::sleep(Duration::from_millis(25));continue
+                        }
+                        Err(e)=>return Err(e)
+                    };
+                    if rows.iter().all(|w|!w.alive) && host.stop_if_idle().is_ok(){
                        retiring=true; drop(host);thread::sleep(Duration::from_millis(25));continue
                     }
                 }
@@ -449,13 +466,19 @@ impl Host{
             },
             Err(e)=>match e.downcast_ref::<std::io::Error>().and_then(|io|io.raw_os_error()){
                 Some(2) if !launched=>{ launch(state)?;launched=true; }
-                Some(2|231)=>(),
+                Some(2|109|231|232|233)=>(),
                 _=>return Err(e.context("Cannot connect to the registered session host")),
             }
         }
         thread::sleep(Duration::from_millis(25));
     }
     bail!("Session host did not become ready; no action was sent")
+ }
+ pub(crate) fn connection_closed(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<std::io::Error>().is_some_and(|io|
+        matches!(io.raw_os_error(), Some(2 | 109 | 232 | 233))
+        || matches!(io.kind(), std::io::ErrorKind::UnexpectedEof
+            | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset))
  }
  fn rpc(&self,v:Value)->Result<Value>{let mut f=self.pipe.lock().map_err(|_|anyhow!("Host connection unavailable"))?;send(&mut f,&v)?;let r=read_frame(&mut f)?;if let Some(e)=r["error"].as_str(){bail!("{e}")} Ok(r["ok"].clone())}
  pub fn list(&self)->Result<Vec<Info>>{Ok(serde_json::from_value(self.rpc(json!({"op":"list"}))?)?)}
@@ -743,12 +766,20 @@ mod tests {
     std::fs::create_dir_all(&state).unwrap();let mut old=fixture(&state,true);
     let admin=ready(&state);let info=admin.rpc(json!({"op":"create","kind":"shell","secretary":false,"cwd":state,"rows":16,"cols":60})).unwrap();
     let view=Host::connect_with(&state,|_|panic!("must retain live host")).unwrap();
-    assert!(view.warning().unwrap().contains("close active sessions"));
+    assert!(view.warning().unwrap().contains("switch automatically"));
     assert!(view.create(&state,"shell",false,16,60).is_err());assert_eq!(view.list().unwrap().len(),1);
-    view.close(info["id"].as_str().unwrap()).unwrap();drop(view);drop(admin);
+    assert!(Host::upgrade_connections(&state, |p| Host::connect_with(p, |_| panic!("must retain live host"))).unwrap().is_none());
+    view.close(info["id"].as_str().unwrap()).unwrap();
     let mut replacement=None;
-    let upgraded=Host::connect_with(&state,|p|{assert!(replacement.is_none());replacement=Some(fixture(p,false));Ok(())}).unwrap();
-    assert!(old.wait().unwrap().success());assert!(upgraded.warning().is_none());assert!(upgraded.list().unwrap().is_empty());
+    let (reader, upgraded)=Host::upgrade_connections(&state,|path|Host::connect_with(path,|p|{
+        assert!(replacement.is_none());replacement=Some(fixture(p,false));Ok(())
+    })).unwrap().unwrap();
+    assert!(old.wait().unwrap().success());
+    assert!(view.list().is_err());assert!(admin.list().is_err());
+    assert!(upgraded.warning().is_none());assert!(reader.list().unwrap().is_empty());
+    let next=upgraded.create(&state,"shell",false,16,60).unwrap();
+    assert_eq!(reader.list().unwrap()[0].id,next.id);
+    upgraded.close(&next.id).unwrap();
     upgraded.stop_if_idle().unwrap();assert!(replacement.unwrap().wait().unwrap().success());
  }
  #[test] fn idle_host_exits_only_after_last_session_and_frontend(){

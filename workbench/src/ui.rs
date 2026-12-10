@@ -935,8 +935,12 @@ fn valid_dir(p:&Path)->Result<PathBuf>{ensure!(p.is_absolute() && p.is_dir(),"En
 fn sec_browse(dir:PathBuf,original:PathBuf,c:usize)->Result<Page>{let dir=valid_dir(&dir)?;let Page::Folder(_,_,rows)=folder(dir.clone())? else{unreachable!()};Ok(Page::SecBrowse(dir,0,rows,original,c))}
 fn drive_picker(original:PathBuf,c:usize)->Page{let roots=(b'A'..=b'Z').map(|v|PathBuf::from(format!("{}:/",v as char))).filter(|p|p.is_dir()).collect();Page::SecBrowse(PathBuf::new(),0,roots,original,c)}
 fn load_secretary(state:&Path,index:&Path,clients:&[String])->(PathBuf,usize){let data=std::fs::read(state.join("secretary.json")).ok().and_then(|v|serde_json::from_slice::<serde_json::Value>(&v).ok()).unwrap_or_default();let dir=data["cwd"].as_str().map(Path::new).map(Path::to_path_buf).unwrap_or_else(||recommended_dir(index));(dir,clients.iter().position(|c|Some(c.as_str())==data["client"].as_str()).unwrap_or(0))}
-enum Update{Roster(Vec<Info>),Available(String),Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),Error(String)}
-fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Roster(items)=>{
+enum Update{HostUpgraded(Host),Roster(Vec<Info>),Available(String),Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),Error(String)}
+fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::HostUpgraded(host)=>{
+    a.host=host;
+    a.typing=false;
+    a.note="Background host updated. You can open new conversations.".into();
+},Update::Roster(items)=>{
         for w in &mut a.wins {
             if w.external.is_none() && !items.iter().any(|row|row.id==w.id) {
                 w.alive=false;
@@ -973,7 +977,9 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
     ensure!(io::stdin().is_terminal() && io::stdout().is_terminal(),"Interactive terminal required. Try --help.");
     enable_raw_mode()?;let _guard=Guard;execute!(io::stdout(),EnterAlternateScreen,event::EnableBracketedPaste,EnableMouseCapture)?;
     let mut term=Terminal::new(CrosstermBackend::new(io::stdout()))?;term.clear()?;
-    let host=Host::connect(state)?;let reader=Host::connect(state)?;
+    let mut host=Host::connect(state)?;
+    let reader=Host::connect(state)?;
+    if host.skew && !reader.skew { host=Host::connect(state)?; }
     let clients=crate::session::CLIENTS.iter().filter(|k|crate::session::available(k)).map(|k|k.to_string()).collect::<Vec<_>>();
     ensure!(!clients.is_empty(),"No supported native client found");
     let want=Arc::new(Mutex::new(None::<(String,usize)>));let demand=want.clone();
@@ -997,8 +1003,38 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         }).collect();
         if xtx.send(Update::External(p,rows)).is_err(){return}
     }std::thread::sleep(Duration::from_millis(800));});
+    let host_state=state.to_owned();
     let snapshots=std::thread::spawn(move||{let mut last=Instant::now()-Duration::from_secs(5);let mut prev=None;
-        loop{if last.elapsed()>Duration::from_millis(350){if let Ok(v)=reader.tasks(){if tx.send(Update::Tasks(v)).is_err(){break}}match reader.list(){Ok(rows)=>if tx.send(Update::Roster(rows)).is_err(){break},Err(e)=>{let _=tx.send(Update::Error(e.to_string()));break}}last=Instant::now()}
+        let mut reader=reader;
+        loop{if last.elapsed()>Duration::from_millis(350){
+            let roster=reader.list();
+            let upgrade=reader.skew && match &roster {
+                Ok(rows)=>rows.iter().all(|row|!row.alive),
+                Err(error)=>Host::connection_closed(error),
+            };
+            if upgrade {
+                match Host::upgrade_connections(&host_state, Host::connect) {
+                    Ok(Some((next_reader, writer)))=>{
+                        if tx.send(Update::HostUpgraded(writer)).is_err(){break}
+                        reader=next_reader;
+                        prev=None;
+                        continue;
+                    }
+                    Ok(None)=>{},
+                    Err(error)=>{
+                        if tx.send(Update::Error(format!("Background host switch will retry: {error}"))).is_err(){break}
+                        last=Instant::now();
+                        continue;
+                    }
+                }
+            }
+            if let Ok(v)=reader.tasks(){if tx.send(Update::Tasks(v)).is_err(){break}}
+            match roster {
+                Ok(rows)=>if tx.send(Update::Roster(rows)).is_err(){break},
+                Err(error)=>{let _=tx.send(Update::Error(error.to_string()));break}
+            }
+            last=Instant::now();
+        }
         let selected=demand.lock().unwrap().clone();
         if let Some((id,scroll))=selected{if let Ok(s)=reader.snapshot(&id,scroll){let stamp=(id.clone(),scroll,s.generation,s.rows,s.cols);if prev.as_ref()!=Some(&stamp){prev=Some(stamp);if tx.send(Update::Screen(id,scroll,s)).is_err(){break}}}}else{prev=None}
         std::thread::park_timeout(Duration::from_millis(75));}});
