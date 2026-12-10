@@ -1,3 +1,4 @@
+mod update;
 mod receipt_tool;
 mod startup;
 mod external;
@@ -118,12 +119,22 @@ fn main() -> Result<()> {
         Some("--m3-smoke") => m2_probe::lifecycle(),
         Some("--m2-smoke") => m2_probe::verify(),
         Some("--m2-probe-phase") => m2_probe::phase(&args.next().unwrap_or_default(), std::path::Path::new(&args.next().ok_or_else(||anyhow::anyhow!("Missing state directory"))?)),
+        Some("--retire-idle-host") => {
+            let state = args.next().context("Missing host state directory")?;
+            let h = host::Host::negotiated_existing(std::path::Path::new(&state))?;
+            if h.skew {
+                let count = h.list()?.iter().filter(|w| w.alive).count();
+                if count == 0 { h.stop_if_idle()?; println!("Retired idle host."); }
+                else { println!("Kept {count} live conversation(s) on the previous host."); }
+            }
+            Ok(())
+        },
         Some("--native-host") => host::serve(std::path::Path::new(&args.next().ok_or_else(|| anyhow::anyhow!("Missing state directory"))?)),
         Some("--fixture-child") => { println!("\x1b[38;2;30;160;160mMAID-PTY-END\x1b[0m"); Ok(()) },
         Some("--pty-smoke") => smoke(),
         Some("--workspace") => browse(&rows(&std::fs::read_to_string(args.next().ok_or_else(|| anyhow::anyhow!("Missing JSON path"))?)?)?),
         Some("--version"|"-V")=>{println!("MAID {}",env!("CARGO_PKG_VERSION"));Ok(())},
-        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --pty-smoke | --version\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
+        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --pty-smoke | --version\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nInstaller maintenance: --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
         first => {
             let mut rest: Vec<_> = first.map(String::from).into_iter().chain(args).collect();
             if let Some(command)=rest.first(){if !command.starts_with("-") || command=="--thread"{return startup::legacy(&env::current_exe()?, &rest);}}

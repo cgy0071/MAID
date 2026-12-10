@@ -90,13 +90,30 @@ function Expand-MaidPackage([string]$Archive, [string]$Destination) {
 }
 
 # Old and portable builds may use a different pipe even for the same project.
-function Show-MaidHostInventory([string]$Destination) {
+function Show-MaidHostInventory([string]$Destination, [string]$Index) {
     try {
         $hosts = @(Get-CimInstance Win32_Process -Filter "Name='maid.exe'" -ErrorAction Stop |
             Where-Object { $_.CommandLine -match '(?:^|\s)--native-host(?:\s|$)' -and $_.ExecutablePath -and
                 $_.ExecutablePath -ine (Join-Path $Destination 'maid.exe') })
         if ($hosts.Count -eq 0) { return }
         Write-Warning "Found $($hosts.Count) background MAID host(s) running from other builds or installations. Their live clients can still hold conversation locks after the frontend closes."
+        $stateRoot = Join-Path (Split-Path -Parent $Index) 'native-workbench-state'
+        $states = @($hosts | ForEach-Object {
+            if ($_.CommandLine -match '\s--native-host\s+(?:"([^"]+)"|([^"]+?))\s*$') {
+                $state = ($Matches[1] + $Matches[2]).Trim()
+                if ([IO.Path]::IsPathRooted($state) -and
+                    [IO.Path]::GetDirectoryName($state) -ieq $stateRoot -and
+                    [IO.Path]::GetFileName($state) -match '^host-[0-9a-f]{16}$') { $state }
+            }
+        } | Sort-Object -Unique)
+        # The installer may be used to reinstall or roll back an older release.
+        $candidateExe = Join-Path $Destination 'maid.exe'
+        $canRetire = $states.Count -gt 0 -and ((& $candidateExe --help) -match '--retire-idle-host')
+        foreach ($state in $states) {
+            if (-not $canRetire) { break }
+            & (Join-Path $Destination 'maid.exe') --retire-idle-host $state
+            if ($LASTEXITCODE) { Write-Warning 'An older host could not be retired automatically.' }
+        }
         foreach ($group in ($hosts | Group-Object ExecutablePath)) {
             Write-Host ("  {0}  (host PID: {1})" -f $group.Name, ($group.Group.ProcessId -join ', '))
         }
@@ -211,7 +228,7 @@ exit /b %errorlevel%
         }
         if (-not $NoPath) { Add-MaidToUserPath $bin }
 
-        Show-MaidHostInventory $destination
+        Show-MaidHostInventory $destination $index
         Write-Host "Installed MAID $number."
         Write-Host "Launcher: $launcher"
         Write-Host "Project index: $index"
