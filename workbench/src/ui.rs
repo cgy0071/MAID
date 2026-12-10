@@ -869,7 +869,11 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         Page::Reopen(..)=>unreachable!(),
         Page::ConfirmX(_,yes,_)=>{if matches!(k.code,K::Tab|K::BackTab|K::Left|K::Right){*yes=!*yes;return Ok(true)}if (k.code==K::Enter && !*yes)||matches!(k.code,K::Char('n'|'N')){a.page=Page::Home;return Ok(true)}if matches!(k.code,K::Enter|K::Char('y'|'Y')){match a.selected{
             Node::Project(p)=>{let dir=a.projects[p].1.clone();ensure!(!a.host.list()?.iter().any(|w|w.alive && paths_same(Path::new(&w.cwd),&dir)),"Close active native conversations before removing this project");projects::remove(&a.index,&a.projects[p].0,&dir)?;a.wins.retain(|w|w.p!=p);for w in &mut a.wins{if !w.secretary && w.p>p{w.p-=1}}a.projects.remove(p);a.navigate(Node::Secretary);a.note="Removed from index. Project files untouched.".into();}
-            _=>{if let Some(i)=w{let win=&a.wins[i];if let Some(ref row)=win.external{external::unbind(&a.state,row)?;let p=win.p;a.wins[i].visible=false;a.navigate(Node::Project(p));a.page=Page::Home;a.note="Unbound. External conversation unchanged.".into();return Ok(true)}a.host.close(&win.id)?;a.wins[i].alive=false;a.note="Conversation closed.".into();}}}a.page=Page::Home;}}
+            _=>{if let Some(i)=w{let win=&a.wins[i];if let Some(ref row)=win.external{external::unbind(&a.state,row)?;let p=win.p;a.wins[i].visible=false;a.navigate(Node::Project(p));a.page=Page::Home;a.note="Unbound. External conversation unchanged.".into();return Ok(true)}let parent=if win.secretary{Node::Secretary}else{Node::Project(win.p)};
+                    a.host.close(&win.id)?;
+                    a.wins[i].alive=false;
+                    a.wins[i].visible=false;
+                    a.navigate(parent);a.note="Conversation closed.".into();}}}a.page=Page::Home;}}
         Page::TransferNew(p,c,client)=>{let(np,nc,b)=(*p,*c,*client);match k.code{K::Tab|K::BackTab|K::Up|K::Down=>*client=!b,K::Left|K::Right|K::Char(' ')=>{if b{*c=step(*c,a.clients.len(),k.code)}else{*p=step(*p,a.projects.len(),k.code)}},K::Enter=>{let i=w.unwrap();ensure!(ledger::snapshot(db,&a.wins[i].id)?==a.original,"Source changed. Reopen the transfer.");let info=a.host.create(&a.projects[np].1,&a.clients[nc],false,a.launch_size.0,a.launch_size.1)?;a.page=Page::Home;if let Err(e)=ledger::transfer_checked(db,&a.wins[i].id,&info.id,&a.original){if a.host.close(&info.id).is_err(){anyhow::bail!("Transfer failed: {e}. New destination still visible; close it with X.")}anyhow::bail!("Transfer failed: {e}. New destination closed.")};a.wins[i].role=String::new();a.awaiting=Some(info.id);a.note="Transferred to new conversation".into();},_=>{}}}
         Page::Transfer(j)=>{let src=w.unwrap();let j=*j;let targets=a.targets(src);match k.code{K::Char('n'|'N') if !a.projects.is_empty()=>a.page=Page::TransferNew(if a.wins[src].secretary{0}else{a.wins[src].p},0,false),K::Left|K::Right|K::Char(' ')=>a.page=Page::Transfer(step(j,targets.len(),k.code)),K::Enter=>{if let Some(&t)=targets.get(j){ledger::transfer_checked(db,&a.wins[src].id,&a.wins[t].id,&a.original)?;a.wins[src].role=ledger::role(db,&a.wins[src].id)?;a.wins[t].role=ledger::role(db,&a.wins[t].id)?;a.navigate(Node::Window(t));a.page=Page::Home;a.note="Role transferred".into();}},_=>{}}}
         Page::Help=>if k.code==K::Char('?'){a.page=Page::Home},
@@ -931,8 +935,26 @@ fn valid_dir(p:&Path)->Result<PathBuf>{ensure!(p.is_absolute() && p.is_dir(),"En
 fn sec_browse(dir:PathBuf,original:PathBuf,c:usize)->Result<Page>{let dir=valid_dir(&dir)?;let Page::Folder(_,_,rows)=folder(dir.clone())? else{unreachable!()};Ok(Page::SecBrowse(dir,0,rows,original,c))}
 fn drive_picker(original:PathBuf,c:usize)->Page{let roots=(b'A'..=b'Z').map(|v|PathBuf::from(format!("{}:/",v as char))).filter(|p|p.is_dir()).collect();Page::SecBrowse(PathBuf::new(),0,roots,original,c)}
 fn load_secretary(state:&Path,index:&Path,clients:&[String])->(PathBuf,usize){let data=std::fs::read(state.join("secretary.json")).ok().and_then(|v|serde_json::from_slice::<serde_json::Value>(&v).ok()).unwrap_or_default();let dir=data["cwd"].as_str().map(Path::new).map(Path::to_path_buf).unwrap_or_else(||recommended_dir(index));(dir,clients.iter().position(|c|Some(c.as_str())==data["client"].as_str()).unwrap_or(0))}
-enum Update{Available(String),Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),Error(String)}
-fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Available(version)=>a.available=Some(version),Update::Tasks(v)=>a.envelopes=v,Update::External(path,items)=>{if let Some(p)=a.projects.iter().position(|(_,root)|root==&path){for w in &mut a.wins{if w.p==p && w.external.is_some(){w.visible=false;}}for(r,body)in items{apply_external(a,db,p,r,body)?;}for w in &mut a.wins{if w.p==p && w.external.is_some() && !w.visible{w.body.clear();}}if let Some(i)=a.window(){if !a.wins[i].visible{a.navigate(Node::Project(p));a.page=Page::Home;a.note="External binding changed. Refresh with A.".into();}}}},Update::Error(e)=>a.note=e,Update::List(items)=>{let previous=if a.selected==Node::Secretary{a.window()}else{None};for row in items{
+enum Update{Roster(Vec<Info>),Available(String),Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),Error(String)}
+fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Roster(items)=>{
+        for w in &mut a.wins {
+            if w.external.is_none() && !items.iter().any(|row|row.id==w.id) {
+                w.alive=false;
+                w.visible=false;
+            }
+        }
+        if let Node::Window(i)=a.selected {
+            let w=&a.wins[i];
+            if w.external.is_none() && !w.visible {
+                let parent=if w.secretary{Node::Secretary}else{Node::Project(w.p)};
+                a.navigate(parent);
+                a.typing=false;
+                a.page=Page::Home;
+                a.note="Conversation closed.".into();
+            }
+        }
+        apply(a,db,Update::List(items))?;
+    },Update::Available(version)=>a.available=Some(version),Update::Tasks(v)=>a.envelopes=v,Update::External(path,items)=>{if let Some(p)=a.projects.iter().position(|(_,root)|root==&path){for w in &mut a.wins{if w.p==p && w.external.is_some(){w.visible=false;}}for(r,body)in items{apply_external(a,db,p,r,body)?;}for w in &mut a.wins{if w.p==p && w.external.is_some() && !w.visible{w.body.clear();}}if let Some(i)=a.window(){if !a.wins[i].visible{a.navigate(Node::Project(p));a.page=Page::Home;a.note="External binding changed. Refresh with A.".into();}}}},Update::Error(e)=>a.note=e,Update::List(items)=>{let previous=if a.selected==Node::Secretary{a.window()}else{None};for row in items{
     if let Some(w)=a.wins.iter_mut().find(|w|w.id==row.id){w.alive=row.alive;w.receive_left=row.receive_left;continue}
     let p=if row.secretary{usize::MAX}else if let Some(p)=a.projects.iter().position(|(_,p)|paths_same(p,Path::new(&row.cwd))){p}else{continue};
     let role=ledger::role(db,&row.id)?;a.wins.push(Win{p,name:row.name.replace(" (resumed) #", " #"),id:row.id.clone(),kind:row.kind,role,alive:row.alive,receive_left:row.receive_left,secretary:row.secretary,external:None,body:String::new(),visible:true,screen:None,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(24,80)});
@@ -976,7 +998,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         if xtx.send(Update::External(p,rows)).is_err(){return}
     }std::thread::sleep(Duration::from_millis(800));});
     let snapshots=std::thread::spawn(move||{let mut last=Instant::now()-Duration::from_secs(5);let mut prev=None;
-        loop{if last.elapsed()>Duration::from_millis(350){if let Ok(v)=reader.tasks(){if tx.send(Update::Tasks(v)).is_err(){break}}match reader.list(){Ok(rows)=>if tx.send(Update::List(rows)).is_err(){break},Err(e)=>{let _=tx.send(Update::Error(e.to_string()));break}}last=Instant::now()}
+        loop{if last.elapsed()>Duration::from_millis(350){if let Ok(v)=reader.tasks(){if tx.send(Update::Tasks(v)).is_err(){break}}match reader.list(){Ok(rows)=>if tx.send(Update::Roster(rows)).is_err(){break},Err(e)=>{let _=tx.send(Update::Error(e.to_string()));break}}last=Instant::now()}
         let selected=demand.lock().unwrap().clone();
         if let Some((id,scroll))=selected{if let Ok(s)=reader.snapshot(&id,scroll){let stamp=(id.clone(),scroll,s.generation,s.rows,s.cols);if prev.as_ref()!=Some(&stamp){prev=Some(stamp);if tx.send(Update::Screen(id,scroll,s)).is_err(){break}}}}else{prev=None}
         std::thread::park_timeout(Duration::from_millis(75));}});
@@ -1051,6 +1073,14 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
 #[cfg(test)]
 mod tests{
     use super::*;use ratatui::backend::TestBackend;
+    #[test]
+    fn closed_native_window_disappears_after_host_refresh() {
+        let mut a=test_app();
+        let db=Path::new("unused");
+        apply(&mut a,db,Update::Roster(vec![])).unwrap();
+        assert!(!a.tree().contains(&Node::Window(0)));
+        assert!(matches!(a.selected,Node::Project(0)));
+    }
     #[test]
     fn resume_and_external_link_are_distinct_at_narrow_widths() {
         for width in [48, 64] {
