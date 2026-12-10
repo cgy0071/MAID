@@ -289,6 +289,19 @@ fn footer(f:&mut Frame, r:Rect, actions:&[Action], color:bool){
     }
     f.render_widget(Paragraph::new(Line::from(spans)).style(base),r);
 }
+// Conversation status shares the footer, never the child viewport.
+fn conversation_footer(f:&mut Frame, r:Rect, typing:bool, writable:bool, notice:Option<&str>, color:bool) {
+    let all=actions(&Page::Conversation,Node::Secretary,false,typing,writable);
+    let Some(notice)=notice.filter(|_|r.width>=24) else {footer(f,r,all,color);return};
+    let mut quick=vec![("Esc","Back")];
+    if typing{quick.push(("Ctrl+]","Read only"));}
+    else if writable{quick.push(("Enter","Type"));}
+    let keys=(if typing{30}else{27}).min(r.width-10);
+    footer(f,r,&quick,color);
+    let style=if color{Style::default().bg(Color::Rgb(27,37,44)).fg(Color::Rgb(226,183,103))}else{Style::default()};
+    let status=Rect::new(r.x+keys,r.y,r.width-keys,r.height);
+    f.render_widget(Paragraph::new(fit_label(&notice.replace(['\r','\n']," "),usize::from(status.width))).style(style),status);
+}
 fn tree_slice(tree:&[Node],a:&App,h:usize)->Vec<Node>{
     if h==0{return vec![]}
     let ix=tree.iter().position(|&n|n==a.selected).unwrap_or(0);
@@ -439,8 +452,12 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     if matches!(a.page,Page::Conversation|Page::Home){pane_switch(f,a,false);}
     let toolbar_rows=toolbar(inside,false,true,false).last().map_or(0,|v|v.2.bottom()-inside.y);
     a.launch_size=(inside.height.saturating_sub(toolbar_rows).max(1),inside.width.max(1));
-    if let Some(warning)=a.host.warning(){let msg=w.and_then(|i|a.upgrade_blockers.get(&a.wins[i].id)).map_or(warning,|reason|reason.message());let n=(msg.len().div_ceil(inside.width.max(1) as usize) as u16).min(inside.height); f.render_widget(Paragraph::new(msg).style(themed(a.color,Color::Yellow)).wrap(Wrap{trim:false}),Rect::new(inside.x,inside.y,inside.width,n));inside.y+=n;inside.height-=n;}
-    if !a.note.is_empty() && inside.height>2{
+    let warning=a.host.warning().map(|warning|
+        w.and_then(|i|a.upgrade_blockers.get(&a.wins[i].id)).map_or(warning,|reason|reason.message()));
+    if !full {
+        if let Some(msg)=warning{let n=(msg.len().div_ceil(inside.width.max(1) as usize) as u16).min(inside.height); f.render_widget(Paragraph::new(msg).style(themed(a.color,Color::Yellow)).wrap(Wrap{trim:false}),Rect::new(inside.x,inside.y,inside.width,n));inside.y+=n;inside.height-=n;}
+    }
+    if !full && !a.note.is_empty() && inside.height>2{
         inside.height-=1;
         f.render_widget(Paragraph::new(a.note.as_str()).style(themed(a.color,Color::Yellow)),Rect::new(inside.x,inside.y+inside.height,inside.width,1));
     }
@@ -521,6 +538,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         }}
     }
     let mut offset=0;
+    let mut receive_status=None;
     if let Some(i)=w.filter(|_|matches!(a.page,Page::Home|Page::Conversation)){
         let external=a.wins[i].external.is_some();
         let receive_left=a.wins[i].receive_left;
@@ -528,11 +546,22 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             f.render_widget(Paragraph::new(label).style(themed(a.color,Color::Cyan)),rect);
             offset=rect.bottom()-inside.y;a.buttons.push((rect,action));
         }
+        if full {
+            // Reserve space for the largest toolbar for this source, so grants,
+            // exit notifications and input lease changes cannot move the PTY.
+            offset=toolbar(inside,external,true,true).last().map_or(0,|v|v.2.bottom()-inside.y);
+        }
         if receive_left!=0 {
-            text.insert(0,if receive_left==u64::MAX{"Receiving: unlimited".into()}else{format!("Receiving: {receive_left} remaining")});
+            receive_status=Some(if receive_left==u64::MAX{"Receiving: unlimited".into()}else{format!("Receiving: {receive_left} remaining")});
         }
     }
-    for t in text{let style=if t.starts_with("> "){if a.color{Style::default().fg(Color::White).bg(Color::Rgb(43,79,91)).add_modifier(Modifier::BOLD)}else{Style::default().add_modifier(Modifier::REVERSED)}}else{themed(a.color,Color::White)};let par=Paragraph::new(t.clone()).style(style).wrap(Wrap{trim:false});let count=par.line_count(inside.width.max(1)).max(1) as u16;
+    if !full { if let Some(status)=receive_status.take(){text.insert(0,status);} }
+    let notice=if full{
+        (!a.note.is_empty()).then_some(a.note.as_str()).or(warning)
+            .or_else(||text.first().map(String::as_str)).or(receive_status.as_deref())
+    }else{None};
+    if !full {
+    for t in text.iter(){let style=if t.starts_with("> "){if a.color{Style::default().fg(Color::White).bg(Color::Rgb(43,79,91)).add_modifier(Modifier::BOLD)}else{Style::default().add_modifier(Modifier::REVERSED)}}else{themed(a.color,Color::White)};let par=Paragraph::new(t.clone()).style(style).wrap(Wrap{trim:false});let count=par.line_count(inside.width.max(1)).max(1) as u16;
         let height=count.min(inside.height.saturating_sub(offset));if height==0{break}
         let rect=Rect::new(inside.x,inside.y+offset,inside.width,height);
         f.render_widget(par,rect);offset+=height;}
@@ -540,6 +569,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         if offset>=inside.height { break; }
         f.render_widget(Paragraph::new(line).style(themed(a.color,Color::White)),Rect::new(inside.x,inside.y+offset,inside.width,1));
         offset+=1;
+    }
     }
     if screen {
         if !full && inside.height.saturating_sub(offset)>=2{
@@ -563,7 +593,10 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             if win.external.is_some(){win.max_scroll=crate::transcript::draw_cached(f,r,&win.body,a.color,a.scroll);a.scroll=a.scroll.min(win.max_scroll);}else if let Some(p)=&win.screen{grid(f,r,p.screen(),a.color,!full && win.max_scroll==0);}else{f.render_widget(Paragraph::new("Waiting for output..."),r)}
         }
     }
-    footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,w.is_some_and(|i|a.wins[i].alive && a.wins[i].external.is_none())),a.color);(inner,shown)
+    let writable=live && !external;
+    if full { conversation_footer(f,foot,a.typing,writable,notice,a.color); }
+    else { footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,writable),a.color); }
+    (inner,shown)
 }
 fn wheel(a:&mut App,sidebar:Rect,m:event::MouseEvent)->Result<()>{
     let down=m.kind==MouseEventKind::ScrollDown;
@@ -878,7 +911,16 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         Page::Transfer(j)=>{let src=w.unwrap();let j=*j;let targets=a.targets(src);match k.code{K::Char('n'|'N') if !a.projects.is_empty()=>a.page=Page::TransferNew(if a.wins[src].secretary{0}else{a.wins[src].p},0,false),K::Left|K::Right|K::Char(' ')=>a.page=Page::Transfer(step(j,targets.len(),k.code)),K::Enter=>{if let Some(&t)=targets.get(j){ledger::transfer_checked(db,&a.wins[src].id,&a.wins[t].id,&a.original)?;a.wins[src].role=ledger::role(db,&a.wins[src].id)?;a.wins[t].role=ledger::role(db,&a.wins[t].id)?;a.navigate(Node::Window(t));a.page=Page::Home;a.note="Role transferred".into();}},_=>{}}}
         Page::Help=>if k.code==K::Char('?'){a.page=Page::Home},
         Page::Conversation=>{let Some(i)=w else{return Ok(true)};if a.wins[i].external.is_some(){match k.code{K::PageUp=>a.slide(false,page),K::PageDown=>a.slide(true,page),_=>a.note="View only. Type in the original window.".into()}return Ok(true)}match k.code {
-            code if (!a.typing && matches!(code,K::Enter|K::Char('i'))) || (k.modifiers.contains(Mod::CONTROL) && matches!(code,K::Char('g'|']'))) =>{if a.typing{a.host.release(&a.wins[i].id)?;a.typing=false;}else if a.wins[i].alive{a.host.acquire(&a.wins[i].id)?;a.typing=true;}a.note.clear();a.scroll=0},
+            K::Char(']') if k.modifiers.contains(Mod::CONTROL)=>{
+                if a.typing{a.host.release(&a.wins[i].id)?;a.typing=false;}
+                a.note.clear();
+            },
+            code if (!a.typing && matches!(code,K::Enter|K::Char('i'))) || (k.modifiers.contains(Mod::CONTROL) && code==K::Char('g'))=>{
+                if a.typing{a.host.release(&a.wins[i].id)?;a.typing=false;}
+                else if a.wins[i].alive{a.host.acquire(&a.wins[i].id)?;a.typing=true;}
+                // Permission changes do not navigate terminal history.
+                a.note.clear();
+            },
             K::PageUp=>a.slide(false,page),K::PageDown=>a.slide(true,page),
             _ if a.typing && a.wins[i].alive=>{if let Some(v)=send_key(k){a.host.input(&a.wins[i].id,&v)?;a.scroll=0}},
             _=>a.note=if a.wins[i].alive{"Read only. Enter enables input."}else{"Conversation ended. Read only."}.into(),
@@ -977,7 +1019,10 @@ fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::HostUpgraded(
 pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:bool)->Result<()>{
     ensure!(io::stdin().is_terminal() && io::stdout().is_terminal(),"Interactive terminal required. Try --help.");
     enable_raw_mode()?;let _guard=Guard;execute!(io::stdout(),EnterAlternateScreen,event::EnableBracketedPaste,EnableMouseCapture)?;
-    let mut term=Terminal::new(CrosstermBackend::new(io::stdout()))?;term.clear()?;
+    // Batch the cell diff before flushing to the console, including on a
+    // border recolor. Avoid sending a succession of partial drawing writes.
+    let output=io::BufWriter::with_capacity(256*1024,io::stdout());
+    let mut term=Terminal::new(CrosstermBackend::new(output))?;term.clear()?;
     let mut host=Host::connect(state)?;
     let reader=Host::connect(state)?;
     if host.skew && !reader.skew { host=Host::connect(state)?; }
@@ -1071,14 +1116,29 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         if dirty { term.draw(|f|{hit=draw(f,&mut a)})?; dirty=false; }
         *watch.lock().unwrap()=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
         {let next=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));let mut demand=want.lock().unwrap();if *demand!=next{*demand=next;drop(demand);snapshots.thread().unpark();}}
-        let desired=a.window().filter(|&i|a.wins[i].external.is_none()).filter(|_|matches!(a.page,Page::Conversation) || (matches!(a.page,Page::Home) && (!a.compact || a.folded))).map(|i|{let w=&a.wins[i];(w.id.clone(),w.size,a.typing)}); if observed_geometry!=desired{observed_geometry=desired.clone();settled_since=Instant::now();}
-        let same_session=geometry.as_ref().zip(desired.as_ref()).is_some_and(|(old,new):(&(String,(u16,u16),bool),_)|old.0==new.0);
-        if geometry!=desired && (!same_session || settled_since.elapsed()>=Duration::from_millis(350)) && Instant::now()>=retry_resize{if let Some((ref id,(r,c),_))=desired{if a.host.resize(id,r,c).is_ok(){geometry=desired;}else{retry_resize=Instant::now()+Duration::from_millis(500);}}else{geometry=None;}}
+        let visible=a.window().filter(|&i|a.wins[i].external.is_none() && a.wins[i].alive)
+            .filter(|_|matches!(a.page,Page::Conversation) || (matches!(a.page,Page::Home) && (!a.compact || a.folded)));
+        let desired=visible.map(|i|{let w=&a.wins[i];(w.id.clone(),w.size)});
+        if observed_geometry!=desired{observed_geometry=desired.clone();settled_since=Instant::now();}
+        let same_session=geometry.as_ref().zip(desired.as_ref()).is_some_and(|(old,new):(&(String,(u16,u16)),_)|old.0==new.0);
+        // A second frontend may have chosen another size while it held input.
+        // Reconcile only a measured mismatch when we own input, not every
+        // time the lease changes. Rate-limit while a new snapshot is in flight.
+        let mismatch=a.typing && visible.is_some_and(|i|{
+            let w=&a.wins[i];
+            w.screen.as_ref().is_some_and(|p|p.screen().size()!=w.size)
+        });
+        if (geometry!=desired || mismatch) && (!same_session || settled_since.elapsed()>=Duration::from_millis(350)) && Instant::now()>=retry_resize{
+            if let Some((ref id,(r,c)))=desired{
+                if a.host.resize(id,r,c).is_ok(){geometry=desired;retry_resize=Instant::now()+Duration::from_millis(120);}
+                else{retry_resize=Instant::now()+Duration::from_millis(500);}
+            }else{geometry=None;}
+        }
         let input=if let Some(e)=pending.take(){e}else{if !event::poll(Duration::from_millis(12))?{continue}event::read()?};
         if matches!(&input,Event::Mouse(m) if m.kind==MouseEventKind::Moved){continue}
         dirty=true;
         match input{
-            Event::Paste(value)=>if matches!(a.page,Page::Conversation) && a.typing{if let Some(i)=a.window(){if let Err(e)=a.host.input(&a.wins[i].id,value.as_bytes()){a.note=e.to_string()}}}else{paste_draft(&mut a,&value)},
+            Event::Paste(value)=>if matches!(a.page,Page::Conversation) && a.typing{if let Some(i)=a.window(){match a.host.input(&a.wins[i].id,value.as_bytes()){Ok(())=>a.scroll=0,Err(e)=>a.note=e.to_string()}}}else{paste_draft(&mut a,&value)},
             Event::Key(k)=>{let step=term.size()?.height.saturating_sub(6).max(1) as usize;match key(&mut a,k,db,step){Ok(false)=>break,Err(e)=>a.note=format!("Action failed: {e}"),_=>{}}},
             Event::Mouse(m) if dragging_divider && matches!(m.kind,MouseEventKind::Drag(event::MouseButton::Left)|MouseEventKind::Up(event::MouseButton::Left))=>{
                 let width=term.size()?.width;
@@ -1244,7 +1304,8 @@ mod tests{
             key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),db,10).unwrap();
             term.draw(|f|{let (_,hits)=draw(f,&mut a);assert_eq!(hits.is_empty(),width<72);}).unwrap();
             let last=a.buttons.iter().map(|(r,_)|r.bottom()).max().unwrap();
-            assert_eq!(a.wins[0].size,(22-last,if width<72{width-2}else{width-width/3-2}));
+            assert!(a.viewport.y>=last && a.viewport.bottom()==22);
+            assert_eq!(a.wins[0].size,(22-a.viewport.y,if width<72{width-2}else{width-width/3-2}));
             for (r,_) in &a.buttons {
                 let word=(r.x..r.right()).map(|x|term.backend().buffer()[(x,r.y)].symbol()).collect::<String>();
                 assert!(word.starts_with('[') && word.ends_with(']'),"{word}");
@@ -1298,7 +1359,7 @@ mod tests{
         for (code,mods,width,sidebar) in [(K::Enter,Mod::NONE,65,true),(K::Char('b'),Mod::CONTROL,98,false),(K::Char('b'),Mod::CONTROL,65,true)]{
             key(&mut a,KeyEvent::new(code,mods),Path::new("unused"),10).unwrap();
             t.draw(|f|{let(_,hits)=draw(f,&mut a);assert_eq!(hits.contains(&Some(Node::Window(0))),sidebar);}).unwrap();
-            assert_eq!(a.wins[0].size,(26,width));assert!(!a.typing);assert!(matches!(a.page,Page::Conversation));
+            assert_eq!(a.wins[0].size,(if width==65{25}else{26},width));assert!(!a.typing);assert!(matches!(a.page,Page::Conversation));
         }
         assert!(a.buttons.iter().any(|(_,action)|*action==Click::SendTask));
         click(&mut a,Path::new("unused-nonexistent-test-roles.sqlite3"),Click::SendTask).unwrap();
@@ -1326,6 +1387,51 @@ mod tests{
             a.page=Page::Conversation;
         }
         key(&mut a,KeyEvent::new(K::Esc,Mod::NONE),Path::new("unused"),10).unwrap();assert!(matches!(a.page,Page::Home));assert_eq!(a.selected,Node::Window(0));
+    }
+    #[test]
+    fn focused_terminal_keeps_cells_and_geometry_through_mode_and_status_changes(){
+        use ratatui::buffer::Cell;
+        for (width,height) in [(48,24),(64,24),(100,30)] {
+            let mut a=test_app();
+            a.page=Page::Conversation;
+            let mut t=Terminal::new(TestBackend::new(width,height)).unwrap();
+            t.draw(|f|{draw(f,&mut a);}).unwrap();
+            let viewport=a.viewport;
+            let (rows,cols)=a.wins[0].size;
+            let sample=(1..=rows).map(|y|format!("\x1b[{y};1H\x1b[38;2;13;186;200m? {y} ?")).collect::<String>();
+            let mut p=vt100::Parser::new(rows,cols,0);
+            p.process(sample.as_bytes());
+            a.wins[0].screen=Some(p);
+            a.wins[0].cursor_position=Some((rows-2,4));
+            a.wins[0].hide_cursor=false;
+            a.wins[0].displayed_scroll=12;
+            a.scroll=12;
+            let cells=|t:&Terminal<TestBackend>|->Vec<Cell>{
+                (viewport.y..viewport.bottom()).flat_map(|y|
+                    (viewport.x..viewport.right()).map(move |x|t.backend().buffer()[(x,y)].clone())
+                ).collect()
+            };
+            t.draw(|f|{draw(f,&mut a);}).unwrap();
+            let before=cells(&t);
+            assert_eq!(before[0].symbol(),"?");
+            assert_eq!(before[0].fg,Color::Rgb(13,186,200));
+            a.envelopes=vec![serde_json::json!({"to":"test","status":"queued","target_hint":"input_held"})];
+            a.wins[0].receive_left=3;
+            a.note="Synthetic notice".into();
+            a.typing=true;
+            t.draw(|f|{draw(f,&mut a);}).unwrap();
+            assert_eq!(a.viewport,viewport);
+            assert_eq!(cells(&t),before);
+            assert_eq!(a.scroll,12);
+            a.typing=false;
+            a.wins[0].receive_left=0;
+            key(&mut a,KeyEvent::new(K::Char(']'),Mod::CONTROL),Path::new("unused"),10).unwrap();
+            assert!(!a.typing);
+            t.draw(|f|{draw(f,&mut a);}).unwrap();
+            assert_eq!(a.viewport,viewport);
+            assert_eq!(cells(&t),before);
+            assert_eq!(a.scroll,12);
+        }
     }
     #[test]fn recommended_folder_round_trip_and_custom_wrap(){
         let index=Path::new("demo/projects.json");let first=recommended_dir(index);
