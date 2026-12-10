@@ -193,6 +193,10 @@ fn target_label(a: &App, id: &str, width: usize) -> Option<Line<'static>> {
 }
 
 const SHELL_BG:Color=Color::Rgb(23,32,40);
+const FOCUS_BG:Color=Color::Rgb(43,79,91);
+const FOCUS_BORDER:Color=Color::Rgb(109,166,182);
+const PASSIVE_BORDER:Color=Color::Rgb(73,92,104);
+const PASSIVE_TEXT:Color=Color::Rgb(143,163,175);
 fn panel(title:&str,color:bool)->Block<'_>{Block::default().style(if color{Style::default().bg(SHELL_BG)}else{Style::default()}).borders(Borders::ALL).border_type(BorderType::Rounded).border_style(themed(color,Color::Rgb(95,139,151))).title(Span::styled(title,themed(color,Color::Cyan).add_modifier(Modifier::BOLD)))}
 fn col(c:vt100::Color)->Color{match c{vt100::Color::Default=>Color::Reset,vt100::Color::Idx(i)=>Color::Indexed(i),vt100::Color::Rgb(r,g,b)=>Color::Rgb(r,g,b)}}
 fn grid(f:&mut Frame,area:Rect,s:&vt100::Screen,color:bool,preview:bool) {
@@ -251,18 +255,21 @@ fn paint(f:&mut Frame,x:u16,y:u16,c:&vt100::Cell,color:bool){
         let glyph=c.contents();f.buffer_mut()[(x,y)].set_symbol(if glyph.is_empty(){" "}else{&glyph}).set_style(st);
 }
 type Action = (&'static str, &'static str);
-fn actions(page:&Page, node:Node, save:bool, typing:bool, writable:bool)->&'static [Action] {
+// For Home, can_enter means a conversation is available, including read-only
+// windows. In Conversation it means the child can accept an input lease.
+fn actions(page:&Page, node:Node, save:bool, typing:bool, can_enter:bool)->&'static [Action] {
     match page {
         Page::Home=>match node {
-            Node::AddProject=>&[("Enter","Add project"),("?","Help")],
-            Node::Secretary if !writable=>&[("Enter","Setup"),("P","Project"),("?","Help")],
-            Node::Secretary=>&[("S","Setup"),("P","Project"),("Enter","Open"),("?","Help")],
-            Node::Project(_)=>&[("N","New chat"),("A","Resume / Link"),("Delete","Remove"),("?","Help")],
-            Node::Window(_)=>&[("Enter","Open"),("Alt+E","Role"),("Alt+T","Transfer"),("Delete","Close/unbind")],
+            Node::AddProject=>&[("↑↓","Select"),("Enter","Add project"),("?","Help")],
+            Node::Secretary if !can_enter=>&[("↑↓","Select"),("Enter","Setup"),("P","Project"),("?","Help")],
+            Node::Secretary=>&[("↑↓","Select"),("Enter","Focus chat"),("S","Setup"),("?","Help")],
+            Node::Project(_) if can_enter=>&[("↑↓","Select"),("Enter","Focus chat"),("N","New chat"),("A","Resume / Link")],
+            Node::Project(_)=>&[("↑↓","Select"),("N","New chat"),("A","Resume / Link"),("Delete","Remove")],
+            Node::Window(_)=>&[("↑↓","Select"),("Enter","Focus chat"),("Alt+E","Role"),("Alt+T","Transfer"),("Delete","Close/unbind")],
         },
-        Page::Conversation if typing=>&[("Ctrl+]","Read only"),("Ctrl+B","Sidebar"),("Esc","Back")],
-        Page::Conversation if writable=>&[("Enter","Type"),("Ctrl+B","Sidebar"),("Esc","Back"),("PgUp/Dn","Scroll")],
-        Page::Conversation=>&[("Ctrl+B","Sidebar"),("Esc","Back"),("PgUp/Dn","Scroll")],
+        Page::Conversation if typing=>&[("Esc","Projects"),("Ctrl+]","Read only"),("↑↓","Client"),("Ctrl+B","Sidebar")],
+        Page::Conversation if can_enter=>&[("Esc","Projects"),("Enter","Type"),("↑↓","Scroll"),("Ctrl+B","Sidebar")],
+        Page::Conversation=>&[("Esc","Projects"),("↑↓","Scroll"),("Ctrl+B","Sidebar")],
         Page::Send(_,_,_,5)=>&[("←→","Button"),("Enter","Select"),("Esc","Cancel")],
         Page::Send(..)=>&[("↑↓","Field"),("←→","Target"),("Enter","Select"),("Esc","Cancel")],
         Page::Help=>&[("Esc","Back")],
@@ -278,12 +285,15 @@ fn actions(page:&Page, node:Node, save:bool, typing:bool, writable:bool)->&'stat
         _=>&[("↑↓","Field"),("←→","Choose"),("Enter","Review"),("Esc","Back")],
     }
 }
+fn action_width((key,label):Action)->usize{
+    Line::from(key).width()+Line::from(label).width()+4
+}
 fn footer(f:&mut Frame, r:Rect, actions:&[Action], color:bool){
     let base=if color{Style::default().bg(Color::Rgb(27,37,44)).fg(Color::Rgb(168,182,190))}else{Style::default()};
     let cap=if color{base.fg(Color::Rgb(192,220,225)).bg(Color::Rgb(49,66,75))}else{base.add_modifier(Modifier::BOLD)};
     let mut spans=vec![];let mut used=0;
     for &(key,label) in actions{
-        let cost=Line::from(key).width()+Line::from(label).width()+4;
+        let cost=action_width((key,label));
         if used+cost>usize::from(r.width){continue}
         spans.extend([Span::styled(format!(" {key} "),cap),Span::styled(format!(" {label} "),base)]);used+=cost;
     }
@@ -293,11 +303,17 @@ fn footer(f:&mut Frame, r:Rect, actions:&[Action], color:bool){
 fn conversation_footer(f:&mut Frame, r:Rect, typing:bool, writable:bool, notice:Option<&str>, color:bool) {
     let all=actions(&Page::Conversation,Node::Secretary,false,typing,writable);
     let Some(notice)=notice.filter(|_|r.width>=24) else {footer(f,r,all,color);return};
-    let mut quick=vec![("Esc","Back")];
-    if typing{quick.push(("Ctrl+]","Read only"));}
-    else if writable{quick.push(("Enter","Type"));}
-    let keys=(if typing{30}else{27}).min(r.width-10);
-    footer(f,r,&quick,color);
+    // Keep the focus/lease hints visible when space permits, with room for
+    // the message that explains an input denial or a host warning.
+    let mut keys=0;
+    let mut count=0;
+    for &action in all {
+        let next=keys+action_width(action) as u16;
+        if next>r.width-10{break}
+        keys=next;
+        count+=1;
+    }
+    footer(f,r,&all[..count],color);
     let style=if color{Style::default().bg(Color::Rgb(27,37,44)).fg(Color::Rgb(226,183,103))}else{Style::default()};
     let status=Rect::new(r.x+keys,r.y,r.width-keys,r.height);
     f.render_widget(Paragraph::new(fit_label(&notice.replace(['\r','\n']," "),usize::from(status.width))).style(style),status);
@@ -340,6 +356,11 @@ fn pane_switch(f:&mut Frame,a:&mut App,tree:bool){
 }
 fn index_info(index:&Path)->[String;2]{
     [format!("Projects index: {}",projects::friendly_path(index).display()),"Only registered projects appear here. MAID does not scan your drives.".into()]
+}
+fn tree_actions(a:&App)->&'static [Action]{
+    let can_enter=a.window().is_some() || matches!(a.selected,Node::Project(p) if
+        a.wins.iter().any(|w|w.p==p && w.visible && !w.secretary));
+    actions(&Page::Home,a.selected,false,false,can_enter)
 }
 fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     a.picker_area=Rect::default();a.viewport=Rect::default();a.project_area=Rect::default();
@@ -410,12 +431,24 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let inner=panel("",a.color).inner(left);
     let mut shown=vec![];
     if !hidden{
-        let title=a.available.as_ref().map(|v|format!(" MAID | Update v{v} "));let b=panel(title.as_deref().unwrap_or(if a.demo{" MAID [Demo] "}else{" MAID "}),a.color);let b=if full{b.border_style(themed(a.color,Color::DarkGray))}else{b};f.render_widget(b,left);
+        let update=a.available.as_ref().map(|v|format!(" MAID | Update v{v} "));
+        let title=update.as_deref().unwrap_or(if a.demo{" MAID [Demo] "}else{" MAID "});
+        let b=panel("",a.color);
+        let b=if full {
+            b.border_style(themed(a.color,PASSIVE_BORDER)).title(Span::styled(title,themed(a.color,PASSIVE_TEXT)))
+        }else{
+            b.border_style(themed(a.color,FOCUS_BORDER)).title(Span::styled(title,themed(a.color,Color::Cyan).add_modifier(Modifier::BOLD)))
+        };
+        f.render_widget(b,left);
         let header=inner.height>=3;
         shown=tree_slice(&a.tree(),a,usize::from(inner.height)-usize::from(header)).into_iter().map(Some).collect();
         if header{shown.insert(1,None);}
         for (j,&n) in shown.iter().enumerate(){
-            let Some(n)=n else{f.render_widget(Paragraph::new(format!("Projects ({})",a.projects.len())).style(themed(a.color,Color::Cyan).add_modifier(Modifier::BOLD)),Rect::new(inner.x,inner.y+j as u16,inner.width,1));continue};
+            let Some(n)=n else{
+                let st=if full{themed(a.color,PASSIVE_TEXT)}else{themed(a.color,Color::Cyan).add_modifier(Modifier::BOLD)};
+                f.render_widget(Paragraph::new(format!("Projects ({})",a.projects.len())).style(st),Rect::new(inner.x,inner.y+j as u16,inner.width,1));
+                continue
+            };
             let count=a.envelopes.iter().filter(|t|t["status"]=="done" && match n{Node::Secretary=>true,Node::Window(i)=>t["from"]==a.wins[i].id,_=>false}).count();
             let (prefix,name,role,c)=match n {
                 Node::AddProject=>("","+ Add project","",Color::White),
@@ -427,10 +460,20 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     else { ("  - ",w.name.as_str(),w.role.as_str(),Color::DarkGray) }
                 },
             };
-            let target=matches!(&a.page,Page::Send(_,id,_,_) if match n{Node::Window(i)=>a.wins[i].id==*id,Node::Secretary=>a.wins.iter().any(|w|w.secretary && w.id==*id),_=>false});let sel=if matches!(a.page,Page::Send(..)){target}else{n==a.selected};let st=if sel && a.color{Style::default().bg(Color::Rgb(43,79,91)).fg(Color::White)}else if sel{Style::default().add_modifier(Modifier::REVERSED)}else{themed(a.color,c)};
-            let lead=format!("{}{}{prefix}",if sel{"> "}else{"  "},if count>0{format!("!{count} ")}else{String::new()});
+            let target=matches!(&a.page,Page::Send(_,id,_,_) if match n{Node::Window(i)=>a.wins[i].id==*id,Node::Secretary=>a.wins.iter().any(|w|w.secretary && w.id==*id),_=>false});
+            let selected=if matches!(a.page,Page::Send(..)){target}else{n==a.selected};
+            let st=match (selected,full,a.color) {
+                (true,false,true)=>Style::default().bg(FOCUS_BG).fg(Color::White).add_modifier(Modifier::BOLD),
+                (true,false,false)=>Style::default().add_modifier(Modifier::REVERSED|Modifier::BOLD),
+                (true,true,_)=>themed(a.color,PASSIVE_TEXT),
+                _=>themed(a.color,c),
+            };
+            // Mark the displayed conversation without implying the keyboard
+            // is still in the tree. Send task keeps its separate target highlight.
+            let marker=match (selected,full){(true,false)=>"> ",(true,true)=>"│ ",_=>"  "};
+            let lead=format!("{marker}{}{prefix}",if count>0{format!("!{count} ")}else{String::new()});
             let width = usize::from(inner.width).saturating_sub(Span::raw(&lead).width());
-            let mut line=conversation_label(name,role,None,width,a.color);
+            let mut line=conversation_label(name,role,None,width,a.color && !(full && selected));
             line.spans.insert(0,Span::raw(lead));
             f.render_widget(Paragraph::new(line).style(st),Rect::new(inner.x,inner.y+j as u16,inner.width,1));
         }
@@ -438,7 +481,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     if tree_only{
         pane_switch(f,a,true);
         if !a.note.is_empty() && inner.height>0{f.render_widget(Paragraph::new(a.note.as_str()).style(themed(a.color,Color::Yellow)),Rect::new(inner.x,inner.bottom()-1,inner.width,1));}
-        footer(f,foot,actions(&a.page,a.selected,false,false,false),a.color);
+        footer(f,foot,tree_actions(a),a.color);
         return (inner,shown)
     }
     let w=a.window();let title=match a.selected{Node::AddProject=>" Add project ".into(),Node::Secretary=>" Secretary ".into(),Node::Project(p)=>format!(" {} ",a.projects[p].0),Node::Window(i)=>format!(" {} / {} ",a.projects[a.wins[i].p].0,a.wins[i].name)};
@@ -448,7 +491,12 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let badge=if external{"EXTERNAL · VIEW ONLY"}else if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
     let heading=format!(" {badge} |{}",title);
     let accent=themed(a.color,if editing{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
-    let b=if full{Block::default().borders(Borders::ALL).border_type(BorderType::Double).border_style(accent).title(Span::styled(heading,accent))}else{panel(&title,a.color)};let mut inside=b.inner(right);f.render_widget(b,right);
+    let b=if full{
+        Block::default().borders(Borders::ALL).border_type(BorderType::Double).border_style(accent).title(Span::styled(heading,accent))
+    }else if matches!(a.page,Page::Home) && !hidden{
+        panel("",a.color).border_style(themed(a.color,PASSIVE_BORDER)).title(Span::styled(title,themed(a.color,PASSIVE_TEXT)))
+    }else{panel(&title,a.color)};
+    let mut inside=b.inner(right);f.render_widget(b,right);
     if matches!(a.page,Page::Conversation|Page::Home){pane_switch(f,a,false);}
     let toolbar_rows=toolbar(inside,false,true,false).last().map_or(0,|v|v.2.bottom()-inside.y);
     a.launch_size=(inside.height.saturating_sub(toolbar_rows).max(1),inside.width.max(1));
@@ -472,7 +520,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let mut text=Vec::new(); let mut conversations=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Up / Down: select a project or conversation.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Enter: view conversation (read only).","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume a saved chat or link an external window for viewing. Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Wheel or PgUp/PgDn: scroll conversation.","In a MAID chat, Enter enables typing. Ctrl+] returns to read only.","Esc: return. Q: quit from home."].map(String::from));},
+        Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume a saved chat or link an external window for viewing. Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Esc returns focus to Projects. Q quits from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -595,6 +643,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let writable=live && !external;
     if full { conversation_footer(f,foot,a.typing,writable,notice,a.color); }
+    else if matches!(a.page,Page::Home) { footer(f,foot,tree_actions(a),a.color); }
     else { footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,writable),a.color); }
     (inner,shown)
 }
@@ -910,7 +959,24 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         Page::TransferNew(p,c,client)=>{let(np,nc,b)=(*p,*c,*client);match k.code{K::Tab|K::BackTab|K::Up|K::Down=>*client=!b,K::Left|K::Right|K::Char(' ')=>{if b{*c=step(*c,a.clients.len(),k.code)}else{*p=step(*p,a.projects.len(),k.code)}},K::Enter=>{let i=w.unwrap();ensure!(ledger::snapshot(db,&a.wins[i].id)?==a.original,"Source changed. Reopen the transfer.");let info=a.host.create(&a.projects[np].1,&a.clients[nc],false,a.launch_size.0,a.launch_size.1)?;a.page=Page::Home;if let Err(e)=ledger::transfer_checked(db,&a.wins[i].id,&info.id,&a.original){if a.host.close(&info.id).is_err(){anyhow::bail!("Transfer failed: {e}. New destination still visible; close it with X.")}anyhow::bail!("Transfer failed: {e}. New destination closed.")};a.wins[i].role=String::new();a.awaiting=Some(info.id);a.note="Transferred to new conversation".into();},_=>{}}}
         Page::Transfer(j)=>{let src=w.unwrap();let j=*j;let targets=a.targets(src);match k.code{K::Char('n'|'N') if !a.projects.is_empty()=>a.page=Page::TransferNew(if a.wins[src].secretary{0}else{a.wins[src].p},0,false),K::Left|K::Right|K::Char(' ')=>a.page=Page::Transfer(step(j,targets.len(),k.code)),K::Enter=>{if let Some(&t)=targets.get(j){ledger::transfer_checked(db,&a.wins[src].id,&a.wins[t].id,&a.original)?;a.wins[src].role=ledger::role(db,&a.wins[src].id)?;a.wins[t].role=ledger::role(db,&a.wins[t].id)?;a.navigate(Node::Window(t));a.page=Page::Home;a.note="Role transferred".into();}},_=>{}}}
         Page::Help=>if k.code==K::Char('?'){a.page=Page::Home},
-        Page::Conversation=>{let Some(i)=w else{return Ok(true)};if a.wins[i].external.is_some(){match k.code{K::PageUp=>a.slide(false,page),K::PageDown=>a.slide(true,page),_=>a.note="View only. Type in the original window.".into()}return Ok(true)}match k.code {
+        Page::Conversation=>{
+            let Some(i)=w else{return Ok(true)};
+            let external=a.wins[i].external.is_some();
+            if let Some((down,lines))=match k.code {
+                K::PageUp=>Some((false,page)),
+                K::PageDown=>Some((true,page)),
+                K::Up if !a.typing=>Some((false,1)),
+                K::Down if !a.typing=>Some((true,1)),
+                _=>None,
+            }{
+                a.slide(down,lines);
+                return Ok(true)
+            }
+            if external{
+                a.note="View only. Type in the original window.".into();
+                return Ok(true)
+            }
+            match k.code {
             K::Char(']') if k.modifiers.contains(Mod::CONTROL)=>{
                 if a.typing{a.host.release(&a.wins[i].id)?;a.typing=false;}
                 a.note.clear();
@@ -921,7 +987,6 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
                 // Permission changes do not navigate terminal history.
                 a.note.clear();
             },
-            K::PageUp=>a.slide(false,page),K::PageDown=>a.slide(true,page),
             _ if a.typing && a.wins[i].alive=>{if let Some(v)=send_key(k){a.host.input(&a.wins[i].id,&v)?;a.scroll=0}},
             _=>a.note=if a.wins[i].alive{"Read only. Enter enables input."}else{"Conversation ended. Read only."}.into(),
         }}
@@ -1388,6 +1453,68 @@ mod tests{
         }
         key(&mut a,KeyEvent::new(K::Esc,Mod::NONE),Path::new("unused"),10).unwrap();assert!(matches!(a.page,Page::Home));assert_eq!(a.selected,Node::Window(0));
     }
+    #[test]
+    fn chat_focus_moves_highlight_and_arrow_keys_without_losing_selection(){
+        let db=Path::new("unused");
+        for color in [true,false] {
+            for width in [48,64,100] {
+                let mut a=test_app();
+                a.color=color;
+                let mut term=Terminal::new(TestBackend::new(width,24)).unwrap();
+                let footer_text=|t:&Terminal<TestBackend>| (0..width)
+                    .map(|x|t.backend().buffer()[(x,23)].symbol()).collect::<String>();
+                let mut left=Rect::default();
+                term.draw(|f|{left=draw(f,&mut a).0;}).unwrap();
+                let y=left.y+3;
+                let sidebar=term.backend().buffer();
+                let row= &sidebar[(left.x,y)];
+                assert_eq!(row.symbol(),">");
+                if color{assert_eq!(row.bg,FOCUS_BG);}else{assert!(row.modifier.contains(Modifier::REVERSED));}
+                if width>=72{
+                    let right_x=left.right()+1;
+                    assert_eq!(sidebar[(right_x,0)].fg,if color{PASSIVE_BORDER}else{Color::Reset});
+                    assert!(!sidebar[(right_x+2,0)].modifier.contains(Modifier::BOLD));
+                }
+                let hint=footer_text(&term);
+                assert!(hint.contains("↑↓  Select") && hint.contains("Enter  Focus chat"));
+
+                key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),db,10).unwrap();
+                term.draw(|f|{draw(f,&mut a);}).unwrap();
+                let view=term.backend().buffer();
+                let hint=footer_text(&term);
+                assert!(hint.contains("Esc  Projects") && hint.contains("↑↓  Scroll"));
+                let right_x=if width>=72{left.right()+1}else{0};
+                assert_eq!(view[(right_x,0)].symbol(),"╔");
+                if width>=72 {
+                    let row=&view[(left.x,y)];
+                    assert_eq!(row.symbol(),"│");
+                    assert_ne!(row.bg,FOCUS_BG);
+                    assert!(!row.modifier.intersects(Modifier::REVERSED|Modifier::BOLD));
+                }
+
+                for (code,scroll) in [(K::Up,1),(K::PageUp,11),(K::Down,10)]{
+                    key(&mut a,KeyEvent::new(code,Mod::NONE),db,10).unwrap();
+                    assert_eq!((a.selected,a.scroll),(Node::Window(0),scroll));
+                }
+                a.typing=true;
+                term.draw(|f|{draw(f,&mut a);}).unwrap();
+                let hint=footer_text(&term);
+                assert!(hint.contains("Ctrl+]  Read only") && hint.contains("↑↓  Client"));
+                // The disconnected fixture rejects writes: Up reached the
+                // client input path instead of scrolling or moving the tree.
+                assert!(key(&mut a,KeyEvent::new(K::Up,Mod::NONE),db,10).is_err());
+                assert_eq!((a.selected,a.scroll),(Node::Window(0),10));
+                a.typing=false;
+                key(&mut a,KeyEvent::new(K::Esc,Mod::NONE),db,10).unwrap();
+                term.draw(|f|{draw(f,&mut a);}).unwrap();
+                assert_eq!(term.backend().buffer()[(left.x,y)].symbol(),">");
+                assert_eq!(a.selected,Node::Window(0));
+                key(&mut a,KeyEvent::new(K::Up,Mod::NONE),db,10).unwrap();
+                assert_eq!(a.selected,Node::Project(0));
+            }
+        }
+    }
+
     #[test]
     fn focused_terminal_keeps_cells_and_geometry_through_mode_and_status_changes(){
         use ratatui::buffer::Cell;
