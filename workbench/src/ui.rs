@@ -125,6 +125,12 @@ impl App {
         self.scroll=if down==self.top_scroll(){current.saturating_add(n).min(limit)}else{current.saturating_sub(n)};
     }
     fn navigate(&mut self,n:Node){self.selected=n;self.typing=false;self.scroll=0;self.note.clear();}
+    fn open_conversation(&mut self,i:usize){
+        if self.window()!=Some(i){self.navigate(Node::Window(i));}
+        self.page=Page::Conversation;
+        self.typing=false;
+        self.note.clear();
+    }
 }
 fn themed(enabled:bool,c:Color)->Style{if enabled{Style::default().fg(c)}else{Style::default()}}
 fn fit_label(text: &str, width: usize) -> String {
@@ -366,11 +372,22 @@ fn tree_actions(a:&App)->&'static [Action]{
     actions(&Page::Home,a.selected,false,false,can_enter)
 }
 fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
+    let compact=f.area().width<72;
+    // Keep the conversation visible when the split preview is in scrollback.
+    // An idle preview still gives way to the project tree in compact mode.
+    if compact && !a.compact && matches!(a.page,Page::Home) &&
+        !a.viewport.is_empty() && a.window().is_some() && a.scroll>0 {
+        a.page=Page::Conversation;
+    }
+    a.compact=compact;
+    draw_page(f,a)
+}
+fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     a.picker_area=Rect::default();a.viewport=Rect::default();a.project_area=Rect::default();
     if let Page::ConfirmX(_, _, target) = &a.page {
         let back = target.return_page();
         let modal=std::mem::replace(&mut a.page,back);
-        draw(f,a);
+        draw_page(f,a);
         a.page=modal;
         for cell in &mut f.buffer_mut().content {cell.set_style(Style::default().add_modifier(Modifier::DIM));}
         a.buttons.clear();
@@ -426,7 +443,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         footer(f,foot,actions,a.color);
         return (Rect::default(),vec![])
     }
-    a.buttons.clear();let full=matches!(a.page,Page::Conversation);a.compact=f.area().width<72;
+    a.buttons.clear();let full=matches!(a.page,Page::Conversation);
     let tree_only=a.compact && matches!(a.page,Page::Home) && !a.folded;
     let hidden=if a.compact{!tree_only}else{full && a.folded};
     let (mut left,right,foot)=panes(f.area(),hidden,a.sidebar_width);
@@ -744,7 +761,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
             key(a,KeyEvent::new(K::Esc,Mod::NONE),db,1)?;
         }else if matches!(a.page,Page::Home){
             let target=a.window().or_else(||a.project().and_then(|p|a.wins.iter().position(|w|w.visible && !w.secretary && w.p==p)));
-            if let Some(i)=target{if !a.wins[i].secretary{a.navigate(Node::Window(i));}a.page=Page::Conversation;a.scroll=0;a.typing=false;a.note.clear();}
+            if let Some(i)=target{a.open_conversation(i);}
             else{a.note="No conversation selected. Select a session or start one.".into();}
         }
         return Ok(())
@@ -997,7 +1014,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             K::Char('q'|'Q')=>return Ok(false),K::Char('?')=>a.page=Page::Help,
             K::Up|K::Down=>{let nodes=a.tree();let i=nodes.iter().position(|n|n==&a.selected).unwrap_or(0);a.navigate(nodes[if k.code==K::Up{i.saturating_sub(1)}else{(i+1).min(nodes.len()-1)}])},
             k if k==K::Char('p') || k==K::Char('P') || (k==K::Enter && a.selected==Node::AddProject)=>a.page=folder(a.project().map(|p|a.projects[p].1.clone()).unwrap_or(std::env::current_dir()?))?,
-            K::Enter=>if w.is_some(){a.typing=false;a.scroll=0;a.page=Page::Conversation}else if let Some(p)=a.project(){if let Some(i)=a.wins.iter().position(|v|v.p==p && v.visible && !v.secretary){a.navigate(Node::Window(i));a.page=Page::Conversation}else{a.note="Press N to create the first conversation.".into()}}else{a.secretary_setup()},
+            K::Enter=>if let Some(i)=w{a.open_conversation(i)}else if let Some(p)=a.project(){if let Some(i)=a.wins.iter().position(|v|v.p==p && v.visible && !v.secretary){a.open_conversation(i)}else{a.note="Press N to create the first conversation.".into()}}else{a.secretary_setup()},
             K::Char('a'|'A') if a.project().is_some()=>{
                 let p=a.project().unwrap();
                 let picker=Picker::scan(a.projects[p].1.clone(),a.state.clone(),a.clients.clone(),a.demo)?;
@@ -1212,6 +1229,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
 
     let mut dragging_divider=false;
     let mut pending=None; let mut dirty=true; let mut hit=(Rect::default(),Vec::new());
+    let mut drawn=ratatui::layout::Size::default();
     loop{
         *xroots.lock().unwrap()=a.projects.iter().map(|(_,p)|p.clone()).collect();
         while let Ok(u)=rx.try_recv(){dirty=true;if let Err(e)=apply(&mut a,db,u){a.note=e.to_string()}}
@@ -1224,7 +1242,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 None => {},
             }
         }
-        if dirty { term.draw(|f|{hit=draw(f,&mut a)})?; dirty=false; }
+        if dirty { term.draw(|f|{drawn=f.area().as_size();hit=draw(f,&mut a)})?; dirty=false; }
         *watch.lock().unwrap()=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
         {let next=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));
             let mut demand=want.lock().unwrap();
@@ -1271,6 +1289,11 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             }
             Event::Mouse(m)=>match m.kind{
                 MouseEventKind::ScrollUp|MouseEventKind::ScrollDown=>{
+                    // A wheel event can arrive before the resize notification.
+                    // Use the visible layout rather than the old sidebar hitbox.
+                    if term.size()?!=drawn {
+                        term.draw(|f|{drawn=f.area().as_size();hit=draw(f,&mut a)})?;
+                    }
                     if let Err(error)=wheel(&mut a,hit.0,m){a.note=error.to_string();}
                     for _ in 1..32 {
                         if !event::poll(Duration::ZERO)?{break}
@@ -1511,6 +1534,40 @@ mod tests{
                 assert_eq!(matches!(a.page,Page::Conversation),tree);assert!(!a.typing);
                 assert_eq!(a.selected,Node::Window(0));
             }
+        }
+    }
+    #[test]
+    fn narrowing_a_scrolled_preview_keeps_wheel_on_the_same_conversation(){
+        for width in [48,64] {
+            let mut a=test_app();
+            let mut term=Terminal::new(TestBackend::new(100,24)).unwrap();
+            let mut sidebar=Rect::default();
+            term.draw(|f|sidebar=draw(f,&mut a).0).unwrap();
+            let old_sidebar_column=sidebar.x+2;
+            let mouse=|kind,column,row|event::MouseEvent{kind,column,row,modifiers:Mod::NONE};
+            let preview=a.viewport;
+            wheel(&mut a,sidebar,mouse(MouseEventKind::ScrollUp,preview.x+1,preview.y+1)).unwrap();
+            assert_eq!(a.scroll,3);
+
+            term.backend_mut().resize(width,24);
+            term.draw(|f|sidebar=draw(f,&mut a).0).unwrap();
+            assert!(matches!(a.page,Page::Conversation) && !a.typing);
+            assert!(sidebar.is_empty());
+            assert_eq!(a.viewport.width,width-2);
+            let row=a.viewport.y+1;
+            wheel(&mut a,sidebar,mouse(MouseEventKind::ScrollUp,old_sidebar_column,row)).unwrap();
+            assert_eq!((a.selected,a.scroll),(Node::Window(0),6));
+            wheel(&mut a,sidebar,mouse(MouseEventKind::ScrollDown,old_sidebar_column,row)).unwrap();
+            assert_eq!(a.scroll,3);
+
+            let db=Path::new("unused");
+            click(&mut a,db,Click::SwitchPane).unwrap();
+            term.draw(|f|sidebar=draw(f,&mut a).0).unwrap();
+            assert!(matches!(a.page,Page::Home) && a.viewport.is_empty());
+            assert!(!sidebar.is_empty());
+            click(&mut a,db,Click::SwitchPane).unwrap();
+            assert!(matches!(a.page,Page::Conversation) && !a.typing);
+            assert_eq!((a.selected,a.scroll),(Node::Window(0),3));
         }
     }
     #[test]
