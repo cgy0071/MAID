@@ -89,6 +89,23 @@ function Expand-MaidPackage([string]$Archive, [string]$Destination) {
     }
 }
 
+# Old and portable builds may use a different pipe even for the same project.
+function Show-MaidHostInventory([string]$Destination) {
+    try {
+        $hosts = @(Get-CimInstance Win32_Process -Filter "Name='maid.exe'" -ErrorAction Stop |
+            Where-Object { $_.CommandLine -match '(?:^|\s)--native-host(?:\s|$)' -and $_.ExecutablePath -and
+                $_.ExecutablePath -ine (Join-Path $Destination 'maid.exe') })
+        if ($hosts.Count -eq 0) { return }
+        Write-Warning "Found $($hosts.Count) background MAID host(s) running from other builds or installations. Their live clients can still hold conversation locks after the frontend closes."
+        foreach ($group in ($hosts | Group-Object ExecutablePath)) {
+            Write-Host ("  {0}  (host PID: {1})" -f $group.Name, ($group.Group.ProcessId -join ', '))
+        }
+        Write-Host 'Finish pending work and close the affected conversation in its original MAID workbench. Then press R in Resume / Link in the updated workbench.'
+    } catch {
+        Write-Warning 'Could not inspect background MAID hosts. If a chat is locked, check the original MAID workbench.'
+    }
+}
+
 function Install-MaidRelease {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or
         [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
@@ -194,6 +211,7 @@ exit /b %errorlevel%
         }
         if (-not $NoPath) { Add-MaidToUserPath $bin }
 
+        Show-MaidHostInventory $destination
         Write-Host "Installed MAID $number."
         Write-Host "Launcher: $launcher"
         Write-Host "Project index: $index"
