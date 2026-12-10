@@ -1062,7 +1062,7 @@ mod tests {
         tasks.push(h.op(1,json!({"op":"queue","from":src,"to":dst,"body":body}))?);
     }
     h.op(1,json!({"op":"receive-grant","id":dst,"count":2,"minutes":5}))?;
-    assert_eq!(status(&h,&tasks[0])?,"sent");
+    wait(&mut h,&tasks[0])?;
     h.pump()?;
     assert_eq!(status(&h,&tasks[1])?,"queued");
     assert!(h.op(1,json!({"op":"reply","task":tasks[0],"summary":"first","token":"bad"})).is_err());
@@ -1076,6 +1076,9 @@ mod tests {
     assert_eq!(status(&h,&tasks[2])?,"queued");
     h.op(1,json!({"op":"receive-grant","id":dst,"count":0,"minutes":0}))?;
     assert_eq!(getinfo(&h.entries[dst]).receive_left,u64::MAX);
+    // The previous receive can be acknowledged before the PTY writer has
+    // returned from flush; wait for actual submission, not CPU timing.
+    wait(&mut h,&tasks[2])?;
     h.op(1,json!({"op":"reply","task":tasks[2],"summary":"third","token":token}))?;
     wait(&mut h,&tasks[3])?;
     h.op(2,json!({"op":"receive-stop","id":dst}))?;
