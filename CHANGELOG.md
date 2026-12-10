@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.6 - Stable terminal scrolling and focus
+
+- Switching between Read only and Typing keeps the current terminal frame and scroll position without clearing the screen.
+- The project tree shows focus during preview. The conversation frame shows focus when it receives keyboard input.
+- Scrolling past either end no longer queues extra motion. Changing direction moves immediately.
+- Narrowing a split view keeps a conversation open while you are browsing its history. Returning from Projects restores the same scroll position.
+- Terminal resizes preserve valid cursor and wide-cell boundaries. MAID labels the cached frame if the host can no longer read the terminal.
+
 ## v0.5.5 - Safe background host restart and resume
 
 - A replacement host can reopen a saved conversation under its original workbench identity, preserving its role, task, handoff note and receipt history.
