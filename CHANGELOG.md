@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.4 - Automatic background host upgrades
+
+- Leave live conversations running during an upgrade. Once the previous host has no live conversations, the open workbench switches to the new host automatically.
+- Resolve stable Windows releases through public GitHub download endpoints and verify the ZIP against the published SHA-256 file.
+
+
 ## v0.5.3 - Workbench updates and session cleanup
 
 - Closed native conversations disappear from connected frontends after the host refreshes.

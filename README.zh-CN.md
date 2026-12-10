@@ -6,12 +6,12 @@
 
 同时推进多个代码或科研项目时，你不必在十几个终端窗口间来回切换、反复核对每个 AI 改了什么。MAID 提供两种可独立使用、也可组合的形态：
 
-- **Windows 原生终端工作台（v0.5.3，推荐先试）**：Rust 编写的单文件 TUI，解压即用，**无需安装 Python、AWO 或 Herdr**，统一管理置顶秘书、多个项目和后台活会话。
+- **Windows 原生终端工作台（v0.5.4，推荐先试）**：Rust 编写的单文件 TUI，解压即用，**无需安装 Python、AWO 或 Herdr**，统一管理置顶秘书、多个项目和后台活会话。
 - **可选 Python CLI 与 AWO 进阶工作流**：面向需要**知识库只读学习**（[study](docs/study.md)）、**先审草稿再派工**以及**独立审核与证据链**的深度场景，可与兼容引擎 [AWO](https://github.com/cgy0071/agent-workflow-orchestrator) 配合使用。
 
 ---
 
-## 一、Windows 原生终端工作台（v0.5.3 · 开箱即用）
+## 一、Windows 原生终端工作台（v0.5.4 · 开箱即用）
 
 在 PowerShell 运行下面一行即可安装或升级工作台，无需管理员权限。
 
@@ -19,7 +19,7 @@
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
 ```
 
-打开新终端，输入 `maid` 即可启动。如果想使用便携版，可从 [GitHub Releases (v0.5.3)](https://github.com/cgy0071/MAID/releases/tag/v0.5.3) 下载 `MAID-0.5.3-windows-x64.zip`：
+打开新终端，输入 `maid` 即可启动。如果想使用便携版，可从 [GitHub Releases (v0.5.4)](https://github.com/cgy0071/MAID/releases/tag/v0.5.4) 下载 `MAID-0.5.4-windows-x64.zip`：
 
 1. **完整解压**压缩包后，直接双击 `maid.exe` 启动（命令行下可用 `maid.exe --demo` 进入隔离示例，`maid.exe --pty-smoke` 做本地终端自检）。
 2. 新建对话选择 **Local Shell** 即可零门槛体验；本机已安装 Codex CLI、Claude Code 或 Antigravity CLI 时可直接选用。
