@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.3 - Workbench updates and session cleanup
+
+- Closed native conversations disappear from connected frontends after the host refreshes.
+- The workbench checks for newer stable releases in the background at startup. Set MAID_NO_UPDATE_CHECK to skip the check.
+- The Windows installer reports other background hosts and retires compatible idle hosts for the project index being upgraded. Live conversations remain available.
+
 ## v0.5.2 - Refresh saved conversations
 
 - Press R or click Refresh to recheck saved conversations and external windows while keeping the same selection when available.
