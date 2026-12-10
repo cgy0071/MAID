@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.1 - Workbench navigation and queue controls
+
+- Drag the divider to resize the sidebar. Assigned roles appear in session lists and target selectors.
+- Edit form text at the cursor and scroll the panel under the mouse.
+- Allow queued tasks by count or time, or until stopped. Startup dialogs pause delivery, and Codex receipt approval preserves the remaining allowance.
+
 ## v0.5.0 - Resume project conversations
 
 - Use **A / Resume** to find Codex, Claude Code, and Antigravity CLI conversations for the selected project folder and reopen them in the MAID host. **N / New chat** starts a fresh conversation. **External read-only** keeps external windows visible without taking over their input.
