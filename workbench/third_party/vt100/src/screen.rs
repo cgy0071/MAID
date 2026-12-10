@@ -824,6 +824,7 @@ impl Screen {
             .try_into()
             // width() can only return 0, 1, or 2
             .unwrap();
+        let (c, width) = if width > size.cols { ('?', 1) } else { (c, width) };
 
         // it doesn't make any sense to wrap if the last column in a row
         // didn't already have contents. don't try to handle the case where a

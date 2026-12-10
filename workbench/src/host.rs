@@ -232,6 +232,7 @@ fn dsh_does_not_append_to_existing_or_multiline_drafts(){
 #[derive(Default)]
 struct Hub{db:Option<rusqlite::Connection>,state:String,entries:BTreeMap<String,Entry>,next:u64,upgrading:Option<(String,std::collections::BTreeSet<String>)>}
 const MAX:usize=4*1024*1024;
+pub(crate) const TERMINAL_UNAVAILABLE: &str = "Terminal unavailable";
 fn read_frame(f:&mut File)->Result<Value>{let mut n=[0;4];f.read_exact(&mut n)?;let n=u32::from_le_bytes(n) as usize;ensure!(n<=MAX,"Frame too large");let mut b=vec![0;n];f.read_exact(&mut b)?;Ok(serde_json::from_slice(&b)?)}
 fn send(f:&mut File,v:&Value)->Result<()>{let b=serde_json::to_vec(v)?;ensure!(b.len()<=MAX,"Frame too large");f.write_all(&(b.len() as u32).to_le_bytes())?;f.write_all(&b)?;Ok(())}
 fn dims(v:&Value)->Result<(u16,u16)>{let r=v["rows"].as_u64().unwrap_or(0);let c=v["cols"].as_u64().unwrap_or(0);ensure!((1..=200).contains(&r)&&(1..=500).contains(&c),"Unsupported terminal dimensions");Ok((r as u16,c as u16))}
@@ -642,7 +643,7 @@ impl Hub{
  self.entries.insert(id,entry);Ok(json!(info))}
  _=>{let e=self.entries.get_mut(v["id"].as_str().unwrap_or("")).context("Conversation no longer available")?;
  match op{
- "snapshot"=>{let mut p=e.session.parser.lock().map_err(|_|anyhow!("Terminal unavailable"))?;
+ "snapshot"=>{let mut p=e.session.parser.lock().map_err(|_|anyhow!(TERMINAL_UNAVAILABLE))?;
  let s=snapshot_at(&mut p,v["scroll"].as_u64().unwrap_or(0).min(4000) as usize,e.session.generation.load(Ordering::Relaxed));Ok(json!(s))}
  "wheel"=>{
     ensure!(e.writer==Some(conn),"Read only");
@@ -966,6 +967,34 @@ mod tests {
         let expected=(first..first+4).map(|line|format!("LINE-{line:02}")).collect::<Vec<_>>().join("\n");
         assert_eq!(replay.screen().contents(),expected);
     }
+ }
+ #[test]
+ fn scrollback_survives_restoring_a_cursor_saved_before_resize() {
+    let mut p=vt100::Parser::new(30,80,100);
+    for line in 1..=80 { p.process(format!("LINE-{line:02}\r\n").as_bytes()); }
+    p.process(b"\x1b[30;78H\x1b7");
+    p.set_size(26,48);
+    p.process(b"\x1b8X");
+    let live=snapshot_at(&mut p,0,1);
+    let older=snapshot_at(&mut p,3,1);
+    assert_eq!((live.rows,live.cols,live.cursor_position),(26,48,Some((25,48))));
+    assert_eq!(older.scroll,3);
+    assert_ne!(older.data,live.data);
+    assert_eq!(p.screen().scrollback(),0);
+ }
+ #[test]
+ fn shrinking_through_a_wide_cell_allows_erase_and_redraw() {
+    let mut p=vt100::Parser::new(30,80,100);
+    p.process("\x1b[15;48H\u{4e2d}".as_bytes());
+    p.set_size(26,48);
+    p.process(b"\x1b[15;48H\x1b[KX");
+    let live=snapshot_at(&mut p,0,1);
+    let mut view=vt100::Parser::new(live.rows,live.cols,0);
+    view.process(&live.data);
+    assert_eq!(view.screen().cell(14,47).unwrap().contents(),"X");
+    p.set_size(26,1);
+    p.process("\x1b[1;1H\u{4e2d}".as_bytes());
+    assert_eq!(p.screen().cell(0,0).unwrap().contents(),"?");
  }
  #[test]
  fn snapshots_preserve_cursor_modes_and_bound_history() -> Result<()> {

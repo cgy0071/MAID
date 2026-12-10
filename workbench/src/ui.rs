@@ -10,7 +10,7 @@ use std::{io::{self, IsTerminal}, path::{Path,PathBuf}, sync::{mpsc, Arc, Mutex}
 
 #[derive(Clone,Copy,PartialEq,Debug)]
 enum Node { AddProject, Secretary, Project(usize), Window(usize) }
-struct Win { p:usize, name:String, id:String, kind:String, role:String, alive:bool, receive_left:u64, secretary:bool, external:Option<external::Row>, body:String, visible:bool, screen:Option<vt100::Parser>, cursor_position:Option<(u16,u16)>, hide_cursor:bool, alternate_screen:bool, mouse_mode:bool, displayed_scroll:usize, max_scroll:usize, size:(u16,u16) }
+struct Win { p:usize, name:String, id:String, kind:String, role:String, alive:bool, receive_left:u64, secretary:bool, external:Option<external::Row>, body:String, visible:bool, screen:Option<vt100::Parser>, output_unavailable:bool, cursor_position:Option<(u16,u16)>, hide_cursor:bool, alternate_screen:bool, mouse_mode:bool, displayed_scroll:usize, max_scroll:usize, size:(u16,u16) }
 const RECEIVE_COUNTS:[u64;7]=[1,2,3,5,10,20,0];
 const RECEIVE_MINUTES:[u64;6]=[5,10,30,60,1,0];
 #[derive(PartialEq)]
@@ -276,6 +276,7 @@ fn actions(page:&Page, node:Node, save:bool, typing:bool, can_enter:bool)->&'sta
             Node::Project(_)=>&[("↑↓","Select"),("N","New chat"),("A","Resume / Link"),("Delete","Remove")],
             Node::Window(_)=>&[("↑↓","Select"),("Enter","Focus chat"),("Alt+E","Role"),("Alt+T","Transfer"),("Delete","Close/unbind")],
         },
+        Page::Conversation if typing && !can_enter=>&[("Esc","Projects"),("Ctrl+]","Release")],
         Page::Conversation if typing=>&[("Esc","Projects"),("Ctrl+]","Read only"),("↑↓","Client"),("Ctrl+B","Sidebar")],
         Page::Conversation if can_enter=>&[("Esc","Projects"),("Enter","Type"),("↑↓","Scroll"),("Ctrl+B","Sidebar")],
         Page::Conversation=>&[("Esc","Projects"),("↑↓","Scroll"),("Ctrl+B","Sidebar")],
@@ -507,10 +508,11 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let w=a.window();let title=match a.selected{Node::AddProject=>" Add project ".into(),Node::Secretary=>" Secretary ".into(),Node::Project(p)=>format!(" {} ",a.projects[p].0),Node::Window(i)=>format!(" {} / {} ",a.projects[a.wins[i].p].0,a.wins[i].name)};
     let live=w.is_some_and(|i|a.wins[i].alive);
     let external=w.is_some_and(|i|a.wins[i].external.is_some());
+    let output_unavailable=w.is_some_and(|i|a.wins[i].output_unavailable);
     let editing=live && a.typing;
-    let badge=if external{"EXTERNAL · VIEW ONLY"}else if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
+    let badge=if external{"EXTERNAL · VIEW ONLY"}else if output_unavailable{"OUTPUT UNAVAILABLE"}else if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
     let heading=format!(" {badge} |{}",title);
-    let accent=themed(a.color,if editing{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
+    let accent=themed(a.color,if editing && !output_unavailable{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
     let b=if full{
         Block::default().borders(Borders::ALL).border_type(BorderType::Double).border_style(accent).title(Span::styled(heading,accent))
     }else if matches!(a.page,Page::Home) && !hidden{
@@ -623,7 +625,10 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             receive_status=Some(if receive_left==u64::MAX{"Receiving: unlimited".into()}else{format!("Receiving: {receive_left} remaining")});
         }
     }
-    if !full { if let Some(status)=receive_status.take(){text.insert(0,status);} }
+    if !full {
+        if let Some(status)=receive_status.take(){text.insert(0,status);}
+        if screen && output_unavailable{text.insert(0,"Terminal output unavailable. Showing the last frame.".into());}
+    }
     let notice=if full{
         (!a.note.is_empty()).then_some(a.note.as_str()).or(warning)
             .or_else(||text.first().map(String::as_str)).or(receive_status.as_deref())
@@ -652,7 +657,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         f.render_widget(ratatui::widgets::Clear,r);
         if let Some(i)=w{let win=&mut a.wins[i];let size=(r.height.max(1),r.width.max(1));
             win.size=size;
-            if full && a.typing && a.scroll==0 && win.displayed_scroll==0 && win.alive &&
+            if full && a.typing && a.scroll==0 && win.displayed_scroll==0 && win.alive && !win.output_unavailable &&
                 win.external.is_none() && !win.hide_cursor {
                 if let Some(pos)=win.screen.as_ref().and_then(|p|terminal_cursor(r,p.screen().size(),win.cursor_position)) {
                     f.set_cursor_position(pos);
@@ -661,7 +666,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             if win.external.is_some(){win.max_scroll=crate::transcript::draw_cached(f,r,&win.body,a.color,a.scroll);a.scroll=a.scroll.min(win.max_scroll);}else if let Some(p)=&win.screen{grid(f,r,p.screen(),a.color,!full && win.max_scroll==0);}else{f.render_widget(Paragraph::new("Waiting for output..."),r)}
         }
     }
-    let writable=live && !external;
+    let writable=live && !external && !output_unavailable;
     if full { conversation_footer(f,foot,a.typing,writable,notice,a.color); }
     else if matches!(a.page,Page::Home) { footer(f,foot,tree_actions(a),a.color); }
     else { footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,writable),a.color); }
@@ -689,6 +694,7 @@ fn wheel(a:&mut App,sidebar:Rect,m:event::MouseEvent)->Result<()>{
     }else if matches!(a.page,Page::Conversation|Page::Home) && a.viewport.contains(pos){
         if let Some(i)=a.window(){
             let w=&a.wins[i];
+            if w.output_unavailable{return Ok(())}
             if w.external.is_none() && w.alive && (w.alternate_screen || w.mouse_mode) && a.scroll==0 && w.displayed_scroll==0{
                 if a.typing && matches!(a.page,Page::Conversation){
                     a.host.wheel(&w.id,m.row-a.viewport.y,m.column-a.viewport.x,!down)?;
@@ -989,7 +995,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
                 K::Down if !a.typing=>Some((true,1)),
                 _=>None,
             }{
-                a.slide(down,lines);
+                if !a.wins[i].output_unavailable{a.slide(down,lines);}
                 return Ok(true)
             }
             if external{
@@ -1003,10 +1009,11 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             },
             code if (!a.typing && matches!(code,K::Enter|K::Char('i'))) || (k.modifiers.contains(Mod::CONTROL) && code==K::Char('g'))=>{
                 if a.typing{a.host.release(&a.wins[i].id)?;a.typing=false;}
-                else if a.wins[i].alive{a.host.acquire(&a.wins[i].id)?;a.typing=true;}
+                else if a.wins[i].alive && !a.wins[i].output_unavailable{a.host.acquire(&a.wins[i].id)?;a.typing=true;}
                 // Permission changes do not navigate terminal history.
                 a.note.clear();
             },
+            _ if a.wins[i].output_unavailable=>{},
             _ if a.typing && a.wins[i].alive=>{if let Some(v)=send_key(k){a.host.input(&a.wins[i].id,&v)?;a.scroll=0}},
             _=>a.note=if a.wins[i].alive{"Read only. Enter enables input."}else{"Conversation ended. Read only."}.into(),
         }}
@@ -1037,7 +1044,7 @@ impl Drop for Guard{fn drop(&mut self){let _=execute!(io::stdout(),DisableMouseC
 fn upsert_external(a:&mut App,db:&Path,p:usize,r:external::Row)->Result<usize>{let body=external::preview(&a.state,&r)?;apply_external(a,db,p,r,Some(body))}
 fn apply_external(a:&mut App,db:&Path,p:usize,r:external::Row,body:Option<String>)->Result<usize>{let id=format!("external:{}",serde_json::to_string(&(&r.project,&r.source,&r.id,&r.instance))?);
     if let Some(i)=a.wins.iter().position(|w|w.id==id){a.wins[i].visible=true;if let Some(body)=body{a.wins[i].body=body;}a.wins[i].alive=matches!(r.status.as_str(),"running"|"working"|"idle");a.wins[i].external=Some(r);return Ok(i)}
-    let role=ledger::role(db,&id)?;a.wins.push(Win{p,name:r.name.clone(),id,kind:String::new(),role,alive:matches!(r.status.as_str(),"running"|"working"|"idle"),receive_left:0,secretary:false,external:Some(r),body:body.unwrap_or_else(||"External window selected; waiting for output...".into()),visible:true,screen:None,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(24,80)});Ok(a.wins.len()-1)}
+    let role=ledger::role(db,&id)?;a.wins.push(Win{p,name:r.name.clone(),id,kind:String::new(),role,alive:matches!(r.status.as_str(),"running"|"working"|"idle"),receive_left:0,secretary:false,external:Some(r),body:body.unwrap_or_else(||"External window selected; waiting for output...".into()),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(24,80)});Ok(a.wins.len()-1)}
 fn paths_same(a:&Path,b:&Path)->bool{a==b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a,b)|a==b)}
 fn folder(path:PathBuf)->Result<Page>{let mut rows=std::fs::read_dir(&path)?.filter_map(|e|e.ok()).filter(|e|e.file_type().is_ok_and(|t|t.is_dir())).map(|e|e.path()).collect::<Vec<_>>();rows.sort();Ok(Page::Folder(path,0,rows))}
 fn save_secretary(state:&Path,cwd:&Path,kind:&str)->Result<()>{let path=state.join("secretary.json");std::fs::write(path,serde_json::to_vec(&serde_json::json!({"client":kind,"cwd":cwd}))?)?;Ok(())}
@@ -1062,7 +1069,7 @@ fn valid_dir(p:&Path)->Result<PathBuf>{ensure!(p.is_absolute() && p.is_dir(),"En
 fn sec_browse(dir:PathBuf,original:PathBuf,c:usize)->Result<Page>{let dir=valid_dir(&dir)?;let Page::Folder(_,_,rows)=folder(dir.clone())? else{unreachable!()};Ok(Page::SecBrowse(dir,0,rows,original,c))}
 fn drive_picker(original:PathBuf,c:usize)->Page{let roots=(b'A'..=b'Z').map(|v|PathBuf::from(format!("{}:/",v as char))).filter(|p|p.is_dir()).collect();Page::SecBrowse(PathBuf::new(),0,roots,original,c)}
 fn load_secretary(state:&Path,index:&Path,clients:&[String])->(PathBuf,usize){let data=std::fs::read(state.join("secretary.json")).ok().and_then(|v|serde_json::from_slice::<serde_json::Value>(&v).ok()).unwrap_or_default();let dir=data["cwd"].as_str().map(Path::new).map(Path::to_path_buf).unwrap_or_else(||recommended_dir(index));(dir,clients.iter().position(|c|Some(c.as_str())==data["client"].as_str()).unwrap_or(0))}
-enum Update{HostUpgraded(Host),UpgradeBlockers(std::collections::BTreeMap<String, UpgradeBlocker>),Roster(Vec<Info>),Available(String),Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),Error(String)}
+enum Update{HostUpgraded(Host),UpgradeBlockers(std::collections::BTreeMap<String, UpgradeBlocker>),Roster(Vec<Info>),Available(String),Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),ScreenUnavailable(String),Error(String)}
 fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::HostUpgraded(host)=>{
     a.host=host;
     a.upgrade_blockers.clear();
@@ -1089,9 +1096,11 @@ fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::HostUpgraded(
     },Update::Available(version)=>a.available=Some(version),Update::Tasks(v)=>a.envelopes=v,Update::External(path,items)=>{if let Some(p)=a.projects.iter().position(|(_,root)|root==&path){for w in &mut a.wins{if w.p==p && w.external.is_some(){w.visible=false;}}for(r,body)in items{apply_external(a,db,p,r,body)?;}for w in &mut a.wins{if w.p==p && w.external.is_some() && !w.visible{w.body.clear();}}if let Some(i)=a.window(){if !a.wins[i].visible{a.navigate(Node::Project(p));a.page=Page::Home;a.note="External binding changed. Refresh with A.".into();}}}},Update::Error(e)=>a.note=e,Update::List(items)=>{let previous=if a.selected==Node::Secretary{a.window()}else{None};for row in items{
     if let Some(w)=a.wins.iter_mut().find(|w|w.id==row.id){w.alive=row.alive;w.receive_left=row.receive_left;continue}
     let p=if row.secretary{usize::MAX}else if let Some(p)=a.projects.iter().position(|(_,p)|paths_same(p,Path::new(&row.cwd))){p}else{continue};
-    let role=ledger::role(db,&row.id)?;a.wins.push(Win{p,name:row.name.replace(" (resumed) #", " #"),id:row.id.clone(),kind:row.kind,role,alive:row.alive,receive_left:row.receive_left,secretary:row.secretary,external:None,body:String::new(),visible:true,screen:None,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:0,size:(24,80)});
+    let role=ledger::role(db,&row.id)?;a.wins.push(Win{p,name:row.name.replace(" (resumed) #", " #"),id:row.id.clone(),kind:row.kind,role,alive:row.alive,receive_left:row.receive_left,secretary:row.secretary,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:0,size:(24,80)});
     }if previous.is_some() && previous!=a.window() && matches!(a.page,Page::Conversation|Page::ConfirmX(..)){a.typing=false;a.folded=false;a.scroll=0;a.page=Page::Home;}if let Some(i)=a.wins.iter().position(|w|Some(&w.id)==a.awaiting.as_ref() && w.alive){let sec=a.wins[i].secretary;a.navigate(if sec{Node::Secretary}else{Node::Window(i)});a.awaiting=None;a.page=Page::Conversation;}}
+    Update::ScreenUnavailable(id)=>if let Some(w)=a.wins.iter_mut().find(|w|w.id==id){w.output_unavailable=true;},
     Update::Screen(id,request,s)=>{if let Some(i)=a.window(){let w=&mut a.wins[i];if w.id==id{
+        w.output_unavailable=false;
         let same_geometry=w.screen.as_ref().is_some_and(|p|p.screen().size()==(s.rows,s.cols))
             && w.alternate_screen==s.alternate_screen;
         w.max_scroll=s.max_scroll.unwrap_or_else(||if s.scroll<request{s.scroll}
@@ -1169,6 +1178,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
     }std::thread::sleep(Duration::from_millis(800));});
     let host_state=state.to_owned();
     let snapshots=std::thread::spawn(move||{let mut last=Instant::now()-Duration::from_secs(5);let mut prev=None;
+        let mut unavailable=None;
         let mut reader=reader;
         let mut bounds=LegacyScrollBounds::default();
         let mut recovery_notified=false;
@@ -1216,12 +1226,23 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         }
         let (revision,selected)=demand.lock().unwrap().clone();
         if let Some((id,scroll))=selected{
-            if let Ok(s)=bounds.snapshot(&id,scroll,|offset|reader.snapshot(&id,offset)){
-                let stamp=(revision,s.generation,s.rows,s.cols,s.scroll,s.max_scroll);
-                if prev.as_ref()!=Some(&stamp){
-                    prev=Some(stamp);
-                    if tx.send(Update::Screen(id,scroll,s)).is_err(){break}
+            match bounds.snapshot(&id,scroll,|offset|reader.snapshot(&id,offset)){
+                Ok(s)=>{
+                    unavailable=None;
+                    let stamp=(revision,s.generation,s.rows,s.cols,s.scroll,s.max_scroll);
+                    if prev.as_ref()!=Some(&stamp){
+                        prev=Some(stamp);
+                        if tx.send(Update::Screen(id,scroll,s)).is_err(){break}
+                    }
                 }
+                Err(e) if e.to_string()==crate::host::TERMINAL_UNAVAILABLE=>{
+                    prev=None;
+                    if unavailable.as_ref()!=Some(&id){
+                        unavailable=Some(id.clone());
+                        if tx.send(Update::ScreenUnavailable(id)).is_err(){break}
+                    }
+                }
+                Err(_)=>{}
             }
         }else{prev=None}
         std::thread::park_timeout(Duration::from_millis(75));}});
@@ -1275,7 +1296,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         if matches!(&input,Event::Mouse(m) if m.kind==MouseEventKind::Moved){continue}
         dirty=true;
         match input{
-            Event::Paste(value)=>if matches!(a.page,Page::Conversation) && a.typing{if let Some(i)=a.window(){match a.host.input(&a.wins[i].id,value.as_bytes()){Ok(())=>a.scroll=0,Err(e)=>a.note=e.to_string()}}}else{paste_draft(&mut a,&value)},
+            Event::Paste(value)=>if matches!(a.page,Page::Conversation) && a.typing{if let Some(i)=a.window().filter(|&i|!a.wins[i].output_unavailable){match a.host.input(&a.wins[i].id,value.as_bytes()){Ok(())=>a.scroll=0,Err(e)=>a.note=e.to_string()}}}else{paste_draft(&mut a,&value)},
             Event::Key(k)=>{let step=term.size()?.height.saturating_sub(6).max(1) as usize;match key(&mut a,k,db,step){Ok(false)=>break,Err(e)=>a.note=format!("Action failed: {e}"),_=>{}}},
             Event::Mouse(m) if dragging_divider && matches!(m.kind,MouseEventKind::Drag(event::MouseButton::Left)|MouseEventKind::Up(event::MouseButton::Left))=>{
                 let width=term.size()?.width;
@@ -1377,7 +1398,7 @@ mod tests{
         let output=t.backend().buffer().content.iter().map(|cell|cell.symbol()).collect::<String>();
         assert!(output.contains("Awaiting receipt from alpha / Shell"));
         assert!(!output.contains("Reply: NOT-DONE"));
-    }    fn test_app()->App{App{upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,note:String::new(),color:true}}
+    }    fn test_app()->App{App{upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,note:String::new(),color:true}}
     #[test]
     fn wheel_coordinates_route_tree_content_and_ignore_forms() {
         let mut a=test_app();
@@ -1569,6 +1590,28 @@ mod tests{
             assert!(matches!(a.page,Page::Conversation) && !a.typing);
             assert_eq!((a.selected,a.scroll),(Node::Window(0),3));
         }
+    }
+    #[test]
+    fn unavailable_terminal_labels_the_cached_frame_and_blocks_input(){
+        let mut a=test_app();
+        let db=Path::new("unused");
+        a.page=Page::Conversation;
+        let frame=||crate::host::Snapshot{data:b"Cached shell output".to_vec(),rows:26,cols:48,
+            scroll:0,generation:1,cursor_position:Some((0,19)),hide_cursor:false,
+            alternate_screen:false,mouse_mode:false,max_scroll:Some(0)};
+        apply(&mut a,db,Update::Screen("test".into(),0,frame())).unwrap();
+        apply(&mut a,db,Update::ScreenUnavailable("test".into())).unwrap();
+        let mut term=Terminal::new(TestBackend::new(50,30)).unwrap();
+        term.draw(|f|{draw(f,&mut a);}).unwrap();
+        let row=|y|(0..50).map(|x|term.backend().buffer()[(x,y)].symbol()).collect::<String>();
+        assert!(row(0).contains("OUTPUT UNAVAILABLE"));
+        assert!((1..29).any(|y|row(y).contains("Cached shell output")));
+        key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),db,10).unwrap();
+        assert!(!a.typing);
+        a.typing=true;
+        key(&mut a,KeyEvent::new(K::Char('a'),Mod::NONE),db,10).unwrap();
+        apply(&mut a,db,Update::Screen("test".into(),0,frame())).unwrap();
+        assert!(!a.wins[0].output_unavailable);
     }
     #[test]
     fn compact_forms_wrap_paths_without_repeating_the_selection_marker() {
