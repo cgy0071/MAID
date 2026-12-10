@@ -1007,9 +1007,14 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
     let host_state=state.to_owned();
     let snapshots=std::thread::spawn(move||{let mut last=Instant::now()-Duration::from_secs(5);let mut prev=None;
         let mut reader=reader;
+        let mut recovery_notified=false;
         loop{if last.elapsed()>Duration::from_millis(350){
             let roster=reader.list();
             let tasks=reader.tasks();
+            if !reader.skew && !recovery_notified && matches!(reader.upgrade_recovery(), Ok(true)) {
+                recovery_notified=true;
+                if tx.send(Update::Error("A saved conversation could not reopen after an update. Check Resume before retrying.".into())).is_err(){break}
+            }
             let has_unfinished_tasks=tasks.as_ref().map_or(true,|items|items.iter().any(|item|
                 matches!(item["status"].as_str(),Some("queued"|"sent"))));
             let upgrade=reader.skew && match &roster {

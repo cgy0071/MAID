@@ -378,13 +378,22 @@ pub fn validate(key: &Key, project: &Path) -> Result<()> {
     validate_in(&Roots::current()?, key, &project.canonicalize()?)
 }
 
-fn validate_in(roots: &Roots, key: &Key, project: &Path) -> Result<()> {
+pub fn verify_saved_identity(key: &Key, project: &Path) -> Result<()> {
+    verify_identity_in(&Roots::current()?, key, &project.canonicalize()?)
+}
+
+fn verify_identity_in(roots: &Roots, key: &Key, project: &Path) -> Result<()> {
     key.client.args(&key.id)?;
     let matches = match key.client {
         Client::Agy => key.log.is_none() && !scan_agy(roots, project, Some(&key.id))?.is_empty(),
         _ => read_log(roots, key, project).is_some(),
     };
     ensure!(matches, "Saved conversation changed or does not belong to this project. Reopen Resume.");
+    Ok(())
+}
+
+fn validate_in(roots: &Roots, key: &Key, project: &Path) -> Result<()> {
+    verify_identity_in(roots, key, project)?;
     let claude = if key.client == Client::Claude { active_claude(roots) } else { HashSet::new() };
     ensure!(!active(roots, key, &claude).context("Cannot check the client session lock. Refresh and try again.")?, "Conversation is open elsewhere. Close it there before resuming, or select External read-only.");
     Ok(())

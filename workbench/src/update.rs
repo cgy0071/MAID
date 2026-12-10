@@ -1,6 +1,6 @@
 use std::{path::PathBuf, process::Command};
 
-fn version(value: &str) -> Option<[u32; 3]> {
+pub(crate) fn version(value: &str) -> Option<[u32; 3]> {
     let mut parts = value.split('.');
     let mut out = [0; 3];
     for part in &mut out {

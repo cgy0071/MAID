@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.5 - Safe background host restart and resume
+
+- A replacement host can reopen a saved conversation under its original workbench identity, preserving its role, task, handoff note and receipt history.
+- Try one graceful quit for an idle, untouched Codex window opened through Resume when its saved conversation and empty composer are verified. Otherwise keep the original host until the client can exit normally. Input leases and unfinished tasks block retirement.
+- Older hosts without checkpoint support stay active until their windows are finished. Unconfirmed restores are not replayed.
+
 ## v0.5.4 - Automatic background host upgrades
 
 - Leave live conversations running during an upgrade. Once the previous host has no live conversations, the open workbench switches to the new host automatically.

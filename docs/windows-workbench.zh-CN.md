@@ -6,7 +6,11 @@
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
 ```
 
-打开新终端，先运行 `maid --version` 确认版本，再输入 `maid` 启动。安装器从 GitHub 下载最新正式版 Windows ZIP，核对 GitHub 提供的 SHA-256 后才切换入口。以后重跑同一条命令即可升级。程序默认安装在 `%LOCALAPPDATA%\MAID\workbench`，各版本共用同一个 `maid-data` 目录。若旧宿主仍有活会话，可先用完这些会话，关闭后重开 MAID 即可完成宿主升级。
+打开新终端，先运行 `maid --version` 确认版本，再输入 `maid` 启动。安装器从 GitHub 下载最新正式版 Windows ZIP，核对 GitHub 提供的 SHA-256 后才切换入口。以后重跑同一条命令即可升级。程序默认安装在 `%LOCALAPPDATA%\MAID\workbench`，各版本共用同一个 `maid-data` 目录。旧宿主有活会话时可以继续使用。
+
+如果旧宿主支持保存恢复信息，MAID 会尝试正常退出经「恢复」打开、仍处于空闲且尚未接收任何输入或任务的 Codex 对话。新版宿主会以只读方式打开同一对话，并保留角色和交接信息。其他已绑定历史的对话，可在完成工作后从客户端内部正常退出，升级后会重新打开。工作台的「关闭」则会移除窗口。
+
+有窗口占用输入权、任务未结，或旧宿主不支持恢复时，MAID 会提示原因并等待。升级不会接管或关闭外部 Herdr 窗格。
 
 如果 `maid --version` 仍是旧版本，可用 `where.exe maid` 或 `Get-Command maid -All` 查找排在前面的旧入口，也可以直接运行 `%LOCALAPPDATA%\MAID\workbench\bin\maid.cmd`。
 

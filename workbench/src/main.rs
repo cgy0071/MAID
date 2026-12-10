@@ -1,4 +1,5 @@
 mod update;
+mod upgrade;
 mod receipt_tool;
 mod startup;
 mod external;
@@ -124,8 +125,18 @@ fn main() -> Result<()> {
             let state = std::path::Path::new(&state);
             let h = host::Host::negotiated_existing(state)?;
             if h.skew {
-                if h.retire_if_safe(state, &h.list()?)? { println!("Retired idle host."); }
-                else { println!("Kept the previous host: it still has live conversations or unfinished tasks."); }
+                let deadline=std::time::Instant::now()+std::time::Duration::from_secs(4);
+                loop {
+                    if h.retire_if_safe(state, &h.list()?)? {
+                        println!("Previous host retired safely. Saved conversations reopen on the next MAID launch.");
+                        break;
+                    }
+                    if std::time::Instant::now()>=deadline {
+                        println!("Kept the previous host: live conversations, input or unfinished work still need it.");
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(180));
+                }
             }
             Ok(())
         },

@@ -6,7 +6,11 @@
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
 ```
 
-Open a new terminal and run `maid --version`, then `maid`. The installer verifies the SHA-256 published by GitHub for the latest stable Windows ZIP before switching the launcher. Rerun the same command to update. It installs under `%LOCALAPPDATA%\MAID\workbench` and keeps the project index and session data in the same `maid-data` folder across versions. An older host with live sessions can continue running. Finish or close those sessions and reopen MAID to complete the host upgrade.
+Open a new terminal and run `maid --version`, then `maid`. The installer verifies the SHA-256 published by GitHub for the latest stable Windows ZIP before switching the launcher. Rerun the same command to update. It installs under `%LOCALAPPDATA%\MAID\workbench` and keeps the project index and session data in the same `maid-data` folder across versions. An older host with live sessions can continue running.
+
+When a previous MAID host supports saved checkpoints, the updated workbench first tries to quit idle Codex conversations that were opened with Resume and have not received any input or tasks since opening. The new host reopens the same saved conversation, role, and handoff details in read-only mode. For other saved conversations, finish your work and exit inside the client to reopen them after the update. The workbench's Close action removes the window instead.
+
+An active input lease, unfinished task, or older host without checkpoint support can delay the switch. The workbench explains why. MAID does not close or take over external Herdr windows.
 
 If `maid --version` still shows the old version, use `where.exe maid` or `Get-Command maid -All` to locate an older launcher, alias, or function. You can run the new launcher directly at `%LOCALAPPDATA%\MAID\workbench\bin\maid.cmd`.
 

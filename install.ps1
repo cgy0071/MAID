@@ -131,7 +131,7 @@ function Show-MaidHostInventory([string]$Destination, [string]$Index) {
         foreach ($group in ($hosts | Group-Object ExecutablePath)) {
             Write-Host ("  {0}  (host PID: {1})" -f $group.Name, ($group.Group.ProcessId -join ', '))
         }
-        Write-Host 'Finish pending work and close the affected conversation in its original MAID workbench. Then press R in Resume / Link in the updated workbench.'
+        Write-Host 'Reopen MAID to finish the host switch. If a previous host is still needed, follow the workbench instructions for each conversation.'
     } catch {
         Write-Warning 'Could not inspect background MAID hosts. If a chat is locked, check the original MAID workbench.'
     }

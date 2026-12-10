@@ -14,7 +14,7 @@ fn geometry(rows: u16, cols: u16) -> PtySize {
 
 /// Only this process's terminals are managed. No enumeration or attachment to external windows.
 use std::sync::atomic::{AtomicBool, Ordering};
-enum Input { Raw(Vec<u8>), Task(Vec<u8>, bool, PendingSubmit) }
+enum Input { Raw(Vec<u8>), Task(Vec<u8>, bool, PendingSubmit), UpgradeQuit(std::time::Instant, u64) }
 struct PendingSubmit(Arc<AtomicBool>);
 impl Drop for PendingSubmit {
     fn drop(&mut self) { self.0.store(false, Ordering::Release); }
@@ -71,7 +71,14 @@ impl Session {
         };
         #[cfg(not(windows))]
         let mut cmd = CommandBuilder::new("/bin/sh");
-        if !kind.eq_ignore_ascii_case("shell") {
+        #[cfg(test)]
+        let fixture = kind=="codex" && std::env::var_os("MAID_TEST_AUTO_QUIT").is_some();
+        #[cfg(not(test))]
+        let fixture = false;
+        if fixture {
+            cmd=CommandBuilder::new(std::env::current_exe()?);
+            cmd.args(["--exact", "session::quit_fixture", "--nocapture"]);
+        } else if !kind.eq_ignore_ascii_case("shell") {
             let (program,script)=launch_spec(kind)?;cmd = CommandBuilder::new(program);if let Some(script)=script{cmd.arg(script);}if kind=="openclaw"{cmd.arg("tui");}
         }
         let mut receipt_overlay=None;
@@ -81,7 +88,7 @@ impl Session {
             cmd.arg("--patch");cmd.arg(&overlay.0);
             receipt_overlay=Some(overlay);
         }
-        if kind=="codex" && vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
+        if !fixture && kind=="codex" && vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
             let image=serde_json::to_string(&std::env::current_exe()?.to_string_lossy())?;
             for setting in [format!("mcp_servers.maid_receipts.command={image}"),
                 r#"mcp_servers.maid_receipts.args=["--receipt-tool"]"#.into(),
@@ -89,7 +96,7 @@ impl Session {
                 cmd.arg("-c");cmd.arg(setting);
             }
         }
-        cmd.args(args);
+        if !fixture { cmd.args(args); }
         match color { Some(true)=>{cmd.env_remove("NO_COLOR");}, Some(false)=>{cmd.env("NO_COLOR","1");}, None=>() }
         for &(k,v) in vars{cmd.env(k,v);}
         cmd.cwd(crate::projects::friendly_path(cwd));
@@ -144,6 +151,11 @@ impl Session {
                 let (bytes,submit,_pending)=match chunk {
                     Input::Raw(bytes)=>(bytes,false,None),
                     Input::Task(bytes,submit,pending)=>(bytes,submit,Some(pending)),
+                    Input::UpgradeQuit(until, generation) => {
+                        if std::time::Instant::now() >= until ||
+                            input_generation.load(Ordering::Acquire) != generation { continue }
+                        (vec![4], false, None) // Native Ctrl+D; no text or submit key.
+                    },
                 };
                 if writer.write_all(&bytes).and_then(|_| writer.flush()).is_err() { break; }
                 if submit {
@@ -182,6 +194,10 @@ impl Session {
         self.enqueue(Input::Raw(bytes.to_vec()))
     }
 
+    pub fn quit_key_before(&self, until: std::time::Instant, generation: u64) -> Result<()> {
+        self.enqueue(Input::UpgradeQuit(until, generation))
+    }
+
     pub fn prompt(&self, text:&str)->Result<()> {
         let parser=self.parser.lock().map_err(|_|anyhow!("Terminal state unavailable"))?;
         let bytes=prompt_frame(text, parser.screen().bracketed_paste())?;
@@ -204,9 +220,31 @@ impl Session {
         })
     }
 
+    fn exit_status(&self) -> Option<portable_pty::ExitStatus> {
+        self.child.lock().ok().and_then(|mut c| c.try_wait().ok().flatten())
+    }
+
+    pub fn exited_cleanly(&self) -> bool { self.exit_status().is_some_and(|status| status.success()) }
+    pub fn exit_confirmed(&self) -> bool { self.exit_status().is_some() }
+
     pub fn alive(&self) -> bool {
         self.child.lock().ok().and_then(|mut c| c.try_wait().ok()).is_some_and(|status| status.is_none())
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn quit_fixture() -> Result<()> {
+    if std::env::var_os("MAID_TEST_AUTO_QUIT").is_none() { return Ok(()); }
+    crossterm::terminal::enable_raw_mode()?;
+    let mut out=std::io::stdout();
+    write!(out,"\x1b[2J\x1b[H{}\r\n\u{203a} Ask Codex to do anything\x1b[2;3H","\u{2500}".repeat(40))?;
+    out.flush()?;
+    let mut key=[0];
+    std::io::stdin().read_exact(&mut key)?;
+    ensure!(key == [4], "A graceful upgrade must send exactly the native quit key");
+    crossterm::terminal::disable_raw_mode()?;
+    Ok(())
 }
 
 // Respect the input mode negotiated by the child; do not include the submit key in the paste.
