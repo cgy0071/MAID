@@ -176,18 +176,19 @@ impl ReceiveGrant {
 // A receipt may be emitted while the client is still finishing its turn. A
 // changed screen and a known empty prompt are required for subsequent tasks.
 fn followup_prompt(kind: &str, screen: &vt100::Screen) -> bool {
-    let contents = screen.contents();
     match kind {
-        "dsh" => dsh_editor_visible(&contents),
+        "dsh" => dsh_editor_visible(&screen.contents()),
         "codex" => {
-            // A full-width border can soft-wrap into the prompt in contents().
-            let rows: Vec<_> = screen.rows(0, screen.size().1).collect();
-            let tail = rows.iter().rev().filter(|s| !s.trim().is_empty()).take(20).collect::<Vec<_>>();
-            tail.iter().any(|s| s.trim() == "› Ask Codex to do anything")
-                && !tail.iter().any(|s| { let line = s.to_ascii_lowercase(); line.contains("esc to interrupt") || line.contains("working (") })
-                && target_hint(kind, screen).is_none()
+            let lines = visible_prompt_lines(screen, 20);
+            lines.iter().any(|line| idle_composer(kind, line))
+                && !lines.iter().any(|line| {
+                    let line = line.to_ascii_lowercase();
+                    line.contains("esc to interrupt") || line.contains("working (")
+                })
+                && prompt_hint(kind, &lines).is_none()
         }
         "shell" if cfg!(windows) => {
+            let contents = screen.contents();
             let (row, col) = screen.cursor_position();
             let Some(line) = contents.lines().nth(usize::from(row)) else { return false; };
             let Some(dir) = line.strip_suffix('>') else { return false; };
@@ -277,14 +278,25 @@ fn getinfo(e:&Entry)->Info{
     let receive_left=e.grant.as_ref().filter(|g|alive && g.explicit).map_or(0,|g|g.left(Instant::now()));
     Info{alive,receive_left,..e.info.clone()}
 }
-// Inspect physical rows: contents() can join a full-width border to the
-// next row. A later composer supersedes any menu left behind in the transcript.
-fn visible_tail(screen: &vt100::Screen, limit: usize) -> Vec<String> {
-    let rows = screen.rows(0, screen.size().1).collect::<Vec<_>>();
-    let mut tail = rows.into_iter().rev().filter(|row| !row.trim().is_empty())
-        .take(limit).collect::<Vec<_>>();
-    tail.reverse();
-    tail
+// Join terminal autowraps without joining a full-width drawing border to the
+// composer below it. Explicit newlines remain distinct.
+fn visible_prompt_lines(screen: &vt100::Screen, limit: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut continuation = false;
+    for (index, row) in screen.rows(0, screen.size().1).enumerate() {
+        if row.trim().chars().all(|ch| matches!(ch, '\u{2500}' | '\u{2501}' | '\u{2550}')) {
+            continuation = false;
+            continue;
+        }
+        if let Some(line) = lines.last_mut().filter(|_| continuation) {
+            line.push_str(&row);
+        } else {
+            lines.push(row);
+        }
+        continuation = screen.row_wrapped(index as u16);
+    }
+    lines.drain(..lines.len().saturating_sub(limit));
+    lines
 }
 
 fn clean_menu_row(row: &str) -> &str {
@@ -301,25 +313,7 @@ fn idle_composer(kind: &str, row: &str) -> bool {
     }
 }
 
-fn startup_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
-    if !matches!(kind, "codex" | "agy" | "pi") { return None; }
-    let mut rows: Vec<String> = Vec::new();
-    let mut continuation = false;
-    for (index, row) in screen.rows(0, screen.size().1).enumerate() {
-        let trimmed = row.trim();
-        // Terminal autowrap can divide a menu label, but a full-width drawing
-        // border may also wrap into the next composer. Keep the latter separate.
-        if trimmed.chars().all(|ch| matches!(ch, '\u{2500}' | '\u{2501}' | '\u{2550}')) {
-            continuation = false;
-            continue;
-        }
-        if let Some(line) = rows.last_mut().filter(|_| continuation) {
-            line.push_str(&row);
-        } else {
-            rows.push(row);
-        }
-        continuation = screen.row_wrapped(index as u16);
-    }
+fn startup_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
     let rows = &rows[rows.len().saturating_sub(8)..];
     let rows = match rows.iter().rposition(|row| idle_composer(kind, row)) {
         Some(i) => &rows[i + 1..],
@@ -369,8 +363,11 @@ fn agy_eligibility_error(rows: &[String]) -> bool {
 
 // Observations only: never advance the ledger or authorize an action from screen text.
 fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
-    if let Some(hint) = startup_hint(kind, screen) { return Some(hint); }
-    let rows = visible_tail(screen, 20);
+    prompt_hint(kind, &visible_prompt_lines(screen, 20))
+}
+
+fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
+    if let Some(hint) = startup_hint(kind, rows) { return Some(hint); }
     let tail = rows.iter().rev().collect::<Vec<_>>();
     let has=|needle:&str| tail.iter().any(|s|s.to_ascii_lowercase().contains(needle));
     let approval=match kind {
@@ -385,7 +382,7 @@ fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
         },
         "codex" => {
             let current = rows.iter().rposition(|row| idle_composer("codex", row))
-                .map_or(rows.as_slice(), |i| &rows[i + 1..]);
+                .map_or(rows, |i| &rows[i + 1..]);
             current.iter().rposition(|row| clean_menu_row(row)
                 .to_ascii_lowercase().starts_with("allow the maid_receipts mcp server to run tool"))
                 .is_some_and(|i| current[i + 1..].iter()
@@ -396,7 +393,7 @@ fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
     if kind=="opencode" && has("unknown certificate verification error") {Some("provider_certificate")}
     else if kind=="dsh" && has("no maid window credential in this tool shell") {Some("missing_receipt_credential")}
     else if approval {Some("approval_prompt")}
-    else if kind == "agy" && agy_eligibility_error(&rows) {Some("agy_eligibility_failed")}
+    else if kind == "agy" && agy_eligibility_error(rows) {Some("agy_eligibility_failed")}
     else if kind=="pi" && tail.iter().any(|s|s.trim_start().to_ascii_lowercase().starts_with("error") && s.contains("model_not_found")) {Some("model_error")}
     else {None}
 }
@@ -462,6 +459,7 @@ fn agy_eligibility_failure_survives_return_to_empty_prompt() {
         assert_eq!(target_hint_fixture("agy", &format!("{screen}\nWorking (esc to interrupt)")), None);
     }
     assert_eq!(target_hint_fixture("agy", "Please explain why eligibility check failed.\n>"), None);
+    assert_eq!(target_hint_fixture("agy", "Error: Eligibility chec\nk failed\n>"), None);
 }
 
 #[test]
@@ -706,7 +704,7 @@ impl Hub{
         if let Some((task,body))=pending{
             if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {
                 let Ok(p)=e.session.parser.try_lock() else {continue};
-                if startup_hint(&e.info.kind, p.screen()).is_some(){e.grant=None;continue}
+                if startup_hint(&e.info.kind, &visible_prompt_lines(p.screen(), 8)).is_some(){e.grant=None;continue}
             }
             if let Some((sent, generation)) = grant.sent {
                 if now.saturating_duration_since(sent)<Duration::from_secs(1) ||
@@ -813,7 +811,7 @@ impl Hub{
  e.quit.touched = true;
  if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {
      let p=e.session.parser.lock().map_err(|_|anyhow!("Target screen unavailable"))?;
-     if let Some(h)=startup_hint(&e.info.kind, p.screen()) {
+     if let Some(h)=startup_hint(&e.info.kind, &visible_prompt_lines(p.screen(), 8)) {
          e.grant=None;
          bail!("{}",if h=="update_available" {"Choose Skip in the Codex update menu, then allow the task."} else {"Review project trust in the target window, then allow the task."})
      }
@@ -1508,12 +1506,16 @@ mod tests {
  }
  #[test]
  fn codex_idle_prompt_after_soft_wrapped_border() {
-    let mut p=vt100::Parser::new(12,40,0);
-    p.process(format!("{}› Ask Codex to do anything","─".repeat(40)).as_bytes());
-    assert!(p.screen().contents().contains("─›"));
-    assert!(followup_prompt("codex",p.screen()));
-    p.process(b" draft");
-    assert!(!followup_prompt("codex",p.screen()));
+    for cols in [22, 40] {
+        let mut p = vt100::Parser::new(12, cols, 0);
+        p.process(format!("{}\u{203a} Ask Codex to do anything", "\u{2500}".repeat(usize::from(cols))).as_bytes());
+        assert!(p.screen().contents().contains("\u{2500}\u{203a}"));
+        assert!(followup_prompt("codex", p.screen()), "empty composer at {cols} columns");
+        p.process(b" draft");
+        assert!(!followup_prompt("codex", p.screen()));
+        p.process("\r\nWorking (22s, esc to interrupt)\r\n\u{203a} Ask Codex to do anything".as_bytes());
+        assert!(!followup_prompt("codex", p.screen()), "busy at {cols} columns");
+    }
  }
  #[test]
  fn receiving_limits_serialize_tasks_and_stop_without_draining() -> Result<()> {
@@ -1620,7 +1622,7 @@ mod tests {
     let db = rusqlite::Connection::open_in_memory()?;
     init_task_ledger(&db)?;
     let mut h = Hub{db:Some(db), ..Default::default()};
-    let info = h.op(1, json!({"op":"create","kind":"shell","cwd":std::env::temp_dir(),"rows":16,"cols":100}))?;
+    let info = h.op(1, json!({"op":"create","kind":"shell","cwd":std::env::temp_dir(),"rows":16,"cols":34}))?;
     let id = info["id"].as_str().unwrap();
     h.op(1,json!({"op":"acquire","id":id}))?;
     let entry = h.entries.get_mut(id).unwrap();
@@ -1660,7 +1662,7 @@ mod tests {
     let db = rusqlite::Connection::open_in_memory()?;
     init_task_ledger(&db)?;
     let mut h = Hub{db:Some(db), ..Default::default()};
-    let info = h.op(1, json!({"op":"create","kind":"shell","cwd":std::env::temp_dir(),"rows":16,"cols":100}))?;
+    let info = h.op(1, json!({"op":"create","kind":"shell","cwd":std::env::temp_dir(),"rows":16,"cols":22}))?;
     let id = info["id"].as_str().unwrap();
     let e = h.entries.get_mut(id).unwrap();
     e.info.kind = "agy".into();
