@@ -14,7 +14,43 @@ fn geometry(rows: u16, cols: u16) -> PtySize {
 
 /// Only this process's terminals are managed. No enumeration or attachment to external windows.
 use std::sync::atomic::{AtomicBool, Ordering};
-enum Input { Raw(Vec<u8>), Task(Vec<u8>, bool, PendingSubmit), UpgradeQuit(std::time::Instant, u64) }
+enum Input {
+    Raw(Vec<u8>),
+    Task { bytes:Vec<u8>, client:Option<String>, pending:PendingSubmit, result:mpsc::Sender<Submission> },
+    UpgradeQuit(std::time::Instant, u64),
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum Submission { Submitted, TransportClosed, ClientPrompt, ScreenUnavailable }
+
+fn write_submission(writer:&mut impl Write,parser:&Mutex<vt100::Parser>,generation:&std::sync::atomic::AtomicU64,
+    bytes:&[u8],client:Option<&str>)->Submission{
+    use std::time::{Duration,Instant};
+    let check=|kind| match parser.lock(){
+        Ok(p) if crate::host::delivery_modal(kind,&p.screen().contents())=>Some(Submission::ClientPrompt),
+        Ok(_)=>None,
+        Err(_)=>Some(Submission::ScreenUnavailable),
+    };
+    if let Some(problem)=client.and_then(check){return problem}
+    if writer.write_all(bytes).and_then(|_|writer.flush()).is_err(){return Submission::TransportClosed}
+    if let Some(kind)=client {
+        // Burst-aware clients can interpret Enter in the text burst as a pasted
+        // newline. Wait off the UI thread, then check for a new modal before Enter.
+        let start=Instant::now();
+        let mut last=start;
+        let mut seen=generation.load(Ordering::Relaxed);
+        loop{
+            thread::sleep(Duration::from_millis(40));
+            let next=generation.load(Ordering::Relaxed);
+            if next!=seen{seen=next;last=Instant::now();}
+            if let Some(problem)=check(kind){return problem}
+            if start.elapsed()>=Duration::from_secs(4) ||
+                (start.elapsed()>=Duration::from_millis(1200) && last.elapsed()>=Duration::from_millis(200)){break}
+        }
+        if writer.write_all(b"\r").and_then(|_|writer.flush()).is_err(){return Submission::TransportClosed}
+    }
+    Submission::Submitted
+}
+
 struct PendingSubmit(Arc<AtomicBool>);
 impl Drop for PendingSubmit {
     fn drop(&mut self) { self.0.store(false, Ordering::Release); }
@@ -120,6 +156,7 @@ impl Session {
         };
         let parser = Arc::new(Mutex::new(vt100::Parser::new(size.rows, size.cols, HISTORY)));
         let state = Arc::clone(&parser);
+        let state_for_input = Arc::clone(&parser);
         let generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let rev = Arc::clone(&generation);
         let input_generation = Arc::clone(&generation);
@@ -148,33 +185,22 @@ impl Session {
         })?;
         thread::Builder::new().name("maid-pty-input".into()).spawn(move || {
             while let Ok(chunk) = rx.recv() {
-                let (bytes,submit,_pending)=match chunk {
-                    Input::Raw(bytes)=>(bytes,false,None),
-                    Input::Task(bytes,submit,pending)=>(bytes,submit,Some(pending)),
+                let bytes=match chunk {
+                    Input::Raw(bytes)=>bytes,
+                    Input::Task{bytes,client,pending,result}=>{
+                        let status=write_submission(&mut writer,&state_for_input,&input_generation,&bytes,client.as_deref());
+                        drop(pending);
+                        let _=result.send(status);
+                        if status==Submission::TransportClosed{break}
+                        continue;
+                    },
                     Input::UpgradeQuit(until, generation) => {
                         if std::time::Instant::now() >= until ||
                             input_generation.load(Ordering::Acquire) != generation { continue }
-                        (vec![4], false, None) // Native Ctrl+D; no text or submit key.
+                        vec![4] // Native Ctrl+D; no text or submit key.
                     },
                 };
                 if writer.write_all(&bytes).and_then(|_| writer.flush()).is_err() { break; }
-                if submit {
-                    // Burst-aware clients treat Enter in the text burst as a pasted newline.
-                    // ConPTY may still be feeding a long burst after WriteFile returns.
-                    // Allow the editor to settle before a single submit, off the UI thread.
-                    let start=std::time::Instant::now();
-                    let mut last=start;
-                    let mut generation=input_generation.load(std::sync::atomic::Ordering::Relaxed);
-                    loop {
-                        thread::sleep(std::time::Duration::from_millis(40));
-                        let next=input_generation.load(std::sync::atomic::Ordering::Relaxed);
-                        if next!=generation { generation=next; last=std::time::Instant::now(); }
-                        if start.elapsed()>=std::time::Duration::from_secs(4)
-                            || (start.elapsed()>=std::time::Duration::from_millis(1200)
-                                && last.elapsed()>=std::time::Duration::from_millis(200)) {break}
-                    }
-                    if writer.write_all(b"\r").and_then(|_|writer.flush()).is_err(){break}
-                }
             }
         })?;
         Ok(session)
@@ -198,16 +224,18 @@ impl Session {
         self.enqueue(Input::UpgradeQuit(until, generation))
     }
 
-    pub fn prompt(&self, text:&str)->Result<()> {
+    pub fn prompt(&self, client:&str,text:&str)->Result<mpsc::Receiver<Submission>> {
         let parser=self.parser.lock().map_err(|_|anyhow!("Terminal state unavailable"))?;
         let bytes=prompt_frame(text, parser.screen().bracketed_paste())?;
         drop(parser);
-        self.submit_task(bytes,true)
+        self.submit_task(bytes,Some(client.to_owned()))
     }
 
-    pub fn submit_task(&self, bytes:Vec<u8>, separate_enter:bool)->Result<()> {
+    pub fn submit_task(&self, bytes:Vec<u8>, client:Option<String>)->Result<mpsc::Receiver<Submission>> {
         ensure!(!self.submitting.swap(true,Ordering::AcqRel),"Task delivery is still submitting");
-        self.enqueue(Input::Task(bytes,separate_enter,PendingSubmit(self.submitting.clone())))
+        let (result,receipt)=mpsc::channel();
+        self.enqueue(Input::Task{bytes,client,pending:PendingSubmit(self.submitting.clone()),result})?;
+        Ok(receipt)
     }
 
     pub fn submitting(&self)->bool {self.submitting.load(Ordering::Acquire)}
@@ -376,6 +404,27 @@ mod job {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+    #[test]
+    fn a_prompt_appearing_during_paste_never_receives_enter(){
+        for (client,menu) in [
+            ("codex","Update available!\r\n1. Update now\r\n2. Skip"),
+            ("agy","Do you trust the contents of this project?\r\nYes, I trust this folder"),
+        ]{
+            struct OpensMenu<'a>{bytes:Vec<u8>,parser:&'a Mutex<vt100::Parser>,menu:&'a str}
+            impl Write for OpensMenu<'_>{
+                fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{self.bytes.extend_from_slice(bytes);Ok(bytes.len())}
+                fn flush(&mut self)->std::io::Result<()>{self.parser.lock().unwrap().process(self.menu.as_bytes());Ok(())}
+            }
+            let parser=Mutex::new(vt100::Parser::new(8,80,0));
+            let generation=std::sync::atomic::AtomicU64::new(0);
+            let mut writer=OpensMenu{bytes:vec![],parser:&parser,menu};
+            assert_eq!(write_submission(&mut writer,&parser,&generation,b"synthetic text",Some(client)),Submission::ClientPrompt);
+            assert_eq!(writer.bytes,b"synthetic text");
+            writer.bytes.clear();
+            assert_eq!(write_submission(&mut writer,&parser,&generation,b"never type into the menu",Some(client)),Submission::ClientPrompt);
+            assert!(writer.bytes.is_empty());
+        }
+    }
     #[cfg(windows)]
     #[test]
     fn cmd_reports_project_cwd_without_unc_warning() {

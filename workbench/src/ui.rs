@@ -635,6 +635,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         if let Some(i)=w{for t in a.envelopes.iter().filter(|t|t["to"]==a.wins[i].id || t["from"]==a.wins[i].id).take(2){
             let label=if t["from"]==a.wins[i].id && t["status"]=="done" && t["auto"]==true{format!("Reply: {}",t["summary"].as_str().unwrap_or(""))}
             else{match t["status"].as_str(){
+                Some("queued") if t["submitting"]==true=>format!("Submitting to {}. No need to resend.",destination(a,t["to"].as_str().unwrap_or(""))),
                 Some("queued") if t["target_hint"]=="update_available"=>format!("Queued: choose Skip in the Codex update menu in {}, then choose Allow next task.",destination(a,t["to"].as_str().unwrap_or(""))),
                 Some("queued") if t["target_hint"]=="project_trust"=>{
                     let dst=destination(a,t["to"].as_str().unwrap_or(""));
@@ -660,6 +661,9 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     Some("target_exited")=>"Target process exited before a receipt arrived.",
                     Some("host_restarted")=>"Host restarted before a receipt arrived.",
                     Some("delivery_error")=>"Could not deliver the task to the target window.",
+                    Some("submission_uncertain")=>"Could not verify terminal submission. Check the target before retrying.",
+                    Some("submission_blocked")=>"A client prompt blocked submission. Check the target for a draft before retrying.",
+                    Some("submission_screen_unavailable")=>"Could not check the target screen. Check the target before retrying.",
                     _=>"No receipt. The reason was not recorded.",
                 };format!("Failed: {reason}")},
                 Some("done")=>"Receipt received.".into(),

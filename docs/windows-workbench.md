@@ -46,6 +46,8 @@ For a separate sample workspace use `maid --demo`. It keeps its sample projects 
 
 ## Checking a pending receipt
 
+While MAID writes the task to the terminal, the workbench shows **Submitting**. **Sent** means that terminal input was written; it does not confirm that a model accepted or completed the task. If a trust, update, or approval prompt interrupts submission, inspect the target for an unsent draft before retrying.
+
 From a source checkout, run `python tools/observe_receipt.py <window-tasks.sqlite3> <original-task-id>` to check an existing task. Use the database from the same workspace that sent it. Add `--expect "demo-ok"` to compare a test reply without printing its contents. This command does not start the host, send input or retry the task. Exit codes: 0 = completed (and matched, if requested); 1 = failed or mismatched; 2 = task or database unavailable; 3 = queued or sent, with no receipt yet.
 
 If the sender says the target client is asking for approval, open the target conversation and check whether it is requesting the receipt tool. To submit this summary, allow that one call in the client, then check the original task in the sender. Do not resend while waiting. The task changes to done only when a matching receipt arrives.

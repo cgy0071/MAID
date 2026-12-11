@@ -7,7 +7,7 @@
 //! Snapshot {data:Vec<u8> (formatted VT bytes), rows:u16, cols:u16, scroll:usize, generation:u64}.
 //! main internal command: --native-host STATE => host::serve(&state).
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use crate::session::Session;
+use crate::session::{Session,Submission};
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,fs::File,io::{Read,Write},path::Path,sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant}};
@@ -23,7 +23,36 @@ pub struct Snapshot{
     #[serde(default)] pub mouse_mode:bool,
     #[serde(default)] pub max_scroll:Option<usize>,
 }
-struct Entry{grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit,resume_claim:Option<pipe::ResumeClaim>}
+struct Entry{grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit,resume_claim:Option<pipe::ResumeClaim>,delivery:Option<TrackedDelivery>}
+
+struct TrackedDelivery{task:String,ack:std::sync::mpsc::Receiver<Submission>,result:Option<Submission>}
+impl Entry{
+    fn commit_delivery_result(&mut self,db:&rusqlite::Connection)->Result<()>{
+        use std::sync::mpsc::TryRecvError;
+        let Some(pending)=self.delivery.as_mut() else{return Ok(())};
+        let result=match pending.result{
+            Some(result)=>result,
+            None=>match pending.ack.try_recv(){
+                Ok(result)=>result,
+                Err(TryRecvError::Empty)=>return Ok(()),
+                Err(TryRecvError::Disconnected)=>Submission::TransportClosed,
+            },
+        };
+        pending.result=Some(result);
+        let (status,reason)=match result{
+            Submission::Submitted=>("sent",""),
+            Submission::TransportClosed=>("failed","submission_uncertain"),
+            Submission::ClientPrompt=>("failed","submission_blocked"),
+            Submission::ScreenUnavailable=>("failed","submission_screen_unavailable"),
+        };
+        // A fast, authenticated reply may already have finalized this task.
+        db.execute("UPDATE tasks SET status=?1,failure_reason=?2,delivery_started=0
+            WHERE task_id=?3 AND status='queued' AND delivery_started=1",rusqlite::params![status,reason,pending.task])?;
+        if result!=Submission::Submitted{self.grant=None;}
+        self.delivery=None;
+        Ok(())
+    }
+}
 
 pub(crate) fn resume_is_managed(key:&crate::history::Key,root:&Path)->Result<bool>{pipe::resume_is_managed(key,root)}
 pub(crate) const RESUME_MANAGED:&str="This conversation is already managed by another MAID host. Return to its original workbench or close it there.";
@@ -281,6 +310,9 @@ fn target_hint(kind:&str, screen:&str)->Option<&'static str>{
     else if kind=="pi" && tail.iter().any(|s|s.trim_start().to_ascii_lowercase().starts_with("error") && s.contains("model_not_found")) {Some("model_error")}
     else {None}
 }
+pub(crate) fn delivery_modal(kind:&str,screen:&str)->bool{
+    matches!(target_hint(kind,screen),Some("project_trust"|"update_available"|"approval_prompt"))
+}
 
 #[test]
 fn hints_are_client_specific_and_leave_ambiguous_output_pending(){
@@ -422,14 +454,14 @@ impl Hub{
     #[cfg(test)]
     if history.is_some() && std::env::var_os("MAID_TEST_RESUME_SHELL").is_some() {
         let session = Session::spawn(Path::new(&info.cwd), rows, cols)?;
-        return Ok(Entry { grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim });
+        return Ok(Entry { grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None });
     }
     let session = Session::spawn_with_args(Path::new(&info.cwd), &info.kind, rows, cols, color,
         &[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),
           ("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],
         args.as_ref().map_or(&[][..], |a| a.as_slice()))?;
     let grant = (info.kind=="shell").then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
-    Ok(Entry { grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim })
+    Ok(Entry { grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None })
  }
  fn release_exited_resume_claims(&mut self){
     for entry in self.entries.values_mut(){
@@ -512,13 +544,14 @@ impl Hub{
  fn pump(&mut self)->Result<()>{
     let Some(db)=&self.db else{return Ok(())};
     for(id,e)in self.entries.iter_mut(){
-        if !e.session.alive(){db.execute("UPDATE tasks SET status='failed',failure_reason='target_exited' WHERE to_window=? AND status IN ('queued','sent')",[id])?;continue}
+        e.commit_delivery_result(db)?;
+        if !e.session.alive(){db.execute("UPDATE tasks SET status='failed',failure_reason='target_exited',delivery_started=0 WHERE to_window=? AND status IN ('queued','sent')",[id])?;continue}
         let now=Instant::now();
         if e.grant.as_ref().is_some_and(|g|g.left(now)==0) {e.grant=None;}
         let Some(grant)=e.grant.as_mut() else {continue};
-        if e.writer.is_some() || e.session.submitting(){continue}
+        if e.writer.is_some() || e.session.submitting() || e.delivery.is_some(){continue}
         use rusqlite::OptionalExtension;
-        let pending:Option<(String,String)>=db.query_row("SELECT task_id,body FROM tasks WHERE to_window=?1 AND status='queued' AND NOT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND status='sent') ORDER BY rowid LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let pending:Option<(String,String)>=db.query_row("SELECT task_id,body FROM tasks WHERE to_window=?1 AND status='queued' AND delivery_started=0 AND NOT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND (status='sent' OR (status='queued' AND delivery_started=1))) ORDER BY rowid LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((task,body))=pending{
             if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {
                 let Ok(p)=e.session.parser.try_lock() else {continue};
@@ -534,21 +567,27 @@ impl Hub{
                 let Ok(p)=e.session.parser.try_lock() else{continue};
                 if !dsh_editor_visible(&p.screen().contents()){continue}
             }
-            db.execute("UPDATE tasks SET status='sent' WHERE task_id=?",[&task])?;
+            // Persist the one-shot attempt before sending bytes. Only the PTY
+            // writer or the authenticated target receipt can confirm delivery.
+            db.execute("UPDATE tasks SET delivery_started=1 WHERE task_id=?",[&task])?;
             if grant.left!=u64::MAX {grant.left-=1;}
             grant.sent=Some((now,e.session.generation.load(Ordering::Relaxed)));
             let delivery=if e.info.kind=="codex"{
-                e.session.prompt(&format!("{body} [MAID task {task}. Use the maid_receipts reply tool exactly once, with task_id {task} and your result as summary.]"))
+                e.session.prompt(&e.info.kind,&format!("{body} [MAID task {task}. Use the maid_receipts reply tool exactly once, with task_id {task} and your result as summary.]"))
             }else if e.info.kind=="dsh"{
-                e.session.prompt(&format!("{body} [MAID task {task}. Call the mcp__maid_receipts__reply tool once with task_id {task} and your result as summary.]"))
+                e.session.prompt(&e.info.kind,&format!("{body} [MAID task {task}. Call the mcp__maid_receipts__reply tool once with task_id {task} and your result as summary.]"))
             }else if e.info.kind=="shell"{
-                e.session.submit_task(format!("{}\r",body.replace("{task_id}",&task)).into_bytes(),false)
+                e.session.submit_task(format!("{}\r",body.replace("{task_id}",&task)).into_bytes(),None)
             }else{
-                let exe=std::env::current_exe()?;
-                let receipt=receipt_command(&e.info.kind,&exe,&task);
-                e.session.prompt(&format!("{body} [MAID task {task}. When finished, {receipt} (replace SUMMARY with your result as one quoted argument).]"))
+                std::env::current_exe().map_err(anyhow::Error::from).and_then(|exe|{
+                    let receipt=receipt_command(&e.info.kind,&exe,&task);
+                    e.session.prompt(&e.info.kind,&format!("{body} [MAID task {task}. When finished, {receipt} (replace SUMMARY with your result as one quoted argument).]"))
+                })
             };
-            if delivery.is_err(){e.grant=None;db.execute("UPDATE tasks SET status='failed',failure_reason='delivery_error' WHERE task_id=?",[task])?;}
+            match delivery{
+                Ok(ack)=>e.delivery=Some(TrackedDelivery{task,ack,result:None}),
+                Err(_)=>{e.grant=None;db.execute("UPDATE tasks SET status='failed',failure_reason='delivery_error',delivery_started=0 WHERE task_id=?",[task])?;}
+            }
         }
     }Ok(())
  }
@@ -560,15 +599,16 @@ impl Hub{
  "upgrade-blockers"=>Ok(serde_json::to_value(self.upgrade_blockers()?)?),
  "watch-upgrade"=>{self.track_upgrade(v["build"].as_str().context("Missing replacement build")?)?;Ok(Value::Null)}
  "upgrade-recovery"=>Ok(json!(crate::upgrade::needs_review(self.db()?)?)),
- "tasks"=>{let mut query=self.db()?.prepare("SELECT task_id,from_window,to_window,auto_return,status,reply_summary,failure_reason FROM tasks ORDER BY rowid DESC LIMIT 256")?;
- let mut items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?,"failure_reason":r.get::<_,String>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+ "tasks"=>{let mut query=self.db()?.prepare("SELECT task_id,from_window,to_window,auto_return,status,reply_summary,failure_reason,delivery_started FROM tasks ORDER BY rowid DESC LIMIT 256")?;
+ let mut items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?,"failure_reason":r.get::<_,String>(6)?,"submitting":r.get::<_,bool>(7)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
  // All tasks for a window observe the same frame in this response. Never retain
  // a screen observation across requests: a trust dialog may already be gone.
- let mut sent=self.db()?.prepare("SELECT DISTINCT to_window FROM tasks WHERE status='sent'")?;
+ let mut sent=self.db()?.prepare("SELECT DISTINCT to_window FROM tasks WHERE status='sent' OR (status='queued' AND delivery_started=1)")?;
  let awaiting=sent.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
  let mut hints=BTreeMap::new();
  for t in &mut items {
      if t["status"]!="sent" && t["status"]!="queued" {continue}
+     if t["submitting"]==true{continue}
      let Some(e)=t["to"].as_str().and_then(|id|self.entries.get(id)) else {continue};
      if t["status"]=="queued" && awaiting.contains(&e.info.id){t["target_hint"]=json!("previous_receipt");continue}
      if t["status"]=="queued" && e.writer.is_some(){t["target_hint"]=json!("input_held");continue}
@@ -593,7 +633,8 @@ impl Hub{
      "A conversation is saving for the upgrade. Task was not queued.");
  let body=v["body"].as_str().context("Missing task")?;ensure!(!body.trim().is_empty() && body.len()<=16000 && !body.chars().any(char::is_control),"Invalid task text");
  let db=self.db()?;let task:String=db.query_row("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return) VALUES(lower(hex(randomblob(16))),?1,?2,?3,?4) RETURNING task_id",rusqlite::params![src,dst,body,v["auto"].as_bool().unwrap_or(false)],|r|r.get(0))?;
- self.pump()?;Ok(json!(task))}
+ if let Err(error)=self.pump(){eprintln!("Task queue: {error}");}
+ Ok(json!(task))}
  "ready"|"receive-grant"=>{let id=v["id"].as_str().unwrap_or("");
  let (count,minutes)=if op=="ready"{(1,5)}else{
      let count=v["count"].as_u64().context("Select a task count")?;
@@ -601,10 +642,12 @@ impl Hub{
      ensure!(count<=20 && minutes<=60,"Choose up to 20 tasks and 60 minutes, or a session limit");
      (count,minutes)
  };
- let awaiting:bool=self.db()?.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=? AND status='sent')",[id],|r|r.get(0))?;
+ if let (Some(db),Some(entry))=(&self.db,self.entries.get_mut(id)){entry.commit_delivery_result(db)?;}
+ let awaiting:bool=self.db()?.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=? AND (status='sent' OR (status='queued' AND delivery_started=1)))",[id],|r|r.get(0))?;
  ensure!(!awaiting,"Previous task is awaiting a receipt. Ready was not recorded.");
  let e=self.entries.get_mut(id).context("Select native target")?;
  ensure!(e.session.alive() && e.writer.is_none(),"Window closed or input held");
+ ensure!(e.delivery.is_none(),"The previous task is still submitting. Try again shortly.");
  ensure!(!e.quit.in_progress(), "Conversation is saving for the upgrade");
  e.quit.touched = true;
  if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {
@@ -623,7 +666,9 @@ impl Hub{
  "reply"=>{let task=v["task"].as_str().context("Missing task")?;let msg=v["summary"].as_str().context("Missing summary")?;ensure!(!msg.trim().is_empty() && msg.len()<=4096 && !msg.chars().any(char::is_control),"Invalid summary");
  let dst:String=self.db()?.query_row("SELECT to_window FROM tasks WHERE task_id=?",[task],|r|r.get(0))?;
  ensure!(self.entries.get(&dst).is_some_and(|e|Some(e.token.as_str())==v["token"].as_str()),"Reply must come from the target window");
- let n=self.db()?.execute("UPDATE tasks SET reply_summary=?1,status='done' WHERE task_id=?2 AND status='sent'",[msg,task])?;ensure!(n==1,"Task is not awaiting a reply");
+ if let Some(db)=&self.db{self.entries.get_mut(&dst).context("Target window closed")?.commit_delivery_result(db)?;}
+ let matching_delivery=self.entries[&dst].delivery.as_ref().is_some_and(|p|p.task==task);
+ let n=self.db()?.execute("UPDATE tasks SET reply_summary=?1,status='done',delivery_started=0 WHERE task_id=?2 AND (status='sent' OR (status='queued' AND delivery_started=1 AND ?3))",rusqlite::params![msg,task,matching_delivery])?;ensure!(n==1,"Task is not awaiting a reply");
  if let Some((at,_))=self.entries.get_mut(&dst).and_then(|e|e.grant.as_mut()).and_then(|g|g.sent.as_mut()){
      *at=Instant::now();
  }
@@ -634,7 +679,7 @@ impl Hub{
  ensure!(entry.writer.is_none()||entry.writer==Some(conn),"Release input in the other window before closing");
  ensure!(!entry.quit.in_progress() || !entry.session.alive(), "Conversation is saving for the upgrade");
  crate::upgrade::discard_reservation(self.db()?, id)?;
- self.db()?.execute("UPDATE tasks SET status='failed',failure_reason='target_closed' WHERE to_window=? AND status IN ('sent','queued')",[id])?;drop(self.entries.remove(id));Ok(Value::Null)}
+ self.db()?.execute("UPDATE tasks SET status='failed',failure_reason='target_closed',delivery_started=0 WHERE to_window=? AND status IN ('sent','queued')",[id])?;drop(self.entries.remove(id));Ok(Value::Null)}
  "create"|"resume"=>{let cwd=std::fs::canonicalize(v["cwd"].as_str().context("No project directory")?)?;let cwd=crate::projects::friendly_path(&cwd);
  let history:Option<crate::history::Key>=if op=="resume"{Some(serde_json::from_value(v["history"].clone())?)}else{None};
  let kind=history.as_ref().map_or_else(||v["kind"].as_str().unwrap_or("").to_ascii_lowercase(),|key|key.client.kind().into());
@@ -669,7 +714,13 @@ impl Hub{
     let bytes=wheel_bytes(parser.screen(),row,col,up)?;
     e.quit.touched = true;
     e.session.input(&bytes)?;Ok(Value::Null)}
- "acquire"=>{ensure!(!e.quit.in_progress(),"Conversation is saving for the upgrade");ensure!(e.writer.is_none()||e.writer==Some(conn),"Input belongs to another window");ensure!(e.session.alive(),"Session has exited");ensure!(!e.session.submitting(),"A queued task is submitting. Try typing again shortly.");e.writer=Some(conn);Ok(Value::Null)}
+ "acquire"=>{
+    ensure!(!e.quit.in_progress(),"Conversation is saving for the upgrade");
+    ensure!(e.writer.is_none()||e.writer==Some(conn),"Input belongs to another window");
+    ensure!(e.session.alive(),"Session has exited");
+    if let Some(db)=&self.db{e.commit_delivery_result(db)?;}
+    ensure!(!e.session.submitting() && e.delivery.is_none(),"A queued task is submitting. Try typing again shortly.");
+    e.writer=Some(conn);Ok(Value::Null)}
  "release"=>{ensure!(e.writer==Some(conn),"No input lease");e.writer=None;Ok(Value::Null)}
  "input"=>{
     ensure!(e.writer==Some(conn),"Read only");
@@ -688,7 +739,7 @@ impl Hub{
  "resize"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Size belongs to another window");let (r,c)=dims(&v)?;e.session.resize(r,c)?;Ok(Value::Null)}
  "fit-view"=>{
     let typing=e.writer==Some(conn);
-    if !e.session.alive() || e.quit.in_progress() || e.session.submitting()
+    if !e.session.alive() || e.quit.in_progress() || e.session.submitting() || e.delivery.is_some()
         || (!typing && (e.writer.is_some() || e.view_owner.is_some_and(|owner|owner!=conn))) {
         return Ok(json!(false));
     }
@@ -930,14 +981,21 @@ fn idle_timeout()->Duration{
  #[cfg(test)] if std::env::var_os("MAID_SHORT_IDLE_FIXTURE").is_some(){return Duration::from_millis(450)}
  Duration::from_secs(45)
 }
-pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
- let name=pipe::name(state)?;let mut listener=pipe::listener(&name,true)?;let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
+fn init_task_ledger(db:&rusqlite::Connection)->Result<()> {
  db.execute_batch("CREATE TABLE IF NOT EXISTS tasks(task_id TEXT PRIMARY KEY,from_window TEXT NOT NULL,to_window TEXT NOT NULL,body TEXT NOT NULL,auto_return INTEGER NOT NULL,status TEXT DEFAULT 'queued',reply_summary TEXT DEFAULT '');")?;
  if !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name='failure_reason')",[],|r|r.get::<_,bool>(0))? {
      db.execute("ALTER TABLE tasks ADD COLUMN failure_reason TEXT NOT NULL DEFAULT ''",[])?;
  }
+ if !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name='delivery_started')",[],|r|r.get::<_,bool>(0))? {
+     db.execute("ALTER TABLE tasks ADD COLUMN delivery_started INTEGER NOT NULL DEFAULT 0",[])?;
+ }
  db.execute_batch("CREATE INDEX IF NOT EXISTS tasks_awaiting_receipt ON tasks(to_window) WHERE status='sent'")?;
- db.execute("UPDATE tasks SET status='failed',failure_reason='host_restarted' WHERE status IN ('queued','sent')",[])?;
+ Ok(())
+}
+pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
+ let name=pipe::name(state)?;let mut listener=pipe::listener(&name,true)?;let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
+ init_task_ledger(&db)?;
+ db.execute("UPDATE tasks SET status='failed',failure_reason='host_restarted',delivery_started=0 WHERE status IN ('queued','sent')",[])?;
  crate::upgrade::init(&db)?;
  let mut hub=Hub{db:Some(db),state:state.to_string_lossy().into_owned(),..Default::default()};
  hub.restore_upgrade(|cp| {
@@ -1260,7 +1318,7 @@ mod tests {
     let dir=std::env::temp_dir().join(format!("maid-receive-grant-{}",std::process::id()));
     std::fs::create_dir(&dir)?;
     let db=rusqlite::Connection::open_in_memory()?;
-    db.execute_batch("CREATE TABLE tasks(task_id TEXT PRIMARY KEY,from_window TEXT NOT NULL,to_window TEXT NOT NULL,body TEXT NOT NULL,auto_return INTEGER NOT NULL,status TEXT DEFAULT 'queued',reply_summary TEXT DEFAULT '',failure_reason TEXT DEFAULT '')")?;
+    init_task_ledger(&db)?;
     let mut h=Hub{db:Some(db),state:dir.display().to_string(),..Default::default()};
     let a=h.op(1,json!({"op":"create","kind":"shell","cwd":dir,"rows":16,"cols":120}))?;
     let b=h.op(1,json!({"op":"create","kind":"shell","cwd":dir,"rows":16,"cols":120}))?;
@@ -1331,6 +1389,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!h.entries[dst].session.submitting());
+    h.pump()?;
     h.op(2,json!({"op":"acquire","id":dst}))?;
     assert!(h.op(1,json!({"op":"receive-grant","id":dst,"count":0,"minutes":0})).is_err());
     h.op(2,json!({"op":"release","id":dst}))?;
@@ -1346,6 +1405,75 @@ mod tests {
         thread::sleep(Duration::from_millis(25));
     }
     std::fs::remove_dir(dir).context("Clean up the isolated shell fixture")
+ }
+
+ #[test]
+ fn an_inflight_task_is_not_sent_and_a_fast_authenticated_receipt_wins() -> Result<()> {
+    let dir=std::env::temp_dir();
+    let db=rusqlite::Connection::open_in_memory()?;
+    init_task_ledger(&db)?;
+    let mut h=Hub{db:Some(db),state:dir.display().to_string(),..Default::default()};
+    let a=h.op(1,json!({"op":"create","kind":"shell","cwd":dir,"rows":16,"cols":80}))?;
+    let b=h.op(1,json!({"op":"create","kind":"shell","cwd":dir,"rows":16,"cols":80}))?;
+    let (src,dst)=(a["id"].as_str().unwrap(),b["id"].as_str().unwrap());
+    h.op(1,json!({"op":"receive-stop","id":dst}))?;
+    let token=h.entries[dst].token.clone();
+    let task=h.op(1,json!({"op":"queue","from":src,"to":dst,"body":"echo withheld"}))?;
+    let task=task.as_str().unwrap();
+    let receipt=|token:&str|json!({"op":"reply","task":task,"summary":"verified reply","token":token});
+    assert!(h.op(1,receipt(&token)).is_err(),"an unstarted task cannot be acknowledged");
+    let (writer,ack)=std::sync::mpsc::channel();
+    h.db()?.execute("UPDATE tasks SET delivery_started=1 WHERE task_id=?",[task])?;
+    h.entries.get_mut(dst).unwrap().delivery=Some(TrackedDelivery{task:task.into(),ack,result:None});
+    h.pump()?;
+    let state=h.op(1,json!({"op":"tasks"}))?;
+    assert_eq!(state[0]["status"],"queued");assert_eq!(state[0]["submitting"],true);
+    assert!(h.op(1,json!({"op":"ready","id":dst})).is_err());
+    assert!(h.op(1,json!({"op":"acquire","id":dst})).is_err());
+    assert!(h.op(1,receipt("wrong")).is_err());
+    h.op(1,receipt(&token))?;
+    writer.send(Submission::Submitted)?;
+    h.pump()?;
+    let state=h.op(1,json!({"op":"tasks"}))?;
+    assert_eq!(state[0]["status"],"done");assert_eq!(state[0]["submitting"],false);
+    assert_eq!(state[0]["summary"],"verified reply");
+    assert!(h.op(1,receipt(&token)).is_err(),"duplicate reply must not change the ledger");
+
+    let blocked=h.op(1,json!({"op":"queue","from":src,"to":dst,"body":"echo withheld"}))?;
+    let blocked=blocked.as_str().unwrap();
+    let (writer,ack)=std::sync::mpsc::channel();
+    h.db()?.execute("UPDATE tasks SET delivery_started=1 WHERE task_id=?",[blocked])?;
+    h.entries.get_mut(dst).unwrap().delivery=Some(TrackedDelivery{task:blocked.into(),ack,result:None});
+    writer.send(Submission::ClientPrompt)?;
+    h.pump()?;
+    let state=h.op(1,json!({"op":"tasks"}))?;
+    assert_eq!(state[0]["status"],"failed");assert_eq!(state[0]["failure_reason"],"submission_blocked");
+    assert_eq!(state[0]["submitting"],false);
+    Ok(())
+ }
+
+ #[test]
+ fn a_host_restart_does_not_retry_a_reserved_submission() -> Result<()> {
+    struct Guard(std::process::Child);
+    impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+    let state=std::env::temp_dir().join(format!("maid-inflight-restart-{}",std::process::id()));
+    std::fs::create_dir_all(&state)?;
+    let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
+    init_task_ledger(&db)?;
+    db.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,delivery_started)
+                VALUES('original','a','b','do not resend',0,1)",[])?;
+    let mut server=Guard(fixture(&state,false));
+    let host=ready(&state);
+    assert!(host.list()?.is_empty());
+    let tasks=host.tasks()?;
+    assert_eq!(tasks.len(),1);
+    assert_eq!(tasks[0]["task_id"],"original");
+    assert_eq!(tasks[0]["status"],"failed");
+    assert_eq!(tasks[0]["failure_reason"],"host_restarted");
+    assert_eq!(tasks[0]["submitting"],false);
+    host.stop_if_idle()?;
+    assert!(server.0.wait()?.success());
+    Ok(())
  }
 
  #[test] fn abandoned_client_before_accept_keeps_next_connection_usable(){
@@ -1753,7 +1881,7 @@ mod tests {
     session.input(if cfg!(windows){b"exit\r"}else{b"exit\n"})?;
     let info=Info{id:"dead-lease".into(),cwd:state.to_string_lossy().into_owned(),kind:"codex".into(),name:"Codex".into(),secretary:false,alive:false,receive_left:0};
     let mut hub=Hub{db:Some(db),..Default::default()};
-    hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default(),resume_claim:None});
+    hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default(),resume_claim:None,delivery:None});
     let deadline=Instant::now()+Duration::from_secs(2);
     while hub.entries["dead-lease"].session.alive() && Instant::now()<deadline {thread::sleep(Duration::from_millis(10));}
     assert!(!hub.entries["dead-lease"].session.alive());

@@ -6,6 +6,7 @@
 - Short or narrow terminal views keep the latest output visible. Wheel and keyboard scrolling can reveal rows clipped by the smaller viewport before moving into terminal history.
 - If the background host stops answering, the workbench keeps cached output read-only, lets the user leave the view, and reconnects in the background without repeating interrupted actions.
 - Resume distinguishes a chat managed by MAID, a client lock, and an unverifiable lock. Different MAID hosts reserve the same saved chat before either client can start, and upgrades wait for client descendants to exit.
+- The workbench shows Submitting until the terminal writer confirms delivery. If a client prompt interrupts submission, MAID does not press Enter or retry automatically.
 
 ## v0.5.6 - Stable terminal scrolling and focus
 
