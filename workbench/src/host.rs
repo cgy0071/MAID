@@ -301,7 +301,25 @@ fn idle_composer(kind: &str, row: &str) -> bool {
     }
 }
 
-fn startup_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
+fn startup_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
+    if !matches!(kind, "codex" | "agy" | "pi") { return None; }
+    let mut rows: Vec<String> = Vec::new();
+    let mut continuation = false;
+    for (index, row) in screen.rows(0, screen.size().1).enumerate() {
+        let trimmed = row.trim();
+        // Terminal autowrap can divide a menu label, but a full-width drawing
+        // border may also wrap into the next composer. Keep the latter separate.
+        if trimmed.chars().all(|ch| matches!(ch, '\u{2500}' | '\u{2501}' | '\u{2550}')) {
+            continuation = false;
+            continue;
+        }
+        if let Some(line) = rows.last_mut().filter(|_| continuation) {
+            line.push_str(&row);
+        } else {
+            rows.push(row);
+        }
+        continuation = screen.row_wrapped(index as u16);
+    }
     let rows = &rows[rows.len().saturating_sub(8)..];
     let rows = match rows.iter().rposition(|row| idle_composer(kind, row)) {
         Some(i) => &rows[i + 1..],
@@ -351,8 +369,8 @@ fn agy_eligibility_error(rows: &[String]) -> bool {
 
 // Observations only: never advance the ledger or authorize an action from screen text.
 fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
+    if let Some(hint) = startup_hint(kind, screen) { return Some(hint); }
     let rows = visible_tail(screen, 20);
-    if let Some(hint) = startup_hint(kind, &rows) { return Some(hint); }
     let tail = rows.iter().rev().collect::<Vec<_>>();
     let has=|needle:&str| tail.iter().any(|s|s.to_ascii_lowercase().contains(needle));
     let approval=match kind {
@@ -411,6 +429,25 @@ fn startup_menu_requires_current_ordered_visible_choices() {
     assert_eq!(target_hint_fixture("codex", "1. Update now\n2. Skip\nUpdate available!"), None);
     assert_eq!(target_hint_fixture("agy", "A user may ask: Do you trust the contents of this project?\nYes, I trust this folder"), None);
     assert_eq!(target_hint_fixture("pi", "Trust project folder?\n1. Trust\nDo not trust (this session only)"), Some("project_trust"));
+}
+
+#[test]
+fn narrow_startup_menus_and_later_composers_follow_terminal_wraps() {
+    for (kind, menu, composer, hint) in [
+        ("agy", "Do you trust the contents of this project?\r\n> Yes, I trust this folder", "> Auto mode: edits & safe commands auto-approved", "project_trust"),
+        ("codex", "Update available!\r\n1. Update now (runs npm install)\r\n2. Skip", "\u{203a} Ask Codex to do anything", "update_available"),
+    ] {
+        for cols in [22, 30] {
+            let mut parser = vt100::Parser::new(24, cols, 0);
+            parser.process(menu.as_bytes());
+            assert_eq!(target_hint(kind, parser.screen()), Some(hint), "{kind} at {cols} columns");
+            assert!(delivery_modal(kind, parser.screen()));
+            let border = "\u{2500}".repeat(usize::from(cols));
+            parser.process(format!("\r\n{border}{composer}").as_bytes());
+            assert_eq!(target_hint(kind, parser.screen()), None, "{kind} after normal composer");
+            assert!(!delivery_modal(kind, parser.screen()));
+        }
+    }
 }
 
 #[test]
@@ -669,7 +706,7 @@ impl Hub{
         if let Some((task,body))=pending{
             if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {
                 let Ok(p)=e.session.parser.try_lock() else {continue};
-                if startup_hint(&e.info.kind, &visible_tail(p.screen(), 8)).is_some(){e.grant=None;continue}
+                if startup_hint(&e.info.kind, p.screen()).is_some(){e.grant=None;continue}
             }
             if let Some((sent, generation)) = grant.sent {
                 if now.saturating_duration_since(sent)<Duration::from_secs(1) ||
@@ -776,7 +813,7 @@ impl Hub{
  e.quit.touched = true;
  if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {
      let p=e.session.parser.lock().map_err(|_|anyhow!("Target screen unavailable"))?;
-     if let Some(h)=startup_hint(&e.info.kind, &visible_tail(p.screen(), 8)) {
+     if let Some(h)=startup_hint(&e.info.kind, p.screen()) {
          e.grant=None;
          bail!("{}",if h=="update_available" {"Choose Skip in the Codex update menu, then allow the task."} else {"Review project trust in the target window, then allow the task."})
      }
@@ -1500,13 +1537,17 @@ mod tests {
         bail!("Task did not leave the queue");
     };
     h.op(1,json!({"op":"receive-stop","id":dst}))?;
-    for (kind, dialog, hint) in [
-        ("codex","Update available!\r\n1. Update now\r\n2. Skip","update_available"),
-        ("agy","Do you trust the contents of this project?\r\nYes, I trust this folder","project_trust"),
+    for (kind, dialog, hint, cols) in [
+        ("codex","Update available!\r\n1. Update now\r\n2. Skip","update_available",120),
+        ("agy","Do you trust the contents of this project?\r\nYes, I trust this folder","project_trust",30),
     ] {
         h.entries.get_mut(dst).unwrap().info.kind=kind.into();
         let screen = h.entries[dst].session.parser.clone();
-        screen.lock().unwrap().process(b"\x1b[2J\x1b[H");
+        {
+            let mut parser = screen.lock().unwrap();
+            parser.set_size(16, cols);
+            parser.process(b"\x1b[2J\x1b[H");
+        }
         h.op(1,json!({"op":"ready","id":dst}))?;
         screen.lock().unwrap().process(dialog.as_bytes());
         let task=h.op(1,json!({"op":"queue","from":src,"to":dst,"body":"echo guard"}))?;
@@ -1518,8 +1559,10 @@ mod tests {
         let rows=h.op(1,json!({"op":"tasks"}))?;
         assert!(rows.as_array().unwrap().iter().any(|r|r["task_id"]==task && r["target_hint"]==hint));
         h.db()?.execute("DELETE FROM tasks WHERE task_id=?", [task.as_str().unwrap()])?;
-        screen.lock().unwrap().process(b"\x1b[2J\x1b[H");
-        assert_eq!(target_hint(kind, screen.lock().unwrap().screen()), None);
+        let mut parser = screen.lock().unwrap();
+        parser.process(b"\x1b[2J\x1b[H");
+        assert_eq!(target_hint(kind, parser.screen()), None);
+        parser.set_size(16, 120);
     }
     h.entries.get_mut(dst).unwrap().info.kind="shell".into();
     let mut tasks=Vec::new();
