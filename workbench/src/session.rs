@@ -20,7 +20,7 @@ enum Input {
     UpgradeQuit(std::time::Instant, u64),
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum Submission { Submitted, TransportClosed, ClientPrompt, ScreenUnavailable }
+pub(crate) enum Submission { Submitted, BlockedBeforeInput, TransportClosed, ClientPrompt, ScreenUnavailable }
 
 fn write_submission(writer:&mut impl Write,parser:&Mutex<vt100::Parser>,generation:&std::sync::atomic::AtomicU64,
     bytes:&[u8],client:Option<&str>)->Submission{
@@ -30,7 +30,8 @@ fn write_submission(writer:&mut impl Write,parser:&Mutex<vt100::Parser>,generati
         Ok(_)=>None,
         Err(_)=>Some(Submission::ScreenUnavailable),
     };
-    if let Some(problem)=client.and_then(check){return problem}
+    // Only the initial check can prove that nothing reached the terminal.
+    if client.and_then(check).is_some() { return Submission::BlockedBeforeInput; }
     if writer.write_all(bytes).and_then(|_|writer.flush()).is_err(){return Submission::TransportClosed}
     if let Some(kind)=client {
         // Burst-aware clients can interpret Enter in the text burst as a pasted
@@ -450,7 +451,7 @@ mod tests {
             assert_eq!(write_submission(&mut writer,&parser,&generation,b"synthetic text",Some(client)),Submission::ClientPrompt);
             assert_eq!(writer.bytes,b"synthetic text");
             writer.bytes.clear();
-            assert_eq!(write_submission(&mut writer,&parser,&generation,b"never type into the menu",Some(client)),Submission::ClientPrompt);
+            assert_eq!(write_submission(&mut writer,&parser,&generation,b"never type into the menu",Some(client)),Submission::BlockedBeforeInput);
             assert!(writer.bytes.is_empty());
         }
     }

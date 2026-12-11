@@ -681,6 +681,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     else if t["target_hint"]=="waiting_for_prompt"{format!("Queued for {dst}: waiting for an empty, idle prompt. Finish or clear any draft before allowing delivery.")}
                     else if t["target_hint"]=="input_held"{format!("Queued for {dst}: input is in use. Wait for its release.")}
                     else if t["receiving"]==true{format!("Queued for {dst}: waiting for the receiving window. No need to resend.")}
+                    else if t["failure_reason"]=="submission_deferred"{format!("Queued for {dst}: no text was sent. Check the target and choose Allow next task again.")}
                     else{format!("Queued for {dst}. When the target prompt is empty and idle, choose Allow next task in that window.")}},
 
                 Some("sent")=>{let dst=a.wins.iter().find(|w|t["to"]==w.id).map(|w|destination(a,&w.id)).unwrap_or_else(||"target window".into());match t["target_hint"].as_str(){

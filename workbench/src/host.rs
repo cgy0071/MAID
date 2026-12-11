@@ -41,6 +41,7 @@ impl Entry{
         pending.result=Some(result);
         let (status,reason)=match result{
             Submission::Submitted=>("sent",""),
+            Submission::BlockedBeforeInput=>("queued","submission_deferred"),
             Submission::TransportClosed=>("failed","submission_uncertain"),
             Submission::ClientPrompt=>("failed","submission_blocked"),
             Submission::ScreenUnavailable=>("failed","submission_screen_unavailable"),
@@ -1798,6 +1799,37 @@ mod tests {
     let state=h.op(1,json!({"op":"tasks"}))?;
     assert_eq!(state[0]["status"],"failed");assert_eq!(state[0]["failure_reason"],"submission_blocked");
     assert_eq!(state[0]["submitting"],false);
+
+    let deferred = h.op(1, json!({"op":"queue","from":src,"to":dst,"body":"echo reauthorized"}))?;
+    let deferred = deferred.as_str().unwrap();
+    let (writer, ack) = std::sync::mpsc::channel();
+    h.db()?.execute("UPDATE tasks SET delivery_started=1 WHERE task_id=?", [deferred])?;
+    let entry = h.entries.get_mut(dst).unwrap();
+    entry.grant = Some(ReceiveGrant{left:2, expires:None, explicit:true, sent:None});
+    entry.delivery = Some(TrackedDelivery{task:deferred.into(), ack, result:None});
+    writer.send(Submission::BlockedBeforeInput)?;
+    h.pump()?;
+    h.pump()?;
+    let state = h.op(1,json!({"op":"tasks"}))?;
+    assert_eq!(state[0]["task_id"], deferred);
+    assert_eq!(state[0]["status"], "queued");
+    assert_eq!(state[0]["failure_reason"], "submission_deferred");
+    assert_eq!(state[0]["submitting"], false);
+    assert!(h.entries[dst].grant.is_none());
+    let reply = json!({"op":"reply","task":deferred,"summary":"after explicit allow","token":token});
+    assert!(h.op(1,reply.clone()).is_err());
+    h.op(1,json!({"op":"ready","id":dst}))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        h.pump()?;
+        if h.op(1,json!({"op":"tasks"}))?[0]["status"] == "sent" { break; }
+        ensure!(Instant::now() < deadline, "The same task did not send after a fresh grant");
+        thread::sleep(Duration::from_millis(20));
+    }
+    h.op(1,reply)?;
+    let state = h.op(1,json!({"op":"tasks"}))?;
+    assert_eq!(state[0]["task_id"], deferred);
+    assert_eq!(state[0]["status"], "done");
     Ok(())
  }
 
