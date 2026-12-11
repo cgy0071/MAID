@@ -332,12 +332,15 @@ fn visible_prompt_lines(screen: &vt100::Screen, limit: usize) -> Vec<String> {
             continuation = false;
             continue;
         }
+        // A TUI can fill the rest of a row with styled spaces until the
+        // terminal wraps. The next option is still a separate visual row.
+        let wraps_text = screen.row_wrapped(index as u16) && !row.ends_with("  ");
         if let Some(line) = lines.last_mut().filter(|_| continuation) {
             line.push_str(&row);
         } else {
             lines.push(row);
         }
-        continuation = screen.row_wrapped(index as u16);
+        continuation = wraps_text;
     }
     lines.drain(..lines.len().saturating_sub(limit));
     lines
@@ -469,10 +472,11 @@ fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
             current.iter().rposition(|row| row.starts_with(legacy) || row.starts_with("calling "))
                 .is_some_and(|i| {
                     let choices = &current[i + 1..];
-                    if current[i].starts_with(legacy) {
-                        return choices.iter().any(|row| row.contains("allow for this session"));
+                    let titled_question = current[i].starts_with(legacy);
+                    if !titled_question && current[i] != "calling maid_receipts.reply" { return false; }
+                    if titled_question && choices.iter().any(|row| row.contains("allow for this session")) {
+                        return true;
                     }
-                    if current[i] != "calling maid_receipts.reply" { return false; }
                     let mut choices = choices.iter();
                     ["1. allow", "2. cancel", "enter to submit"].into_iter()
                         .all(|prefix| choices.any(|row| row.starts_with(prefix)))
@@ -584,6 +588,13 @@ fn hints_are_client_specific_and_leave_ambiguous_output_pending(){
     assert_eq!(target_hint("codex","Allow the maid_receipts MCP server to run tool \"reply\"?\n2. Allow for this session"),Some("approval_prompt"));
     let codex = "\u{25b8} Calling maid_receipts.reply\nsummary: sample\n\u{203a} 1. Allow   Run the tool and continue\n2. Cancel  Cancel this tool call\nenter to submit | esc to cancel";
     assert_eq!(target_hint("codex", codex), Some("approval_prompt"));
+    let nested = codex.replace("summary: sample", "Field 1/1\nAllow the maid_receipts MCP server to run tool \"reply\"?\nsummary: sample");
+    assert_eq!(target_hint("codex", &nested), Some("approval_prompt"));
+    let mut padded = vt100::Parser::new(28, 72, 0);
+    let first = "  \u{203a} 1. Allow   Run the tool and continue";
+    padded.process(format!("{}\r\n{first:<72}    2. Cancel  Cancel this tool call\r\n  enter to submit | esc to cancel",
+        nested.split_once("\n\u{203a}").unwrap().0.replace('\n',"\r\n")).as_bytes());
+    assert_eq!(crate::host::target_hint("codex", padded.screen()), Some("approval_prompt"));
     assert_eq!(target_hint("codex", &codex.replace("maid_receipts.reply", "other_tool.reply")), None);
     assert_eq!(target_hint("codex", &format!("{codex}\n\u{25b8} Calling other_tool.reply\n1. Allow\n2. Cancel\nenter to submit")), None);
     assert_eq!(target_hint("pi","Error: model_not_found"),Some("model_error"));
