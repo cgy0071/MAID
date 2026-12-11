@@ -95,7 +95,7 @@ pub fn task_send()->Result<()>{
 pub fn queue_loop()->Result<()>{
  let root=env::temp_dir().join(format!("maid-m4-queue-{}",SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()));
  let a=root.join("Alpha");let b=root.join("Beta");fs::create_dir_all(&a)?;fs::create_dir_all(&b)?;
- let h=Host::connect(&root)?;let viewer=Host::connect(&root)?;let src=h.create(&a,"shell",false,20,100)?;let dst=h.create(&b,"shell",false,20,100)?;
+ let h=Host::connect(&root)?;let viewer=Host::connect(&root)?;let src=h.create(&a,"shell",false,20,100)?;let dst=h.create(&b,"shell",false,20,40)?;
  let outcome=(||->Result<()>{
  viewer.acquire(&dst.id)?;let body="maid reply {task_id} synthetic-summary";let task=h.queue(&src.id,&dst.id,body,true)?;
  let lookup=||->Result<serde_json::Value>{h.tasks()?.into_iter().find(|t|t["task_id"]==task).ok_or_else(||anyhow::anyhow!("Task missing"))};
@@ -103,9 +103,22 @@ pub fn queue_loop()->Result<()>{
  viewer.release(&dst.id)?;let start=std::time::Instant::now();
  while lookup()?["status"]!="done"{ensure!(start.elapsed()<std::time::Duration::from_secs(10),"Reply missing: {}",lookup()?);std::thread::sleep(std::time::Duration::from_millis(40));}
  let t=lookup()?;ensure!(t["from"]==src.id && t["auto"]==true && t["summary"]=="synthetic-summary");
- viewer.acquire(&dst.id)?;viewer.input(&dst.id,b"unfinished")?;viewer.release(&dst.id)?;
- let task2=h.queue(&src.id,&dst.id,"echo unsafe>unexpected.txt",false)?;std::thread::sleep(std::time::Duration::from_millis(500));
- ensure!(h.tasks()?.iter().any(|v|v["task_id"]==task2 && v["status"]=="queued") && !b.join("unexpected.txt").exists());
+ viewer.acquire(&dst.id)?;viewer.input(&dst.id,b"echo user-draft ")?;viewer.release(&dst.id)?;
+ let task2=h.queue(&src.id,&dst.id,"echo dispatched>after-draft.txt",false)?;
+ let status=||->Result<serde_json::Value>{h.tasks()?.into_iter().find(|t|t["task_id"]==task2).ok_or_else(||anyhow::anyhow!("Second task missing"))};
+ h.receive(&dst.id,1,5)?;
+ std::thread::sleep(Duration::from_millis(500));
+ let held=status()?;
+ ensure!(held["status"]=="queued" && held["submitting"]==false && !b.join("after-draft.txt").exists(),
+     "Explicit receive appended to an unfinished draft");
+ ensure!(held["target_hint"]=="waiting_for_prompt","Missing wait reason");
+ viewer.acquire(&dst.id)?;viewer.input(&dst.id,b"\r")?;viewer.release(&dst.id)?;
+ h.receive(&dst.id,1,5)?;
+ let deadline=Instant::now()+Duration::from_secs(5);
+ while status()?["status"]!="sent" || !fs::read_to_string(b.join("after-draft.txt")).is_ok_and(|s|s.trim()=="dispatched") {
+     ensure!(Instant::now()<deadline,"Task did not run on a separate line after clearing the draft");
+     thread::sleep(Duration::from_millis(40));
+ }
  Ok(())})();
- h.close(&src.id)?;h.close(&dst.id)?;h.stop_if_idle()?;outcome?;println!("PASS: locked B queued; B replied from its ConPTY; A received the correlated summary; partial input protected.");Ok(())
+ h.close(&src.id)?;h.close(&dst.id)?;h.stop_if_idle()?;outcome?;println!("PASS: locked B queued; B replied from its ConPTY; A received the correlated summary; explicit receive waited for a clean Shell prompt.");Ok(())
 }

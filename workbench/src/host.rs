@@ -188,13 +188,18 @@ fn followup_prompt(kind: &str, screen: &vt100::Screen) -> bool {
                 && prompt_hint(kind, &lines).is_none()
         }
         "shell" if cfg!(windows) => {
-            let contents = screen.contents();
             let (row, col) = screen.cursor_position();
-            let Some(line) = contents.lines().nth(usize::from(row)) else { return false; };
+            let (_, cols) = screen.size();
+            let Some(last) = screen.rows(0, cols).nth(usize::from(row)) else { return false; };
+            if screen.row_wrapped(row) || ratatui::text::Span::raw(last).width() != usize::from(col) {
+                return false;
+            }
+            let mut start = row;
+            while start > 0 && screen.row_wrapped(start - 1) { start -= 1; }
+            let line = screen.contents_between(start, 0, row, cols);
             let Some(dir) = line.strip_suffix('>') else { return false; };
             let path = Path::new(dir);
             path.is_absolute() && path.is_dir()
-                && ratatui::text::Span::raw(line).width() == usize::from(col)
         }
         _ => false,
     }
@@ -702,19 +707,20 @@ impl Hub{
         use rusqlite::OptionalExtension;
         let pending:Option<(String,String)>=db.query_row("SELECT task_id,body FROM tasks WHERE to_window=?1 AND status='queued' AND delivery_started=0 AND NOT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND (status='sent' OR (status='queued' AND delivery_started=1))) ORDER BY rowid LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((task,body))=pending{
-            if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {
-                let Ok(p)=e.session.parser.try_lock() else {continue};
-                if startup_hint(&e.info.kind, &visible_prompt_lines(p.screen(), 8)).is_some(){e.grant=None;continue}
-            }
-            if let Some((sent, generation)) = grant.sent {
-                if now.saturating_duration_since(sent)<Duration::from_secs(1) ||
-                    e.session.generation.load(Ordering::Relaxed)==generation {continue}
-                let Ok(parser)=e.session.parser.try_lock() else {continue};
-                if !followup_prompt(&e.info.kind,parser.screen()) {continue}
-            }
-            if e.info.kind=="dsh" {
-                let Ok(p)=e.session.parser.try_lock() else{continue};
-                if !dsh_editor_visible(&p.screen().contents()){continue}
+            if grant.sent.is_some_and(|(sent, generation)|
+                now.saturating_duration_since(sent) < Duration::from_secs(1) ||
+                e.session.generation.load(Ordering::Relaxed) == generation) { continue; }
+            let kind = e.info.kind.as_str();
+            let checks_startup = matches!(kind, "codex" | "agy" | "pi");
+            if checks_startup || supports_followup(kind) {
+                let Ok(parser) = e.session.parser.try_lock() else { continue };
+                let screen = parser.screen();
+                if checks_startup && startup_hint(kind, &visible_prompt_lines(screen, 8)).is_some() {
+                    e.grant = None;
+                    continue;
+                }
+                if supports_followup(kind) &&
+                    (!e.session.manual_input_observed() || !followup_prompt(kind, screen)) { continue; }
             }
             // Persist the one-shot attempt before sending bytes. Only the PTY
             // writer or the authenticated target receipt can confirm delivery.
@@ -774,17 +780,24 @@ impl Hub{
      if t["status"]=="queued" && e.grant.as_ref().is_some_and(|g|g.explicit && g.left(Instant::now())>0) {
          t["receiving"]=json!(true);
      }
-     if !matches!(e.info.kind.as_str(),"codex"|"agy"|"pi"|"opencode"|"dsh") {continue}
-     if t["status"]=="queued" && e.info.kind=="dsh" && e.grant.as_ref().is_some_and(|g|g.left(Instant::now())>0) {
-         if e.session.parser.try_lock().ok().is_some_and(|p|!dsh_editor_visible(&p.screen().contents())){t["target_hint"]=json!("waiting_for_editor")}
-         continue
-     }
-     if t["status"]=="queued" && !matches!(e.info.kind.as_str(),"pi"|"codex"|"agy") {continue}
+     let kind = e.info.kind.as_str();
+     if !matches!(kind, "shell" | "codex" | "agy" | "pi" | "opencode" | "dsh") { continue; }
      let hint=*hints.entry(&e.info.id).or_insert_with(||{
          let parser=e.session.parser.try_lock().ok()?;
-         target_hint(&e.info.kind, parser.screen())
+         let screen = parser.screen();
+         target_hint(kind, screen).or_else(|| {
+             (supports_followup(kind) && e.grant.as_ref().is_some_and(|g|g.left(Instant::now())>0)
+                 && (!e.session.manual_input_observed() || !followup_prompt(kind, screen)))
+                 .then_some(if kind == "dsh" { "waiting_for_editor" } else { "waiting_for_prompt" })
+         })
      });
-     if let Some(h)=hint {if t["status"]=="sent" || matches!(h,"project_trust"|"update_available"|"agy_eligibility_failed") {t["target_hint"]=json!(h)}}
+     if let Some(h)=hint {
+         let waiting = matches!(h, "waiting_for_editor" | "waiting_for_prompt");
+         if (t["status"] == "sent" && !waiting) ||
+             (t["status"] == "queued" && (waiting || matches!(h, "project_trust" | "update_available" | "agy_eligibility_failed"))) {
+             t["target_hint"] = json!(h);
+         }
+     }
  }Ok(json!(items))}
  "queue"=>{let src=v["from"].as_str().context("Missing source")?;let dst=v["to"].as_str().context("Missing target")?;
  ensure!(src!=dst && self.entries.contains_key(src),"Select another native conversation");ensure!(self.entries.get(dst).is_some_and(|e|e.session.alive()),"Target is external, closed or unavailable");

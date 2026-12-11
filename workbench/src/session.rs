@@ -13,9 +13,9 @@ fn geometry(rows: u16, cols: u16) -> PtySize {
 }
 
 /// Only this process's terminals are managed. No enumeration or attachment to external windows.
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 enum Input {
-    Raw(Vec<u8>),
+    Raw(Vec<u8>, PendingManualInput),
     Task { bytes:Vec<u8>, client:Option<String>, pending:PendingSubmit, result:mpsc::Sender<Submission> },
     UpgradeQuit(std::time::Instant, u64),
 }
@@ -55,6 +55,17 @@ struct PendingSubmit(Arc<AtomicBool>);
 impl Drop for PendingSubmit {
     fn drop(&mut self) { self.0.store(false, Ordering::Release); }
 }
+
+#[derive(Default)]
+struct ManualInput {
+    pending: AtomicUsize,
+    next_frame: AtomicU64,
+}
+
+struct PendingManualInput(Arc<ManualInput>);
+impl Drop for PendingManualInput {
+    fn drop(&mut self) { self.0.pending.fetch_sub(1, Ordering::Release); }
+}
 struct ReceiptOverlay(std::path::PathBuf);
 impl Drop for ReceiptOverlay {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
 impl ReceiptOverlay {
@@ -77,6 +88,7 @@ pub struct Session {
     child: Mutex<Box<dyn Child + Send + Sync>>,
     tx: SyncSender<Input>,
     submitting: Arc<AtomicBool>,
+    manual_input: Arc<ManualInput>,
     _receipt_overlay: Option<ReceiptOverlay>,
     #[cfg(windows)]
     job: Option<job::Job>,
@@ -163,7 +175,8 @@ impl Session {
         let (tx, rx) = mpsc::sync_channel::<Input>(128);
         // The guard owns the child before we attempt to create fallible threads.
         let session = Self {
-            parser, generation, master: pair.master, child: Mutex::new(child), tx, submitting:Arc::new(AtomicBool::new(false)), _receipt_overlay:receipt_overlay,
+            parser, generation, master: pair.master, child: Mutex::new(child), tx, submitting:Arc::new(AtomicBool::new(false)),
+            manual_input: Arc::new(ManualInput::default()), _receipt_overlay:receipt_overlay,
             #[cfg(windows)]
             job,
         };
@@ -186,7 +199,14 @@ impl Session {
         thread::Builder::new().name("maid-pty-input".into()).spawn(move || {
             while let Ok(chunk) = rx.recv() {
                 let bytes=match chunk {
-                    Input::Raw(bytes)=>bytes,
+                    Input::Raw(bytes, pending) => {
+                        // A stale empty frame cannot authorize dispatch after this input.
+                        pending.0.next_frame.store(input_generation.load(Ordering::Acquire).saturating_add(1), Ordering::Release);
+                        let written = writer.write_all(&bytes).and_then(|_| writer.flush());
+                        drop(pending);
+                        if written.is_err() { break; }
+                        continue;
+                    },
                     Input::Task{bytes,client,pending,result}=>{
                         let status=write_submission(&mut writer,&state_for_input,&input_generation,&bytes,client.as_deref());
                         drop(pending);
@@ -217,7 +237,15 @@ impl Session {
     }
 
     pub fn input(&self, bytes: &[u8]) -> Result<()> {
-        self.enqueue(Input::Raw(bytes.to_vec()))
+        if bytes.is_empty() { return Ok(()); }
+        self.manual_input.pending.fetch_add(1, Ordering::AcqRel);
+        self.enqueue(Input::Raw(bytes.to_vec(), PendingManualInput(self.manual_input.clone())))
+    }
+
+    // Call while holding the parser lock so the frame and its generation agree.
+    pub fn manual_input_observed(&self) -> bool {
+        self.manual_input.pending.load(Ordering::Acquire) == 0
+            && self.generation.load(Ordering::Acquire) >= self.manual_input.next_frame.load(Ordering::Acquire)
     }
 
     pub fn quit_key_before(&self, until: std::time::Instant, generation: u64) -> Result<()> {
