@@ -150,6 +150,12 @@ impl App {
         self.scroll=if down==self.top_scroll(){current.saturating_add(n).min(limit)}else{current.saturating_sub(n)};
     }
     fn navigate(&mut self,n:Node){self.selected=n;self.typing=false;self.scroll=0;self.pan=ViewportPan::default();self.note.clear();}
+    fn release_input(&mut self)->Result<()>{
+        if std::mem::take(&mut self.typing){
+            if let Some(i)=self.window(){self.host.release(&self.wins[i].id)?;}
+        }
+        Ok(())
+    }
     fn open_conversation(&mut self,i:usize){
         if self.window()!=Some(i){self.navigate(Node::Window(i));}
         self.page=Page::Conversation;
@@ -997,7 +1003,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         if !a.save_focus && k.code==K::Enter && !matches!(a.page,Page::Setup(_,_,false)){a.save_focus=true;return Ok(true)}
         if a.save_focus && k.code==K::Enter{a.save_focus=false;if let Page::Setup(_,_,b)=&mut a.page{*b=true;}}
     }
-    if k.code==K::Esc{if let Page::SecBrowse(_,_,_,d,c)|Page::SecPath(_,d,c)=&a.page{a.page=Page::Setup(d.clone(),*c,false);a.note.clear();return Ok(true)}if a.typing{if let Some(i)=a.window(){a.host.release(&a.wins[i].id)?;}}a.page=Page::Home;a.typing=false;a.note.clear();return Ok(true)}
+    if k.code==K::Esc{if let Page::SecBrowse(_,_,_,d,c)|Page::SecPath(_,d,c)=&a.page{a.page=Page::Setup(d.clone(),*c,false);a.note.clear();return Ok(true)}a.page=Page::Home;a.note.clear();a.release_input()?;return Ok(true)}
     let w=a.window();
     match &mut a.page {
         Page::Send(src,dst,msg,j)=>{match k.code{
@@ -1060,11 +1066,11 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             }
             match k.code {
             K::Char(']') if k.modifiers.contains(Mod::CONTROL)=>{
-                if a.typing{a.host.release(&a.wins[i].id)?;a.typing=false;}
+                a.release_input()?;
                 a.note.clear();
             },
             code if (!a.typing && matches!(code,K::Enter|K::Char('i'))) || (k.modifiers.contains(Mod::CONTROL) && code==K::Char('g'))=>{
-                if a.typing{a.host.release(&a.wins[i].id)?;a.typing=false;}
+                if a.typing{a.release_input()?;}
                 else if a.wins[i].alive && !a.wins[i].output_unavailable{a.host.acquire(&a.wins[i].id)?;a.typing=true;}
                 // Permission changes do not navigate terminal history.
                 a.note.clear();
@@ -1125,13 +1131,27 @@ fn valid_dir(p:&Path)->Result<PathBuf>{ensure!(p.is_absolute() && p.is_dir(),"En
 fn sec_browse(dir:PathBuf,original:PathBuf,c:usize)->Result<Page>{let dir=valid_dir(&dir)?;let Page::Folder(_,_,rows)=folder(dir.clone())? else{unreachable!()};Ok(Page::SecBrowse(dir,0,rows,original,c))}
 fn drive_picker(original:PathBuf,c:usize)->Page{let roots=(b'A'..=b'Z').map(|v|PathBuf::from(format!("{}:/",v as char))).filter(|p|p.is_dir()).collect();Page::SecBrowse(PathBuf::new(),0,roots,original,c)}
 fn load_secretary(state:&Path,index:&Path,clients:&[String])->(PathBuf,usize){let data=std::fs::read(state.join("secretary.json")).ok().and_then(|v|serde_json::from_slice::<serde_json::Value>(&v).ok()).unwrap_or_default();let dir=data["cwd"].as_str().map(Path::new).map(Path::to_path_buf).unwrap_or_else(||recommended_dir(index));(dir,clients.iter().position(|c|Some(c.as_str())==data["client"].as_str()).unwrap_or(0))}
-enum Update{HostUpgraded(Host),UpgradeBlockers(std::collections::BTreeMap<String, UpgradeBlocker>),Roster(Vec<Info>),Available(String),Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),ScreenUnavailable(String),Error(String)}
+enum Update{ConnectionPending,HostOffline,HostRecovered(Host,Vec<Info>),HostUpgraded(Host),UpgradeBlockers(std::collections::BTreeMap<String, UpgradeBlocker>),Roster(Vec<Info>),Available(String),Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),ScreenUnavailable(String),Error(String)}
 fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::HostUpgraded(host)=>{
     a.host=host;
     a.upgrade_blockers.clear();
     a.typing=false;
     a.note="Background host updated. You can open new conversations.".into();
-},Update::UpgradeBlockers(blockers)=>a.upgrade_blockers=blockers,Update::Roster(items)=>{
+},Update::HostOffline=>{
+    a.host.disconnect();
+    a.typing=false;
+    for win in &mut a.wins { if win.external.is_none(){win.output_unavailable=true;} }
+    a.note="Background host disconnected. Showing cached output while reconnecting.".into();
+},Update::HostRecovered(host,roster)=>{
+    a.host=host;
+    a.typing=false;
+    a.upgrade_blockers.clear();
+    let lost=a.window().is_some_and(|i|a.wins[i].external.is_none() && a.wins[i].alive
+        && !roster.iter().any(|row|row.id==a.wins[i].id && row.alive));
+    apply(a,db,Update::Roster(roster))?;
+    a.note=if lost{"Background host reconnected. The previous conversation is no longer running. Check Resume."}
+        else{"Background host reconnected. Check the conversation or task before retrying an interrupted action."}.into();
+},Update::ConnectionPending=>{},Update::UpgradeBlockers(blockers)=>a.upgrade_blockers=blockers,Update::Roster(items)=>{
         for w in &mut a.wins {
             if w.external.is_none() && !items.iter().any(|row|row.id==w.id) {
                 w.alive=false;
@@ -1233,14 +1253,45 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         if xtx.send(Update::External(p,rows)).is_err(){return}
     }std::thread::sleep(Duration::from_millis(800));});
     let host_state=state.to_owned();
+    let mut writer_live=host.connection_monitor();
     let snapshots=std::thread::spawn(move||{let mut last=Instant::now()-Duration::from_secs(5);let mut prev=None;
         let mut unavailable=None;
         let mut reader=reader;
         let mut bounds=LegacyScrollBounds::default();
         let mut recovery_notified=false;
-        loop{if last.elapsed()>Duration::from_millis(350){
+        let mut reconnecting=false;
+        loop{
+        if !reader.connected() || !writer_live.load(std::sync::atomic::Ordering::Acquire){
+            if !reconnecting {
+                if tx.send(Update::HostOffline).is_err(){break}
+                reconnecting=true;
+            }
+            // Reopen the connections on this worker. Never reacquire input or
+            // repeat any operation that may already have reached the old host.
+            let pair=reader.recover_connections(&host_state).and_then(|(reader,writer)|{
+                let roster=reader.list()?;
+                Ok((reader,writer,roster))
+            });
+            if let Ok((next_reader,writer,roster))=pair {
+                writer_live=writer.connection_monitor();
+                if tx.send(Update::HostRecovered(writer,roster)).is_err(){break}
+                reader=next_reader;
+                bounds=LegacyScrollBounds::default();prev=None;unavailable=None;
+                last=Instant::now()-Duration::from_secs(5);reconnecting=false;recovery_notified=false;
+                continue;
+            }
+            // The receiver can still browse and quit while the host is busy.
+            // Use the same channel for liveness so a closed frontend also
+            // terminates a recovery worker that cannot reconnect.
+            if tx.send(Update::ConnectionPending).is_err(){break}
+            std::thread::park_timeout(Duration::from_secs(1));
+            continue;
+        }
+        if last.elapsed()>Duration::from_millis(350){
             let roster=reader.list();
+            if !reader.connected(){continue}
             let tasks=reader.tasks();
+            if !reader.connected(){continue}
             if !reader.skew && !recovery_notified && matches!(reader.upgrade_recovery(), Ok(true)) {
                 recovery_notified=true;
                 if tx.send(Update::Error("A saved conversation could not reopen after an update. Check Resume before retrying.".into())).is_err(){break}
@@ -1254,6 +1305,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             if upgrade {
                 match Host::upgrade_connections(&host_state, Host::connect) {
                     Ok(Some((next_reader, writer)))=>{
+                        writer_live=writer.connection_monitor();
                         if tx.send(Update::HostUpgraded(writer)).is_err(){break}
                         reader=next_reader;
                         bounds=LegacyScrollBounds::default();
@@ -1276,7 +1328,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             if let Ok(v)=tasks{if tx.send(Update::Tasks(v)).is_err(){break}}
             match roster {
                 Ok(rows)=>if tx.send(Update::Roster(rows)).is_err(){break},
-                Err(error)=>{let _=tx.send(Update::Error(error.to_string()));break}
+                Err(error)=>if tx.send(Update::Error(error.to_string())).is_err(){break},
             }
             last=Instant::now();
         }
@@ -1309,7 +1361,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
     let mut drawn=ratatui::layout::Size::default();
     loop{
         *xroots.lock().unwrap()=a.projects.iter().map(|(_,p)|p.clone()).collect();
-        while let Ok(u)=rx.try_recv(){dirty=true;if let Err(e)=apply(&mut a,db,u){a.note=e.to_string()}}
+        while let Ok(u)=rx.try_recv(){if matches!(u,Update::ConnectionPending){continue}dirty=true;if let Err(e)=apply(&mut a,db,u){a.note=e.to_string()}}
         if let Page::Reopen(picker) = &mut a.page {
             let (updated, launched) = picker.poll();
             dirty |= updated;
@@ -1714,6 +1766,36 @@ mod tests{
         assert_eq!((a.pan.offset,a.scroll),(4,2));
         wheel(&mut a,Rect::default(),down).unwrap();
         assert_eq!((a.pan.offset,a.scroll),(3,0));
+    }
+    #[test]
+    fn escape_returns_to_the_tree_even_if_the_input_lease_connection_failed(){
+        let mut a=test_app();
+        let db=Path::new("unused");
+        a.page=Page::Conversation;
+        a.typing=true;
+        assert!(key(&mut a,KeyEvent::new(K::Esc,Mod::NONE),db,10).is_err());
+        assert!(matches!(a.page,Page::Home));
+        assert!(!a.typing);
+        assert_eq!(a.selected,Node::Window(0));
+        assert!(!key(&mut a,KeyEvent::new(K::Char('q'),Mod::NONE),db,10).unwrap());
+    }
+    #[test]
+    fn lost_host_keeps_the_cached_frame_and_never_restores_typing(){
+        let mut a=test_app();
+        let db=Path::new("unused");
+        a.page=Page::Conversation;
+        a.typing=true;
+        let mut p=vt100::Parser::new(15,50,0);
+        p.process(b"cached output");
+        a.wins[0].screen=Some(p);
+        apply(&mut a,db,Update::HostOffline).unwrap();
+        assert!(a.wins[0].output_unavailable && !a.typing);
+        assert!(a.wins[0].screen.as_ref().unwrap().screen().contents().contains("cached output"));
+        let roster=vec![Info{id:"test".into(),cwd:"alpha".into(),kind:"shell".into(),name:"Shell".into(),secretary:false,alive:true,receive_left:0}];
+        apply(&mut a,db,Update::HostRecovered(Host::disconnected_fixture(),roster)).unwrap();
+        assert!(a.wins[0].output_unavailable && !a.typing);
+        assert!(a.note.contains("before retrying"));
+        assert!(matches!(a.page,Page::Conversation));
     }
     #[test]
     fn unavailable_terminal_labels_the_cached_frame_and_blocks_input(){

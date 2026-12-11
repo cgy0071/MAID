@@ -10,7 +10,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use crate::session::Session;
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
-use std::{collections::BTreeMap,fs::File,io::{Read,Write},path::Path,sync::{Arc,Mutex,atomic::{AtomicU64,Ordering}},thread,time::{Duration,Instant}};
+use std::{collections::BTreeMap,fs::File,io::{Read,Write},path::Path,sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant}};
 
 #[derive(Debug,Clone,Serialize,Deserialize)]
 pub struct Info {pub id:String,pub cwd:String,pub kind:String,pub name:String,pub secretary:bool,pub alive:bool,#[serde(default)] pub receive_left:u64}
@@ -233,8 +233,8 @@ fn dsh_does_not_append_to_existing_or_multiline_drafts(){
 struct Hub{db:Option<rusqlite::Connection>,state:String,entries:BTreeMap<String,Entry>,next:u64,upgrading:Option<(String,std::collections::BTreeSet<String>)>}
 const MAX:usize=4*1024*1024;
 pub(crate) const TERMINAL_UNAVAILABLE: &str = "Terminal unavailable";
-fn read_frame(f:&mut File)->Result<Value>{let mut n=[0;4];f.read_exact(&mut n)?;let n=u32::from_le_bytes(n) as usize;ensure!(n<=MAX,"Frame too large");let mut b=vec![0;n];f.read_exact(&mut b)?;Ok(serde_json::from_slice(&b)?)}
-fn send(f:&mut File,v:&Value)->Result<()>{let b=serde_json::to_vec(v)?;ensure!(b.len()<=MAX,"Frame too large");f.write_all(&(b.len() as u32).to_le_bytes())?;f.write_all(&b)?;Ok(())}
+fn read_frame(f:&mut impl Read)->Result<Value>{let mut n=[0;4];f.read_exact(&mut n)?;let n=u32::from_le_bytes(n) as usize;ensure!(n<=MAX,"Frame too large");let mut b=vec![0;n];f.read_exact(&mut b)?;Ok(serde_json::from_slice(&b)?)}
+fn send(f:&mut impl Write,v:&Value)->Result<()>{let b=serde_json::to_vec(v)?;ensure!(b.len()<=MAX,"Frame too large");f.write_all(&(b.len() as u32).to_le_bytes())?;f.write_all(&b)?;Ok(())}
 fn dims(v:&Value)->Result<(u16,u16)>{let r=v["rows"].as_u64().unwrap_or(0);let c=v["cols"].as_u64().unwrap_or(0);ensure!((1..=200).contains(&r)&&(1..=500).contains(&c),"Unsupported terminal dimensions");Ok((r as u16,c as u16))}
 fn getinfo(e:&Entry)->Info{
     let alive=e.session.alive();
@@ -692,15 +692,15 @@ impl Hub{
 
 const BUILD:&str=env!("MAID_BUILD");
 const HOST_BUILD:&str=env!("MAID_HOST_BUILD");
-pub struct Host{ pipe:Mutex<File>, pub(crate) skew:bool, legacy_protocol:bool, upgrade_protocol:bool, pub(crate) view_resize:bool, can_replace:bool }
+pub struct Host{ pipe:Mutex<Option<pipe::Client>>, connected:Arc<AtomicBool>, pub(crate) skew:bool, legacy_protocol:bool, upgrade_protocol:bool, pub(crate) view_resize:bool, can_replace:bool }
 const SKEW_NOTE:&str="Update ready. The previous host can switch only after conversations, input leases, and unfinished tasks are clear.";
 impl Host { pub fn warning(&self)->Option<&'static str>{self.skew.then_some(if self.can_replace {SKEW_NOTE} else {"This frontend is older than the background host. Reopen MAID with the current installation."})} }
 impl Host{
- #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:true,can_replace:true,pipe:Mutex::new(File::open(std::env::current_exe().unwrap()).unwrap())}}
+ #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:true,can_replace:true,pipe:Mutex::new(None),connected:Arc::new(AtomicBool::new(false))}}
  // The pipe identifies the state directory, not protocol compatibility.
- pub(crate) fn negotiated_existing(state:&Path)->Result<Self>{Self::negotiated(pipe::open(&pipe::name(state)?)?)}
- fn negotiated(f:File)->Result<Self>{
-    let mut host=Self{skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:false,can_replace:true,pipe:Mutex::new(f)};
+ pub(crate) fn negotiated_existing(state:&Path)->Result<Self>{Self::negotiated(pipe::Client::open(&pipe::name(state)?)?)}
+ fn negotiated(client:pipe::Client)->Result<Self>{
+    let mut host=Self{skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:false,can_replace:true,pipe:Mutex::new(Some(client)),connected:Arc::new(AtomicBool::new(true))};
     let hello=host.rpc(json!({"op":"hello","protocol":1})).context("Session host handshake failed")?;
     ensure!(hello["service"]=="maid.sessions" && hello["protocol"]==1 && hello["ready"]==true,
         "Incompatible session host; existing conversations were left open");
@@ -732,11 +732,17 @@ impl Host{
     ensure!(!writer.skew, "Session host changed during upgrade");
     Ok(Some((reader, writer)))
  }
+ pub(crate) fn recover_connections(&self,state:&Path)->Result<(Self,Self)>{
+    // An older frontend must not start its binary over state last opened by a
+    // newer or unrecognized host. It can wait for that installation to return.
+    let connect=if self.can_replace{Self::connect}else{Self::negotiated_existing};
+    Ok((connect(state)?,connect(state)?))
+ }
  fn connect_with(state:&Path,mut launch:impl FnMut(&Path)->Result<()>)->Result<Self>{
     let mut launched=false; let mut retiring=false;
     let name=pipe::name(state)?;
     for _ in 0..120 {
-        match pipe::open(&name){
+        match pipe::Client::open(&name){
             Ok(f)=>{
                 let host=match Self::negotiated(f){
                     Ok(host)=>host,
@@ -777,7 +783,39 @@ impl Host{
         || matches!(io.kind(), std::io::ErrorKind::UnexpectedEof
             | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset))
  }
- fn rpc(&self,v:Value)->Result<Value>{let mut f=self.pipe.lock().map_err(|_|anyhow!("Host connection unavailable"))?;send(&mut f,&v)?;let r=read_frame(&mut f)?;if let Some(e)=r["error"].as_str(){bail!("{e}")} Ok(r["ok"].clone())}
+ pub(crate) fn connected(&self)->bool{self.connected.load(Ordering::Acquire)}
+ pub(crate) fn connection_monitor(&self)->Arc<AtomicBool>{self.connected.clone()}
+ pub(crate) fn disconnect(&self){
+    if let Ok(mut slot)=self.pipe.lock(){*slot=None;}
+    self.connected.store(false,Ordering::Release);
+ }
+ fn rpc(&self,v:Value)->Result<Value>{
+    let op=v["op"].as_str().unwrap_or_default();
+    let timeout=match op{
+        "resize"|"fit-view"|"release-view"=>350,
+        "acquire"|"release"|"input"|"wheel"=>750,
+        "create"|"resume"|"close"=>5000,
+        _=>2000,
+    };
+    let mut slot=self.pipe.lock().map_err(|_|anyhow!("Host connection unavailable"))?;
+    let client=slot.as_mut().context("Session host disconnected")?;
+    let r=match client.call(&v,Duration::from_millis(timeout)){
+        Ok(reply)=>reply,
+        Err(err)=>{
+            // This request may already have reached the host. Discard its
+            // connection and leases; never replay it on another connection.
+            *slot=None;
+            self.connected.store(false,Ordering::Release);
+            return Err(err.context(match op{
+                "create"|"resume"|"close"|"queue"|"input"|"reply"|"receive-grant"|"receive-stop"=>
+                    "Session host connection lost. Check the conversation or task before retrying",
+                _=>"Session host connection lost",
+            }));
+        }
+    };
+    if let Some(e)=r["error"].as_str(){bail!("{e}")}
+    Ok(r["ok"].clone())
+ }
  pub fn list(&self)->Result<Vec<Info>>{Ok(serde_json::from_value(self.rpc(json!({"op":"list"}))?)?)}
  pub(crate) fn watch_upgrade(&self) -> Result<()> {
     if self.skew && self.upgrade_protocol && self.can_replace {
@@ -937,13 +975,17 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
 #[cfg(windows)]
 mod pipe {
  use super::*;
- use std::{ffi::OsStr,hash::{Hash,Hasher},os::windows::{ffi::OsStrExt,fs::OpenOptionsExt,io::{AsRawHandle,FromRawHandle,OwnedHandle}},ptr};
+ use std::{ffi::OsStr,hash::{Hash,Hasher},io,os::windows::{ffi::OsStrExt,fs::OpenOptionsExt,io::{AsRawHandle,FromRawHandle,OwnedHandle}},ptr};
+ use winapi::shared::winerror::{ERROR_IO_PENDING,WAIT_TIMEOUT};
  use winapi::um::{
   winnt::{HANDLE,TOKEN_QUERY,TokenUser,TOKEN_USER,PROCESS_QUERY_LIMITED_INFORMATION},
   processthreadsapi::{GetCurrentProcess,OpenProcess,OpenProcessToken},
   securitybaseapi::GetTokenInformation,
   namedpipeapi::{ConnectNamedPipe,CreateNamedPipeW},
-  winbase::{GetNamedPipeServerProcessId,LocalFree},handleapi::INVALID_HANDLE_VALUE,minwinbase::SECURITY_ATTRIBUTES};
+  winbase::{GetNamedPipeServerProcessId,LocalFree,FILE_FLAG_OVERLAPPED,WAIT_OBJECT_0},
+  handleapi::INVALID_HANDLE_VALUE,minwinbase::{OVERLAPPED,SECURITY_ATTRIBUTES},
+  fileapi::{ReadFile,WriteFile},ioapiset::{CancelIoEx,GetOverlappedResult},
+  synchapi::{CreateEventW,ResetEvent,WaitForSingleObject}};
  use winapi::shared::sddl::{ConvertSidToStringSidW,ConvertStringSecurityDescriptorToSecurityDescriptorW};
  fn wide(s:&str)->Vec<u16>{OsStr::new(s).encode_wide().chain(Some(0)).collect()}
  fn sid(process:HANDLE)->Result<String>{unsafe{
@@ -956,11 +998,70 @@ mod pipe {
  }}
  pub fn name(p:&Path)->Result<String>{let abs=std::path::absolute(p)?;let path=abs.canonicalize().unwrap_or(abs);let mut h=std::collections::hash_map::DefaultHasher::new();
  path.as_os_str().to_string_lossy().to_lowercase().hash(&mut h);let sid=sid(unsafe{GetCurrentProcess()})?;Ok(format!(r"\\.\pipe\MAID-native-v3-{}-{:016x}",sid,h.finish()))}
- pub fn open(name:&str)->Result<File>{let f=std::fs::OpenOptions::new().read(true).write(true).custom_flags(0x0010_0000).open(name)?; // SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS
+ fn open_file(name:&str,flags:u32)->Result<File>{let f=std::fs::OpenOptions::new().read(true).write(true).custom_flags(0x0010_0000 | flags).open(name)?; // SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS
  unsafe{let mut pid=0;if GetNamedPipeServerProcessId(f.as_raw_handle().cast(),&mut pid)==0{return Err(std::io::Error::last_os_error().into());}
  let handle=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,0,pid);if handle.is_null(){return Err(std::io::Error::last_os_error().into());}
  let h=OwnedHandle::from_raw_handle(handle.cast());ensure!(sid(h.as_raw_handle().cast())?==sid(GetCurrentProcess())?,"Native host belongs to another Windows user");}
  Ok(f)}
+ #[cfg(test)] pub fn open(name:&str)->Result<File>{open_file(name,0)}
+ pub struct Client{file:File,event:OwnedHandle}
+ impl Client{
+    pub fn open(name:&str)->Result<Self>{
+        let file=open_file(name,FILE_FLAG_OVERLAPPED)?;
+        let event=unsafe{CreateEventW(ptr::null_mut(),1,0,ptr::null())};
+        if event.is_null(){return Err(io::Error::last_os_error().into());}
+        Ok(Self{file,event:unsafe{OwnedHandle::from_raw_handle(event.cast())}})
+    }
+    pub fn call(&mut self,value:&Value,timeout:Duration)->Result<Value>{
+        let mut io=Exchange{client:self,deadline:Instant::now()+timeout};
+        send(&mut io,value)?;
+        read_frame(&mut io)
+    }
+ }
+ struct Exchange<'a>{client:&'a mut Client,deadline:Instant}
+ impl Exchange<'_>{
+    fn timeout()->io::Error{io::Error::new(io::ErrorKind::TimedOut,"no reply from the local session host")}
+    fn transfer(&mut self,invoke:impl FnOnce(HANDLE,*mut OVERLAPPED,*mut u32)->i32)->io::Result<usize>{
+        if Instant::now()>=self.deadline{return Err(Self::timeout())}
+        let handle=self.client.file.as_raw_handle().cast();
+        let event=self.client.event.as_raw_handle().cast();
+        unsafe{
+            if ResetEvent(event)==0{return Err(io::Error::last_os_error())}
+            let mut op:OVERLAPPED=std::mem::zeroed();
+            op.hEvent=event;
+            let mut count=0;
+            if invoke(handle,&mut op,&mut count)==0{
+                let error=io::Error::last_os_error();
+                if error.raw_os_error()!=Some(ERROR_IO_PENDING as i32){return Err(error)}
+                let left=self.deadline.saturating_duration_since(Instant::now());
+                let wait=WaitForSingleObject(event,left.as_nanos().div_ceil(1_000_000) as u32);
+                if wait!=WAIT_OBJECT_0{
+                    let error=if wait==WAIT_TIMEOUT{Self::timeout()}else{io::Error::last_os_error()};
+                    // Wait for the cancellation to finish before freeing OVERLAPPED
+                    // or the caller's buffer, even if completion raced the timeout.
+                    CancelIoEx(handle,&mut op);
+                    GetOverlappedResult(handle,&mut op,&mut count,1);
+                    return Err(error);
+                }
+            }
+            if GetOverlappedResult(handle,&mut op,&mut count,0)==0{return Err(io::Error::last_os_error())}
+            Ok(count as usize)
+        }
+    }
+ }
+ impl Read for Exchange<'_>{
+    fn read(&mut self,b:&mut [u8])->io::Result<usize>{
+        if b.is_empty(){return Ok(0)}
+        self.transfer(|h,op,n|unsafe{ReadFile(h,b.as_mut_ptr().cast(),b.len() as u32,n,op)})
+    }
+ }
+ impl Write for Exchange<'_>{
+    fn write(&mut self,b:&[u8])->io::Result<usize>{
+        if b.is_empty(){return Ok(0)}
+        self.transfer(|h,op,n|unsafe{WriteFile(h,b.as_ptr().cast(),b.len() as u32,n,op)})
+    }
+    fn flush(&mut self)->io::Result<()>{Ok(())}
+ }
  pub fn listener(name:&str,first:bool)->Result<File>{unsafe{
   let owner=sid(GetCurrentProcess())?;let sddl=wide(&format!("O:{owner}D:P(A;;GA;;;{owner})"));let mut desc=ptr::null_mut();
   if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(),1,&mut desc,ptr::null_mut())==0{return Err(std::io::Error::last_os_error().into());}
@@ -971,7 +1072,17 @@ mod pipe {
  pub fn accept(f:&File)->Result<bool>{if unsafe{ConnectNamedPipe(f.as_raw_handle().cast(),ptr::null_mut())}==0{let e=std::io::Error::last_os_error();return match e.raw_os_error(){Some(535)=>Ok(true),Some(232)|Some(109)|Some(233)=>Ok(false),_=>Err(e.into())}}Ok(true)}
 }
 #[cfg(not(windows))]
-mod pipe{ use super::*;pub fn name(_: &Path)->Result<String>{bail!("Native host requires Windows")}pub fn open(_: &str)->Result<File>{bail!("Windows only")}pub fn listener(_: &str,_:bool)->Result<File>{bail!("Windows only")}pub fn accept(_:&File)->Result<bool>{bail!("Windows only")} }
+mod pipe{
+    use super::*;
+    pub struct Client;
+    impl Client{
+        pub fn open(_: &str)->Result<Self>{bail!("Windows only")}
+        pub fn call(&mut self,_:&Value,_:Duration)->Result<Value>{bail!("Windows only")}
+    }
+    pub fn name(_: &Path)->Result<String>{bail!("Native host requires Windows")}
+    pub fn listener(_: &str,_:bool)->Result<File>{bail!("Windows only")}
+    pub fn accept(_:&File)->Result<bool>{bail!("Windows only")}
+}
 #[cfg(all(test,windows))]
 mod tests {
  use super::*;
@@ -1179,7 +1290,38 @@ mod tests {
     assert!(pipe::accept(&second).unwrap());
     send(&mut client,&json!("next")).unwrap();
     assert_eq!(read_frame(&mut {second}).unwrap(),json!("next"));
- } #[test] fn serve_fixture(){if let Some(p)=std::env::var_os("MAID_TEST_PIPE_STATE"){serve(Path::new(&p)).unwrap();}}
+ }
+ #[test]
+ fn stalled_partial_reply_expires_and_is_not_retried() -> Result<()> {
+    let name=format!(r"\\.\pipe\MAID-partial-reply-{}",std::process::id());
+    let mut server=pipe::listener(&name,true)?;
+    let (done,wait)=std::sync::mpsc::channel();
+    let run=thread::spawn(move || -> Result<()> {
+        ensure!(pipe::accept(&server)?,"no client connected");
+        ensure!(read_frame(&mut server)?["op"]=="hello","expected handshake");
+        send(&mut server,&json!({"ok":{"protocol":1,"service":"maid.sessions","ready":true,
+            "host_build":HOST_BUILD,"version":env!("CARGO_PKG_VERSION")}}))?;
+        ensure!(read_frame(&mut server)?["op"]=="input","expected one input request");
+        server.write_all(&2u32.to_le_bytes())?;
+        server.write_all(b"{")?;
+        // Host has read the request but not acknowledged it. A second frame
+        // must never be sent down the partial stream after the deadline.
+        ensure!(read_frame(&mut server).is_err(),"the client sent a second request");
+        done.send(())?;
+        Ok(())
+    });
+    let host=Host::negotiated(pipe::Client::open(&name)?)?;
+    let start=Instant::now();
+    let error=host.input("test",b"once").unwrap_err();
+    assert_eq!(error.downcast_ref::<std::io::Error>().map(std::io::Error::kind),Some(std::io::ErrorKind::TimedOut));
+    assert!(start.elapsed()<Duration::from_secs(3));
+    assert!(!host.connected());
+    assert!(host.input("test",b"twice").is_err());
+    wait.recv_timeout(Duration::from_secs(2))?;
+    run.join().unwrap()?;
+    Ok(())
+ }
+ #[test] fn serve_fixture(){if let Some(p)=std::env::var_os("MAID_TEST_PIPE_STATE"){serve(Path::new(&p)).unwrap();}}
  fn fixture(state:&Path,old:bool)->std::process::Child{
     let mut cmd=std::process::Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact","host::tests::serve_fixture","--nocapture"]).env("MAID_TEST_PIPE_STATE",state).env("MAID_SHORT_IDLE_FIXTURE","1");
@@ -1204,7 +1346,7 @@ mod tests {
         .env("MAID_COMPATIBLE_LEGACY_FIXTURE","1").spawn().unwrap()
  }
  fn ready(state:&Path)->Host{let deadline=std::time::Instant::now()+Duration::from_secs(5);
-    loop{if let Ok(f)=pipe::open(&pipe::name(state).unwrap()){return Host::negotiated(f).unwrap()}
+    loop{if let Ok(f)=pipe::Client::open(&pipe::name(state).unwrap()){return Host::negotiated(f).unwrap()}
     assert!(std::time::Instant::now()<deadline);thread::sleep(Duration::from_millis(15));}}
  #[test]
  fn upgrade_preflight_preserves_lease_and_queued_task() -> Result<()> {
@@ -1571,7 +1713,7 @@ mod tests {
  struct Guard(std::process::Child);impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
  let mut server=Guard(std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","host::tests::serve_fixture","--nocapture"]).env("MAID_TEST_PIPE_STATE",&state).spawn().unwrap());
  let endpoint=pipe::name(&state).unwrap();
- let open=||{let start=std::time::Instant::now();loop{match pipe::open(&endpoint){Ok(f)=>break Host::negotiated(f).unwrap(),Err(e)=>{assert!(start.elapsed()<Duration::from_secs(6),"Host connect failed: {e}");thread::sleep(Duration::from_millis(10));}}}};
+ let open=||{let start=std::time::Instant::now();loop{match pipe::Client::open(&endpoint){Ok(f)=>break Host::negotiated(f).unwrap(),Err(e)=>{assert!(start.elapsed()<Duration::from_secs(6),"Host connect failed: {e}");thread::sleep(Duration::from_millis(10));}}}};
  let a=open();
  for request in [json!({"op":"create"}), json!({"op":"hello","protocol":999})] {
     let mut f=pipe::open(&endpoint).unwrap();send(&mut f,&request).unwrap();
