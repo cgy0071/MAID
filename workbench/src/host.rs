@@ -464,10 +464,19 @@ fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
         "codex" => {
             let current = rows.iter().rposition(|row| idle_composer("codex", row))
                 .map_or(rows, |i| &rows[i + 1..]);
-            current.iter().rposition(|row| clean_menu_row(row)
-                .to_ascii_lowercase().starts_with("allow the maid_receipts mcp server to run tool"))
-                .is_some_and(|i| current[i + 1..].iter()
-                    .any(|row| clean_menu_row(row).to_ascii_lowercase().contains("allow for this session")))
+            let current: Vec<_> = current.iter().map(|row| clean_menu_row(row).to_ascii_lowercase()).collect();
+            let legacy = "allow the maid_receipts mcp server to run tool";
+            current.iter().rposition(|row| row.starts_with(legacy) || row.starts_with("calling "))
+                .is_some_and(|i| {
+                    let choices = &current[i + 1..];
+                    if current[i].starts_with(legacy) {
+                        return choices.iter().any(|row| row.contains("allow for this session"));
+                    }
+                    if current[i] != "calling maid_receipts.reply" { return false; }
+                    let mut choices = choices.iter();
+                    ["1. allow", "2. cancel", "enter to submit"].into_iter()
+                        .all(|prefix| choices.any(|row| row.starts_with(prefix)))
+                })
         },
         _=>false
     };
@@ -573,6 +582,10 @@ fn hints_are_client_specific_and_leave_ambiguous_output_pending(){
     assert_eq!(target_hint("shell",agy),None);
     assert_eq!(target_hint("agy","Run this command?"),None);
     assert_eq!(target_hint("codex","Allow the maid_receipts MCP server to run tool \"reply\"?\n2. Allow for this session"),Some("approval_prompt"));
+    let codex = "\u{25b8} Calling maid_receipts.reply\nsummary: sample\n\u{203a} 1. Allow   Run the tool and continue\n2. Cancel  Cancel this tool call\nenter to submit | esc to cancel";
+    assert_eq!(target_hint("codex", codex), Some("approval_prompt"));
+    assert_eq!(target_hint("codex", &codex.replace("maid_receipts.reply", "other_tool.reply")), None);
+    assert_eq!(target_hint("codex", &format!("{codex}\n\u{25b8} Calling other_tool.reply\n1. Allow\n2. Cancel\nenter to submit")), None);
     assert_eq!(target_hint("pi","Error: model_not_found"),Some("model_error"));
     assert_eq!(target_hint("pi","Please explain model_not_found"),None);
     assert_eq!(target_hint("opencode","UnknownError: unknown certificate verification error"),Some("provider_certificate"));
