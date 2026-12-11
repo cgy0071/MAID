@@ -1300,6 +1300,24 @@ impl LegacyScrollBounds{
         Ok(frame)
     }
 }
+// A console can change size without delivering Event::Resize. Read the
+// backend geometry before using the last frame's hitboxes or fitting a PTY.
+fn refresh_layout<B: ratatui::backend::Backend>(
+    term: &mut Terminal<B>,
+    app: &mut App,
+    drawn: &mut ratatui::layout::Size,
+    hit: &mut (Rect, Vec<Option<Node>>),
+    dirty: bool,
+) -> io::Result<()> {
+    if dirty || term.size()? != *drawn {
+        term.draw(|frame| {
+            *drawn = frame.area().as_size();
+            *hit = draw(frame, app);
+        })?;
+    }
+    Ok(())
+}
+
 pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:bool)->Result<()>{
     ensure!(io::stdin().is_terminal() && io::stdout().is_terminal(),"Interactive terminal required. Try --help.");
     enable_raw_mode()?;let _guard=Guard;execute!(io::stdout(),EnterAlternateScreen,event::EnableBracketedPaste,EnableMouseCapture)?;
@@ -1452,7 +1470,8 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 None => {},
             }
         }
-        if dirty { term.draw(|f|{drawn=f.area().as_size();hit=draw(f,&mut a)})?; dirty=false; }
+        refresh_layout(&mut term,&mut a,&mut drawn,&mut hit,dirty)?;
+        dirty=false;
         *watch.lock().unwrap()=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
         {let next=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));
             let mut demand=want.lock().unwrap();
@@ -1498,9 +1517,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 MouseEventKind::ScrollUp|MouseEventKind::ScrollDown=>{
                     // A wheel event can arrive before the resize notification.
                     // Use the visible layout rather than the old sidebar hitbox.
-                    if term.size()?!=drawn {
-                        term.draw(|f|{drawn=f.area().as_size();hit=draw(f,&mut a)})?;
-                    }
+                    refresh_layout(&mut term,&mut a,&mut drawn,&mut hit,false)?;
                     if let Err(error)=wheel(&mut a,hit.0,m){a.note=error.to_string();}
                     for _ in 1..32 {
                         if !event::poll(Duration::ZERO)?{break}
@@ -1799,6 +1816,55 @@ mod tests{
             assert_eq!((a.selected,a.scroll),(Node::Window(0),3));
         }
     }
+    #[test]
+    fn idle_size_changes_redraw_preview_and_read_only_conversation() -> Result<()> {
+        for page in [Page::Home, Page::Conversation] {
+            let mut a = test_app();
+            a.page = page;
+            a.host.view_resize = true;
+            let mut parser = vt100::Parser::new(12, 38, 0);
+            parser.process(b"resize-marker");
+            a.wins[0].screen = Some(parser);
+            let mut term = Terminal::new(TestBackend::new(96, 24))?;
+            let mut drawn = ratatui::layout::Size::default();
+            let mut hit = (Rect::default(), Vec::new());
+            refresh_layout(&mut term, &mut a, &mut drawn, &mut hit, true)?;
+            let original = a.viewport;
+            let preview = matches!(a.page, Page::Home);
+            for (width, height) in [(160, 42), (96, 24), (64, 20), (160, 42), (96, 24)] {
+                term.backend_mut().resize(width, height);
+                // No input events, host updates, or dirty flag are supplied.
+                refresh_layout(&mut term, &mut a, &mut drawn, &mut hit, false)?;
+                assert_eq!((drawn.width, drawn.height), (width, height));
+                assert_eq!(a.compact, width < 72);
+                assert_eq!(hit.0.is_empty(), !preview && width < 72);
+                assert_eq!(matches!(a.page, Page::Home), preview);
+                assert!(!a.typing);
+                if preview && width < 72 {
+                    assert!(a.viewport.is_empty());
+                } else {
+                    assert_eq!(a.viewport.right(), width - 1);
+                    assert_eq!(a.viewport.bottom(), height - 2);
+                    assert_eq!(a.wins[0].size, (a.viewport.height, a.viewport.width));
+                    let line = (a.viewport.left()..a.viewport.right())
+                        .map(|x| term.backend().buffer()[(x, a.viewport.top())].symbol())
+                        .collect::<String>();
+                    assert!(line.contains("resize-marker"), "{width}x{height}: {line}");
+                }
+                if width == 96 { assert_eq!(a.viewport, original); }
+                if !preview && width == 160 && a.wins[0].screen.as_ref().unwrap().screen().size() == (12, 38) {
+                    assert!(a.should_fit_child(), "a larger live view can fit its PTY");
+                    a.wins[0].screen.as_mut().unwrap().set_size(a.viewport.height, a.viewport.width);
+                }
+                if preview || width < 160 {
+                    // With an already expanded grid, shrinking fits locally.
+                    assert!(!a.should_fit_child());
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn focused_read_only_terminal_grows_without_input_and_preserves_history_when_narrowed(){
         let mut a=test_app();
