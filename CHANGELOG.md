@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Expanding a focused live conversation now grows its terminal even in Read only. Narrow read-only views still fit the output locally, and another frontend's input lease keeps control of its terminal size.
+- Short or narrow terminal views keep the latest output visible. Wheel and keyboard scrolling can reveal rows clipped by the smaller viewport before moving into terminal history.
 
 ## v0.5.6 - Stable terminal scrolling and focus
 

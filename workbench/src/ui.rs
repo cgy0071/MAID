@@ -93,7 +93,26 @@ fn draft_key(a:&mut App,k:KeyEvent)->bool {
     true
 }
 fn destination(a:&App,id:&str)->String{a.wins.iter().find(|w|w.id==id).map(|w|format!("{} / {}",if w.secretary{"Global"}else{&a.projects[w.p].0},w.name)).unwrap_or_else(||"No available window".into())}
-struct App { upgrade_blockers:std::collections::BTreeMap<String, UpgradeBlocker>, available:Option<String>, sidebar_width:Option<u16>, carets:[usize;5], picker_area:Rect, viewport:Rect, project_area:Rect, compact:bool, launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, cancel_focus:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
+// These rows are still on the live PTY screen; only this frontend has clipped
+// them. Pan through them before requesting older terminal history from the host.
+#[derive(Default)]
+struct ViewportPan { offset:usize, limit:usize }
+impl ViewportPan {
+    fn slide(&mut self,history:&mut usize,history_limit:usize,down:bool,lines:usize){
+        *history=(*history).min(history_limit);
+        self.offset=self.offset.min(self.limit);
+        if down {
+            let from_history=lines.min(*history);
+            *history-=from_history;
+            self.offset=self.offset.saturating_sub(lines-from_history);
+        } else {
+            let on_screen=lines.min(self.limit-self.offset);
+            self.offset+=on_screen;
+            *history=history.saturating_add(lines-on_screen).min(history_limit);
+        }
+    }
+}
+struct App { upgrade_blockers:std::collections::BTreeMap<String, UpgradeBlocker>, available:Option<String>, sidebar_width:Option<u16>, carets:[usize;5], picker_area:Rect, viewport:Rect, project_area:Rect, compact:bool, launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, cancel_focus:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, pan:ViewportPan, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
 impl App {
     fn tree(&self)->Vec<Node> {
         let mut v=vec![Node::Secretary];
@@ -114,17 +133,23 @@ impl App {
     fn project(&self)->Option<usize>{match self.selected{Node::Project(p)=>Some(p),Node::Window(i)=>Some(self.wins[i].p),_=>None}}
     fn targets(&self,i:usize)->Vec<usize>{self.wins.iter().enumerate().filter(|(j,w)|*j!=i && !w.secretary && w.visible && w.alive).map(|(j,_)|j).collect()}
     fn top_scroll(&self)->bool{matches!(self.selected,Node::Project(_)) || self.window().is_some_and(|i|self.wins[i].external.is_some())}
+    fn at_live_edge(&self)->bool{self.scroll==0 && self.pan.offset==0}
+    fn scroll_to_live(&mut self){self.scroll=0;self.pan.offset=0;}
     fn slide(&mut self,down:bool,n:usize){
         let limit=match self.selected{
             Node::Project(p)=>self.wins.iter().filter(|w|w.p==p && w.visible && !w.secretary).count().saturating_sub(self.project_area.height.saturating_sub(6).max(1) as usize),
             _=>self.window().map_or(0,|i|self.wins[i].max_scroll),
         };
+        if self.window().is_some() && !self.top_scroll(){
+            self.pan.slide(&mut self.scroll,limit,down,n);
+            return
+        }
         // Start from a reachable position in either direction. Extra wheel
         // ticks at a boundary must not accumulate behind the visible edge.
         let current=self.scroll.min(limit);
         self.scroll=if down==self.top_scroll(){current.saturating_add(n).min(limit)}else{current.saturating_sub(n)};
     }
-    fn navigate(&mut self,n:Node){self.selected=n;self.typing=false;self.scroll=0;self.note.clear();}
+    fn navigate(&mut self,n:Node){self.selected=n;self.typing=false;self.scroll=0;self.pan=ViewportPan::default();self.note.clear();}
     fn open_conversation(&mut self,i:usize){
         if self.window()!=Some(i){self.navigate(Node::Window(i));}
         self.page=Page::Conversation;
@@ -140,7 +165,7 @@ impl App {
     fn should_fit_child(&self)->bool{
         let Some((_,(rows,cols)))=self.child_geometry() else{return false};
         let w=&self.wins[self.window().unwrap()];
-        if self.scroll!=0 || w.displayed_scroll!=0{return false}
+        if !self.at_live_edge() || w.displayed_scroll!=0{return false}
         let Some((old_rows,old_cols))=w.screen.as_ref().map(|p|p.screen().size()) else{return false};
         if self.typing { (rows,cols)!=(old_rows,old_cols) }
         else { self.host.view_resize && (rows>old_rows || cols>old_cols) }
@@ -222,12 +247,23 @@ const PASSIVE_BORDER:Color=Color::Rgb(73,92,104);
 const PASSIVE_TEXT:Color=Color::Rgb(143,163,175);
 fn panel(title:&str,color:bool)->Block<'_>{Block::default().style(if color{Style::default().bg(SHELL_BG)}else{Style::default()}).borders(Borders::ALL).border_type(BorderType::Rounded).border_style(themed(color,Color::Rgb(95,139,151))).title(Span::styled(title,themed(color,Color::Cyan).add_modifier(Modifier::BOLD)))}
 fn col(c:vt100::Color)->Color{match c{vt100::Color::Default=>Color::Reset,vt100::Color::Idx(i)=>Color::Indexed(i),vt100::Color::Rgb(r,g,b)=>Color::Rgb(r,g,b)}}
-fn grid(f:&mut Frame,area:Rect,s:&vt100::Screen,color:bool,preview:bool) {
+#[cfg(test)]
+fn grid(f:&mut Frame,area:Rect,s:&vt100::Screen,color:bool,preview:bool){
+    grid_window(f,area,s,color,preview,&mut ViewportPan::default(),false);
+}
+fn grid_window(f:&mut Frame,area:Rect,s:&vt100::Screen,color:bool,preview:bool,pan:&mut ViewportPan,history:bool) {
     let (rows,cols)=s.size();
     let has=|y| (0..cols).any(|x|s.cell(y,x).is_some_and(|c|c.has_contents() || c.bgcolor()!=vt100::Color::Default));
-    let first=if preview{(0..rows).find(|&y|has(y)).unwrap_or(0)}else{0};
     if area.width == 0 || area.height == 0{return}
-    // Reflow a read-only viewer locally: another writer owns the PTY geometry.
+    let first=if preview{(0..rows).find(|&y|has(y)).unwrap_or(0)}else{0};
+    // Host history starts at the top of its returned frame. On the live
+    // frame, reveal clipped rows from the bottom up without changing the PTY.
+    let mut window_start=|len:usize|{
+        if history{return 0}
+        pan.limit=len.saturating_sub(area.height as usize);
+        pan.offset=pan.offset.min(pan.limit);
+        pan.limit-pan.offset
+    };
     if cols>area.width {
         let mut visual=Vec::new();
         let last=(first..rows).rev().find(|&y|has(y)).unwrap_or(first);
@@ -239,8 +275,8 @@ fn grid(f:&mut Frame,area:Rect,s:&vt100::Screen,color:bool,preview:bool) {
                 line.push((dx,c));dx+=w;
             }visual.push(line);
         }
-        let start=visual.len().saturating_sub(area.height as usize);
-        for (y, row) in visual.iter().skip(start).enumerate() {
+        let start=window_start(visual.len());
+        for (y, row) in visual.iter().skip(start).take(area.height as usize).enumerate() {
             for &(dx, cell) in row {
                 let (x, y) = (area.x + dx, area.y + y as u16);
                 paint(f, x, y, cell, color);
@@ -250,7 +286,11 @@ fn grid(f:&mut Frame,area:Rect,s:&vt100::Screen,color:bool,preview:bool) {
         }
         return;
     }
-    for y in 0..area.height.min(rows.saturating_sub(first)){for x in 0..area.width.min(cols){
+    let last=if rows.saturating_sub(first)>area.height{
+        (first..rows).rev().find(|&y|has(y)).map_or(first,|y|y+1)
+    }else{rows};
+    let first=first+window_start(last.saturating_sub(first) as usize) as u16;
+    for y in 0..area.height.min(last.saturating_sub(first)){for x in 0..area.width.min(cols){
         let Some(c)=s.cell(y+first,x)else{continue};if c.is_wide_continuation() || (c.is_wide() && x+1>=area.width){continue}
         paint(f,area.x+x,area.y+y,c,color);
     }}
@@ -391,7 +431,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     // Keep the conversation visible when the split preview is in scrollback.
     // An idle preview still gives way to the project tree in compact mode.
     if compact && !a.compact && matches!(a.page,Page::Home) &&
-        !a.viewport.is_empty() && a.window().is_some() && a.scroll>0 {
+        !a.viewport.is_empty() && a.window().is_some() && !a.at_live_edge() {
         a.page=Page::Conversation;
     }
     a.compact=compact;
@@ -671,13 +711,15 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         f.render_widget(ratatui::widgets::Clear,r);
         if let Some(i)=w{let win=&mut a.wins[i];let size=(r.height.max(1),r.width.max(1));
             win.size=size;
-            if full && a.typing && a.scroll==0 && win.displayed_scroll==0 && win.alive && !win.output_unavailable &&
+            if full && a.typing && a.scroll==0 && a.pan.offset==0 && win.displayed_scroll==0 && win.alive && !win.output_unavailable &&
                 win.external.is_none() && !win.hide_cursor {
                 if let Some(pos)=win.screen.as_ref().and_then(|p|terminal_cursor(r,p.screen().size(),win.cursor_position)) {
                     f.set_cursor_position(pos);
                 }
             }
-            if win.external.is_some(){win.max_scroll=crate::transcript::draw_cached(f,r,&win.body,a.color,a.scroll);a.scroll=a.scroll.min(win.max_scroll);}else if let Some(p)=&win.screen{grid(f,r,p.screen(),a.color,!full && win.max_scroll==0);}else{f.render_widget(Paragraph::new("Waiting for output..."),r)}
+            if win.external.is_some(){win.max_scroll=crate::transcript::draw_cached(f,r,&win.body,a.color,a.scroll);a.scroll=a.scroll.min(win.max_scroll);}else if let Some(p)=&win.screen{
+                grid_window(f,r,p.screen(),a.color,!full && win.max_scroll==0,&mut a.pan,win.displayed_scroll>0);
+            }else{f.render_widget(Paragraph::new("Waiting for output..."),r)}
         }
     }
     let writable=live && !external && !output_unavailable;
@@ -709,12 +751,12 @@ fn wheel(a:&mut App,sidebar:Rect,m:event::MouseEvent)->Result<()>{
         if let Some(i)=a.window(){
             let w=&a.wins[i];
             if w.output_unavailable{return Ok(())}
-            if w.external.is_none() && w.alive && (w.alternate_screen || w.mouse_mode) && a.scroll==0 && w.displayed_scroll==0{
-                if a.typing && matches!(a.page,Page::Conversation){
+            if w.external.is_none() && w.alive && (w.alternate_screen || w.mouse_mode) && a.at_live_edge() && w.displayed_scroll==0{
+                if a.typing && matches!(a.page,Page::Conversation) && w.screen.as_ref().is_some_and(|p|p.screen().size()==w.size){
                     a.host.wheel(&w.id,m.row-a.viewport.y,m.column-a.viewport.x,!down)?;
                     return Ok(())
                 }
-                if w.max_scroll==0{
+                if w.max_scroll==0 && a.pan.limit==0 && !a.typing{
                     a.note="Read only. Enable input to scroll inside the client.".into();
                     return Ok(())
                 }
@@ -1028,7 +1070,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
                 a.note.clear();
             },
             _ if a.wins[i].output_unavailable=>{},
-            _ if a.typing && a.wins[i].alive=>{if let Some(v)=send_key(k){a.host.input(&a.wins[i].id,&v)?;a.scroll=0}},
+            _ if a.typing && a.wins[i].alive=>{if let Some(v)=send_key(k){a.host.input(&a.wins[i].id,&v)?;a.scroll_to_live()}},
             _=>a.note=if a.wins[i].alive{"Read only. Enter enables input."}else{"Conversation ended. Read only."}.into(),
         }}
         Page::Home=>{a.note.clear();match k.code{
@@ -1111,7 +1153,7 @@ fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::HostUpgraded(
     if let Some(w)=a.wins.iter_mut().find(|w|w.id==row.id){w.alive=row.alive;w.receive_left=row.receive_left;continue}
     let p=if row.secretary{usize::MAX}else if let Some(p)=a.projects.iter().position(|(_,p)|paths_same(p,Path::new(&row.cwd))){p}else{continue};
     let role=ledger::role(db,&row.id)?;a.wins.push(Win{p,name:row.name.replace(" (resumed) #", " #"),id:row.id.clone(),kind:row.kind,role,alive:row.alive,receive_left:row.receive_left,secretary:row.secretary,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:0,size:(24,80)});
-    }if previous.is_some() && previous!=a.window() && matches!(a.page,Page::Conversation|Page::ConfirmX(..)){a.typing=false;a.folded=false;a.scroll=0;a.page=Page::Home;}if let Some(i)=a.wins.iter().position(|w|Some(&w.id)==a.awaiting.as_ref() && w.alive){let sec=a.wins[i].secretary;a.navigate(if sec{Node::Secretary}else{Node::Window(i)});a.awaiting=None;a.page=Page::Conversation;}}
+    }if previous.is_some() && previous!=a.window() && matches!(a.page,Page::Conversation|Page::ConfirmX(..)){a.navigate(Node::Secretary);a.folded=false;a.page=Page::Home;}if let Some(i)=a.wins.iter().position(|w|Some(&w.id)==a.awaiting.as_ref() && w.alive){let sec=a.wins[i].secretary;a.navigate(if sec{Node::Secretary}else{Node::Window(i)});a.awaiting=None;a.page=Page::Conversation;}}
     Update::ScreenUnavailable(id)=>if let Some(w)=a.wins.iter_mut().find(|w|w.id==id){w.output_unavailable=true;},
     Update::Screen(id,request,s)=>{if let Some(i)=a.window(){let w=&mut a.wins[i];if w.id==id{
         w.output_unavailable=false;
@@ -1260,7 +1302,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             }
         }else{prev=None}
         std::thread::park_timeout(Duration::from_millis(75));}});
-    let mut retry_resize=Instant::now();let mut view_owner:Option<String>=None;let mut observed_geometry=None;let mut settled_since=Instant::now();let mut a=App{upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
+    let mut retry_resize=Instant::now();let mut view_owner:Option<String>=None;let mut observed_geometry=None;let mut settled_since=Instant::now();let mut a=App{upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
 
     let mut dragging_divider=false;
     let mut pending=None; let mut dirty=true; let mut hit=(Rect::default(),Vec::new());
@@ -1307,7 +1349,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         if matches!(&input,Event::Mouse(m) if m.kind==MouseEventKind::Moved){continue}
         dirty=true;
         match input{
-            Event::Paste(value)=>if matches!(a.page,Page::Conversation) && a.typing{if let Some(i)=a.window().filter(|&i|!a.wins[i].output_unavailable){match a.host.input(&a.wins[i].id,value.as_bytes()){Ok(())=>a.scroll=0,Err(e)=>a.note=e.to_string()}}}else{paste_draft(&mut a,&value)},
+            Event::Paste(value)=>if matches!(a.page,Page::Conversation) && a.typing{if let Some(i)=a.window().filter(|&i|!a.wins[i].output_unavailable){match a.host.input(&a.wins[i].id,value.as_bytes()){Ok(())=>a.scroll_to_live(),Err(e)=>a.note=e.to_string()}}}else{paste_draft(&mut a,&value)},
             Event::Key(k)=>{let step=term.size()?.height.saturating_sub(6).max(1) as usize;match key(&mut a,k,db,step){Ok(false)=>break,Err(e)=>a.note=format!("Action failed: {e}"),_=>{}}},
             Event::Mouse(m) if dragging_divider && matches!(m.kind,MouseEventKind::Drag(event::MouseButton::Left)|MouseEventKind::Up(event::MouseButton::Left))=>{
                 let width=term.size()?.width;
@@ -1409,7 +1451,7 @@ mod tests{
         let output=t.backend().buffer().content.iter().map(|cell|cell.symbol()).collect::<String>();
         assert!(output.contains("Awaiting receipt from alpha / Shell"));
         assert!(!output.contains("Reply: NOT-DONE"));
-    }    fn test_app()->App{App{upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,note:String::new(),color:true}}
+    }    fn test_app()->App{App{upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
     #[test]
     fn wheel_coordinates_route_tree_content_and_ignore_forms() {
         let mut a=test_app();
@@ -1627,6 +1669,51 @@ mod tests{
         assert!(!a.should_fit_child(),"reflow locally rather than shrink the PTY in read only");
         a.typing=true;
         assert!(a.should_fit_child(),"the input owner can shrink the PTY");
+    }
+    #[test]
+    fn shrinking_the_view_keeps_the_live_tail_and_can_scroll_every_clipped_row(){
+        for width in [120,64,48]{
+            let mut a=test_app();
+            a.page=Page::Conversation;
+            a.wins[0].alternate_screen=true;
+            a.wins[0].max_scroll=0;
+            let mut frame=vt100::Parser::new(32,78,0);
+            frame.process(b"FIRST\x1b[32;1HLIVE TAIL");
+            a.wins[0].screen=Some(frame);
+            let mut t=Terminal::new(TestBackend::new(width,24)).unwrap();
+            let output=|t:&Terminal<TestBackend>|t.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
+            t.draw(|f|{draw(f,&mut a);}).unwrap();
+            assert!(output(&t).contains("LIVE TAIL"),"{width} columns hide the live output");
+            let wheel_at=|kind|event::MouseEvent{kind,column:a.viewport.x,row:a.viewport.y,modifiers:Mod::NONE};
+            let (up,down)=(wheel_at(MouseEventKind::ScrollUp),wheel_at(MouseEventKind::ScrollDown));
+            for _ in 0..64{wheel(&mut a,Rect::default(),up).unwrap();}
+            assert_eq!(a.scroll,0,"no host history to request");
+            assert_eq!(a.pan.offset,a.pan.limit);
+            t.draw(|f|{draw(f,&mut a);}).unwrap();
+            assert!(output(&t).contains("FIRST"),"{width} columns hide the start of the live frame");
+            let top=a.pan.offset;
+            wheel(&mut a,Rect::default(),down).unwrap();
+            assert_eq!(a.pan.offset,top-3,"first reverse tick must move immediately");
+            for _ in 0..64{wheel(&mut a,Rect::default(),down).unwrap();}
+            t.draw(|f|{draw(f,&mut a);}).unwrap();
+            assert!(a.at_live_edge() && output(&t).contains("LIVE TAIL"));
+        }
+    }
+    #[test]
+    fn wheel_moves_from_clipped_rows_to_terminal_history_and_back(){
+        let mut a=test_app();
+        a.page=Page::Conversation;
+        a.viewport=Rect::new(1,2,30,15);
+        a.pan.limit=4;
+        a.wins[0].max_scroll=10;
+        let wheel_at=|kind|event::MouseEvent{kind,column:5,row:3,modifiers:Mod::NONE};
+        let (up,down)=(wheel_at(MouseEventKind::ScrollUp),wheel_at(MouseEventKind::ScrollDown));
+        wheel(&mut a,Rect::default(),up).unwrap();
+        assert_eq!((a.pan.offset,a.scroll),(3,0));
+        wheel(&mut a,Rect::default(),up).unwrap();
+        assert_eq!((a.pan.offset,a.scroll),(4,2));
+        wheel(&mut a,Rect::default(),down).unwrap();
+        assert_eq!((a.pan.offset,a.scroll),(3,0));
     }
     #[test]
     fn unavailable_terminal_labels_the_cached_frame_and_blocks_input(){
