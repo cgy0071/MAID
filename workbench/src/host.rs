@@ -397,7 +397,7 @@ fn agy_eligibility_error(rows: &[String]) -> bool {
             // A new turn or in-progress request supersedes the failed request.
             return false;
         }
-        let line = line.trim_start_matches(['\u{2715}', '\u{2716}', '\u{2022}', '\u{26a0}', '\u{fe0f}', ' '])
+        let line = line.trim_start_matches(['\u{2715}', '\u{2716}', '\u{2022}', '\u{23bf}', '\u{26a0}', '\u{fe0f}', ' '])
             .to_ascii_lowercase();
         let detail = line.strip_prefix("error:").map(str::trim_start).unwrap_or(&line);
         if detail.strip_prefix("eligibility check failed").is_some_and(|suffix|
@@ -545,7 +545,17 @@ fn narrow_startup_menus_and_later_composers_follow_terminal_wraps() {
 
 #[test]
 fn agy_eligibility_failure_survives_return_to_empty_prompt() {
-    // Synthetic representation of the reported failure, not a provider call.
+    for cols in [40, 96] {
+        let mut parser = vt100::Parser::new(24, cols, 0);
+        parser.process(concat!(
+            "\u{26a0} Eligibility check\r\n",
+            "  \u{23bf} eligibility check failed: Post \"https://example.invalid/eligibility\": EOF\r\n",
+            "> Auto mode: edits & safe commands auto-approved\r\n",
+            "? for shortcuts",
+        ).as_bytes());
+        assert_eq!(target_hint("agy", parser.screen()), Some("agy_eligibility_failed"));
+        assert!(client_blocks_submission("agy", parser.screen()));
+    }
     let failed = "\u{2715} Error: Eligibility check failed: request could not be completed";
     for prompt in [">", "> Auto mode: edits & safe commands auto-approved"] {
         let screen = format!("{failed}\n{prompt}\n? for shortcuts");
