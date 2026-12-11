@@ -662,6 +662,14 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             else{match t["status"].as_str(){
                 Some("queued") if t["submitting"]==true=>format!("Submitting to {}. No need to resend.",destination(a,t["to"].as_str().unwrap_or(""))),
                 Some("queued") if t["target_hint"]=="update_available"=>format!("Queued: choose Skip in the Codex update menu in {}, then choose Allow next task.",destination(a,t["to"].as_str().unwrap_or(""))),
+                Some(status @ ("queued" | "sent")) if t["target_hint"]=="agy_eligibility_failed"=>{
+                    let dst=destination(a,t["to"].as_str().unwrap_or(""));
+                    if status=="queued"{
+                        format!("Queued: AGY eligibility check failed. Open {dst} and check its connection or sign-in before allowing delivery.")
+                    }else{
+                        format!("No receipt: AGY eligibility check failed. Open {dst} and check its connection or sign-in before retrying.")
+                    }
+                },
                 Some("queued") if t["target_hint"]=="project_trust"=>{
                     let dst=destination(a,t["to"].as_str().unwrap_or(""));
                     format!("Queued: resolve project trust in {dst}, then choose Allow next task.")
@@ -2013,6 +2021,25 @@ mod tests{
                 assert_eq!(a.selected,Node::Project(0));
             }
         }
+    }
+
+    #[test]
+    fn agy_eligibility_hint_is_visible_in_preview_and_focused_chat() -> Result<()> {
+        let mut a=test_app();
+        let mut terminal=Terminal::new(TestBackend::new(150,24))?;
+        for page in [Page::Home,Page::Conversation] {
+            a.page=page;
+            for (status,label) in [("queued","Queued: AGY eligibility check failed"),
+                ("sent","No receipt: AGY eligibility check failed")] {
+                a.envelopes=vec![serde_json::json!({"task_id":"fixture","to":"test",
+                    "status":status,"target_hint":"agy_eligibility_failed"})];
+                terminal.draw(|f|{draw(f,&mut a);})?;
+                let text=terminal.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
+                assert!(text.contains(label));
+                assert!(!text.contains("Awaiting receipt"));
+            }
+        }
+        Ok(())
     }
 
     #[test]

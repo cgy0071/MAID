@@ -185,7 +185,7 @@ fn followup_prompt(kind: &str, screen: &vt100::Screen) -> bool {
             let tail = rows.iter().rev().filter(|s| !s.trim().is_empty()).take(20).collect::<Vec<_>>();
             tail.iter().any(|s| s.trim() == "› Ask Codex to do anything")
                 && !tail.iter().any(|s| { let line = s.to_ascii_lowercase(); line.contains("esc to interrupt") || line.contains("working (") })
-                && target_hint(kind, &contents).is_none()
+                && target_hint(kind, screen).is_none()
         }
         "shell" if cfg!(windows) => {
             let (row, col) = screen.cursor_position();
@@ -277,20 +277,83 @@ fn getinfo(e:&Entry)->Info{
     let receive_left=e.grant.as_ref().filter(|g|alive && g.explicit).map_or(0,|g|g.left(Instant::now()));
     Info{alive,receive_left,..e.info.clone()}
 }
-fn startup_hint(kind: &str, screen: &str) -> Option<&'static str> {
-    let text = screen.to_ascii_lowercase();
-    let has = |s: &str| text.contains(s);
+// Inspect physical rows: contents() can join a full-width border to the
+// next row. A later composer supersedes any menu left behind in the transcript.
+fn visible_tail(screen: &vt100::Screen, limit: usize) -> Vec<String> {
+    let rows = screen.rows(0, screen.size().1).collect::<Vec<_>>();
+    let mut tail = rows.into_iter().rev().filter(|row| !row.trim().is_empty())
+        .take(limit).collect::<Vec<_>>();
+    tail.reverse();
+    tail
+}
+
+fn clean_menu_row(row: &str) -> &str {
+    row.trim().trim_start_matches(['>', '\u{203a}', '\u{276f}', '\u{25b8}', '\u{2728}', '\u{fe0f}', ' ']).trim_start()
+}
+
+fn idle_composer(kind: &str, row: &str) -> bool {
+    let row = row.trim();
     match kind {
-        "codex" if has("update available") && has("1. update now") && has("2. skip") => Some("update_available"),
-        "agy" if has("do you trust the contents of this project?") && has("yes, i trust this folder") => Some("project_trust"),
-        "pi" if text.lines().any(|s|s.trim()=="trust project folder?") && has("do not trust (this session only)") => Some("project_trust"),
+        "codex" => row == "\u{203a} Ask Codex to do anything",
+        "agy" => row == ">" || row.starts_with("> Auto mode:")
+            || row.starts_with("> Plan mode:") || row.starts_with("> Accept edits mode:"),
+        _ => false,
+    }
+}
+
+fn startup_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
+    let rows = &rows[rows.len().saturating_sub(8)..];
+    let rows = match rows.iter().rposition(|row| idle_composer(kind, row)) {
+        Some(i) => &rows[i + 1..],
+        None => rows,
+    };
+    let text = rows.iter().map(|row| clean_menu_row(row).to_ascii_lowercase()).collect::<Vec<_>>();
+    let menu = |heading: fn(&str) -> bool, choices: &[&str]| {
+        let Some(start) = text.iter().rposition(|row| heading(row)) else { return false; };
+        let mut after = text[start + 1..].iter();
+        choices.iter().all(|choice| after.any(|row| row == choice ||
+            (*choice == "1. update now" && row.starts_with("1. update now (runs "))))
+    };
+    match kind {
+        "codex" if menu(|row| row == "update available" || row == "update available!"
+            || row.strip_prefix("update available").is_some_and(|rest|
+                rest.trim_start_matches(['!', ':', ' ']).starts_with(|c: char| c.is_ascii_digit())),
+            &["1. update now", "2. skip"]) => Some("update_available"),
+        "agy" if menu(|row| row == "do you trust the contents of this project?",
+            &["yes, i trust this folder"]) => Some("project_trust"),
+        "pi" if menu(|row| row == "trust project folder?",
+            &["do not trust (this session only)"]) => Some("project_trust"),
         _ => None,
     }
 }
+
+fn agy_eligibility_error(rows: &[String]) -> bool {
+    let mut returned_to_prompt = false;
+    for row in rows.iter().rev().take(8) {
+        let line = row.trim();
+        if idle_composer("agy", line) {
+            if returned_to_prompt { return false; }
+            returned_to_prompt = true;
+        } else if line.starts_with('>') || line.to_ascii_lowercase().contains("esc to interrupt") {
+            // A new turn or in-progress request supersedes the failed request.
+            return false;
+        }
+        let line = line.trim_start_matches(['\u{2715}', '\u{2716}', '\u{2022}', '\u{26a0}', '\u{fe0f}', ' '])
+            .to_ascii_lowercase();
+        let detail = line.strip_prefix("error:").map(str::trim_start).unwrap_or(&line);
+        if detail.strip_prefix("eligibility check failed").is_some_and(|suffix|
+            suffix.is_empty() || suffix.starts_with([':', '.', ' ', '('])) {
+            return true;
+        }
+    }
+    false
+}
+
 // Observations only: never advance the ledger or authorize an action from screen text.
-fn target_hint(kind:&str, screen:&str)->Option<&'static str>{
-    if let Some(h)=startup_hint(kind,screen) {return Some(h)}
-    let tail:Vec<_>=screen.lines().rev().filter(|s|!s.trim().is_empty()).take(20).collect();
+fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
+    let rows = visible_tail(screen, 20);
+    if let Some(hint) = startup_hint(kind, &rows) { return Some(hint); }
+    let tail = rows.iter().rev().collect::<Vec<_>>();
     let has=|needle:&str| tail.iter().any(|s|s.to_ascii_lowercase().contains(needle));
     let approval=match kind {
         "agy"=>{
@@ -302,21 +365,71 @@ fn target_hint(kind:&str, screen:&str)->Option<&'static str>{
                 && ["yes, run command","no, cancel"].iter().all(|v|menu.iter().any(|s|s.to_ascii_lowercase().contains(v)))
             })
         },
-        "codex"=>has("allow the maid_receipts mcp server to run tool") && has("allow for this session"),
+        "codex" => {
+            let current = rows.iter().rposition(|row| idle_composer("codex", row))
+                .map_or(rows.as_slice(), |i| &rows[i + 1..]);
+            current.iter().rposition(|row| clean_menu_row(row)
+                .to_ascii_lowercase().starts_with("allow the maid_receipts mcp server to run tool"))
+                .is_some_and(|i| current[i + 1..].iter()
+                    .any(|row| clean_menu_row(row).to_ascii_lowercase().contains("allow for this session")))
+        },
         _=>false
     };
     if kind=="opencode" && has("unknown certificate verification error") {Some("provider_certificate")}
     else if kind=="dsh" && has("no maid window credential in this tool shell") {Some("missing_receipt_credential")}
     else if approval {Some("approval_prompt")}
+    else if kind == "agy" && agy_eligibility_error(&rows) {Some("agy_eligibility_failed")}
     else if kind=="pi" && tail.iter().any(|s|s.trim_start().to_ascii_lowercase().starts_with("error") && s.contains("model_not_found")) {Some("model_error")}
     else {None}
 }
-pub(crate) fn delivery_modal(kind:&str,screen:&str)->bool{
+pub(crate) fn delivery_modal(kind: &str, screen: &vt100::Screen) -> bool {
     matches!(target_hint(kind,screen),Some("project_trust"|"update_available"|"approval_prompt"))
+}
+
+#[cfg(test)]
+fn target_hint_fixture(kind: &str, rows: &str) -> Option<&'static str> {
+    let mut parser = vt100::Parser::new(32, 96, 0);
+    parser.process(rows.replace('\n', "\r\n").as_bytes());
+    target_hint(kind, parser.screen())
+}
+
+#[test]
+fn startup_menu_requires_current_ordered_visible_choices() {
+    let cases = [
+        ("codex", "\u{2728} Update available! 0.100.0 -> 0.101.0\n\u{203a} 1. Update now (runs npm install)\n2. Skip\n3. Skip until next version",
+            "\u{203a} Ask Codex to do anything", "update_available"),
+        ("agy", "Do you trust the contents of this project?\n> Yes, I trust this folder",
+            "> Auto mode: edits and safe commands auto-approved", "project_trust"),
+    ];
+    for (kind, menu, idle, hint) in cases {
+        assert_eq!(target_hint_fixture(kind, menu), Some(hint));
+        assert_eq!(target_hint_fixture(kind, &format!("{menu}\n{idle}")), None);
+        assert_eq!(target_hint_fixture(kind, &format!("{idle}\n{menu}")), Some(hint));
+        assert_eq!(target_hint_fixture(kind, &format!("{menu}\n{}", "ordinary log\n".repeat(9))), None);
+    }
+    assert_eq!(target_hint_fixture("codex", "Notes: Update available! See 1. Update now or 2. Skip."), None);
+    assert_eq!(target_hint_fixture("codex", "1. Update now\n2. Skip\nUpdate available!"), None);
+    assert_eq!(target_hint_fixture("agy", "A user may ask: Do you trust the contents of this project?\nYes, I trust this folder"), None);
+    assert_eq!(target_hint_fixture("pi", "Trust project folder?\n1. Trust\nDo not trust (this session only)"), Some("project_trust"));
+}
+
+#[test]
+fn agy_eligibility_failure_survives_return_to_empty_prompt() {
+    // Synthetic representation of the reported failure, not a provider call.
+    let failed = "\u{2715} Error: Eligibility check failed: request could not be completed";
+    for prompt in [">", "> Auto mode: edits & safe commands auto-approved"] {
+        let screen = format!("{failed}\n{prompt}\n? for shortcuts");
+        assert_eq!(target_hint_fixture("agy", &screen), Some("agy_eligibility_failed"));
+        assert_eq!(target_hint_fixture("codex", &screen), None);
+        assert_eq!(target_hint_fixture("agy", &format!("{screen}\n> New request\nSuccessful reply\n{prompt}")), None);
+        assert_eq!(target_hint_fixture("agy", &format!("{screen}\nWorking (esc to interrupt)")), None);
+    }
+    assert_eq!(target_hint_fixture("agy", "Please explain why eligibility check failed.\n>"), None);
 }
 
 #[test]
 fn hints_are_client_specific_and_leave_ambiguous_output_pending(){
+    let target_hint = target_hint_fixture;
     let agy="Run this command?\n> 1. Yes, run command\n4. No, cancel";
     assert_eq!(target_hint("agy",agy),Some("approval_prompt"));
     assert_eq!(target_hint("agy",&format!("{agy}\nCommand canceled")),None);
@@ -556,7 +669,7 @@ impl Hub{
         if let Some((task,body))=pending{
             if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {
                 let Ok(p)=e.session.parser.try_lock() else {continue};
-                if startup_hint(&e.info.kind,&p.screen().contents()).is_some(){e.grant=None;continue}
+                if startup_hint(&e.info.kind, &visible_tail(p.screen(), 8)).is_some(){e.grant=None;continue}
             }
             if let Some((sent, generation)) = grant.sent {
                 if now.saturating_duration_since(sent)<Duration::from_secs(1) ||
@@ -616,7 +729,12 @@ impl Hub{
      if t["status"]!="sent" && t["status"]!="queued" {continue}
      if t["submitting"]==true{continue}
      let Some(e)=t["to"].as_str().and_then(|id|self.entries.get(id)) else {continue};
-     if t["status"]=="queued" && awaiting.contains(&e.info.id){t["target_hint"]=json!("previous_receipt");continue}
+     if t["status"]=="queued" && awaiting.contains(&e.info.id) {
+         t["target_hint"] = json!("previous_receipt");
+         // AGY can return to its composer after a rejected request without
+         // producing a receipt. Surface that observation for both tasks.
+         if e.info.kind != "agy" {continue}
+     }
      if t["status"]=="queued" && e.writer.is_some(){t["target_hint"]=json!("input_held");continue}
      if t["status"]=="queued" && e.grant.as_ref().is_some_and(|g|g.explicit && g.left(Instant::now())>0) {
          t["receiving"]=json!(true);
@@ -629,9 +747,9 @@ impl Hub{
      if t["status"]=="queued" && !matches!(e.info.kind.as_str(),"pi"|"codex"|"agy") {continue}
      let hint=*hints.entry(&e.info.id).or_insert_with(||{
          let parser=e.session.parser.try_lock().ok()?;
-         target_hint(&e.info.kind,&parser.screen().contents())
+         target_hint(&e.info.kind, parser.screen())
      });
-     if let Some(h)=hint {if t["status"]=="sent" || matches!(h,"project_trust"|"update_available") {t["target_hint"]=json!(h)}}
+     if let Some(h)=hint {if t["status"]=="sent" || matches!(h,"project_trust"|"update_available"|"agy_eligibility_failed") {t["target_hint"]=json!(h)}}
  }Ok(json!(items))}
  "queue"=>{let src=v["from"].as_str().context("Missing source")?;let dst=v["to"].as_str().context("Missing target")?;
  ensure!(src!=dst && self.entries.contains_key(src),"Select another native conversation");ensure!(self.entries.get(dst).is_some_and(|e|e.session.alive()),"Target is external, closed or unavailable");
@@ -658,7 +776,7 @@ impl Hub{
  e.quit.touched = true;
  if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {
      let p=e.session.parser.lock().map_err(|_|anyhow!("Target screen unavailable"))?;
-     if let Some(h)=startup_hint(&e.info.kind,&p.screen().contents()) {
+     if let Some(h)=startup_hint(&e.info.kind, &visible_tail(p.screen(), 8)) {
          e.grant=None;
          bail!("{}",if h=="update_available" {"Choose Skip in the Codex update menu, then allow the task."} else {"Review project trust in the target window, then allow the task."})
      }
@@ -746,13 +864,13 @@ impl Hub{
     ensure!(e.writer==Some(conn),"Read only");
     let b:Vec<u8>=serde_json::from_value(v["bytes"].clone())?;
     ensure!(b.len()<=65536,"Input too large");
-    let approval_key = matches!(b.as_slice(), b"\r" | b"\x1b[A" | b"\x1b[B");
+    let approval_key = matches!(b.as_slice(), b"\r" | b"\x1b[A" | b"\x1b[B" | b"1" | b"2" | b"3");
     let reviewing = approval_key && e.info.kind=="codex" &&
         e.grant.as_ref().is_some_and(|g|g.explicit && g.sent.is_some()) &&
         self.db.as_ref().is_some_and(|db|db.query_row(
             "SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=? AND status='sent')",
             [&e.info.id], |r|r.get::<_,bool>(0)).unwrap_or(false)) &&
-        e.session.parser.lock().is_ok_and(|p|target_hint("codex",&p.screen().contents())==Some("approval_prompt"));
+        e.session.parser.lock().is_ok_and(|p|target_hint("codex",p.screen())==Some("approval_prompt"));
     if !reviewing {e.grant=None;}
     e.quit.touched = true;
     e.session.input(&b)?;Ok(Value::Null)}
@@ -1401,7 +1519,7 @@ mod tests {
         assert!(rows.as_array().unwrap().iter().any(|r|r["task_id"]==task && r["target_hint"]==hint));
         h.db()?.execute("DELETE FROM tasks WHERE task_id=?", [task.as_str().unwrap()])?;
         screen.lock().unwrap().process(b"\x1b[2J\x1b[H");
-        assert_eq!(target_hint(kind,"editor ready"),None);
+        assert_eq!(target_hint(kind, screen.lock().unwrap().screen()), None);
     }
     h.entries.get_mut(dst).unwrap().info.kind="shell".into();
     let mut tasks=Vec::new();
@@ -1452,6 +1570,69 @@ mod tests {
         thread::sleep(Duration::from_millis(25));
     }
     std::fs::remove_dir(dir).context("Clean up the isolated shell fixture")
+ }
+
+ #[test]
+ fn numeric_codex_approval_keys_preserve_only_the_active_receipt_grant() -> Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    init_task_ledger(&db)?;
+    let mut h = Hub{db:Some(db), ..Default::default()};
+    let info = h.op(1, json!({"op":"create","kind":"shell","cwd":std::env::temp_dir(),"rows":16,"cols":100}))?;
+    let id = info["id"].as_str().unwrap();
+    h.op(1,json!({"op":"acquire","id":id}))?;
+    let entry = h.entries.get_mut(id).unwrap();
+    entry.info.kind = "codex".into();
+    let parser = entry.session.parser.clone();
+    h.db()?.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,status)
+        VALUES('fixture','source',?1,'demo',0,'sent')",[id])?;
+    let approval = b"\x1b[2J\x1b[HAllow the maid_receipts MCP server to run tool \"reply\"?\r\n1. Allow once\r\n2. Allow for this session\r\n3. Reject";
+    for (bytes, active_menu, task_status, expected) in [
+        (b"1".as_slice(), true, "sent", 4),
+        (b"2", true, "sent", 4),
+        (b"3", true, "sent", 4),
+        (b"\r", true, "sent", 4),
+        (b"\x1b[A", true, "sent", 4),
+        (b"12", true, "sent", 0),
+        (b"\x03", true, "sent", 0),
+        (b"\x1b", true, "sent", 0),
+        (b"2", false, "sent", 0),
+        (b"2", true, "done", 0),
+    ] {
+        h.db()?.execute("UPDATE tasks SET status=?1 WHERE task_id='fixture'",[task_status])?;
+        let mut p = parser.lock().unwrap();
+        p.process(approval);
+        if !active_menu {p.process("\r\n\u{203a} Ask Codex to do anything".as_bytes());}
+        drop(p);
+        h.entries.get_mut(id).unwrap().grant = Some(ReceiveGrant{
+            left:4, expires:None, explicit:true, sent:Some((Instant::now(),0)),
+        });
+        h.op(1,json!({"op":"input","id":id,"bytes":bytes}))?;
+        assert_eq!(getinfo(&h.entries[id]).receive_left, expected, "{bytes:?}, {active_menu}, {task_status}");
+    }
+    Ok(())
+ }
+
+ #[test]
+ fn agy_eligibility_hint_keeps_sent_and_queued_ledger_states() -> Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    init_task_ledger(&db)?;
+    let mut h = Hub{db:Some(db), ..Default::default()};
+    let info = h.op(1, json!({"op":"create","kind":"shell","cwd":std::env::temp_dir(),"rows":16,"cols":100}))?;
+    let id = info["id"].as_str().unwrap();
+    let e = h.entries.get_mut(id).unwrap();
+    e.info.kind = "agy".into();
+    e.session.parser.lock().unwrap().process(b"\x1b[2J\x1b[HError: Eligibility check failed\r\n>");
+    for status in ["sent","queued"] {
+        h.db()?.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,status)
+            VALUES(?1,'source',?2,'demo',0,?1)",[status,id])?;
+    }
+    let rows = h.op(1,json!({"op":"tasks"}))?;
+    for status in ["sent","queued"] {
+        let row=rows.as_array().unwrap().iter().find(|t|t["task_id"]==status).unwrap();
+        assert_eq!(row["status"],status);
+        assert_eq!(row["target_hint"],"agy_eligibility_failed");
+    }
+    Ok(())
  }
 
  #[test]

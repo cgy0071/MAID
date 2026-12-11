@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.8 - Workbench delivery safeguards
+
+- Check the current Codex update or AGY/Pi folder trust menu before delivery. Older menu text above a fresh input prompt no longer blocks the queue.
+- Show an AGY eligibility check failure on the affected task and point to the target window for follow-up. The task still needs a receipt.
+- Codex receipt approval keeps the remaining receive allowance when choosing with 1, 2 or 3.
+
 ## v0.5.7 - Workbench recovery and task delivery
 
 - Expanding a focused live conversation now grows its terminal even in Read only. Narrow read-only views still fit the output locally, and another frontend's input lease keeps control of its terminal size.

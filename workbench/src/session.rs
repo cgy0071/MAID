@@ -26,7 +26,7 @@ fn write_submission(writer:&mut impl Write,parser:&Mutex<vt100::Parser>,generati
     bytes:&[u8],client:Option<&str>)->Submission{
     use std::time::{Duration,Instant};
     let check=|kind| match parser.lock(){
-        Ok(p) if crate::host::delivery_modal(kind,&p.screen().contents())=>Some(Submission::ClientPrompt),
+        Ok(p) if crate::host::delivery_modal(kind, p.screen())=>Some(Submission::ClientPrompt),
         Ok(_)=>None,
         Err(_)=>Some(Submission::ScreenUnavailable),
     };
