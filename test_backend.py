@@ -53,6 +53,19 @@ class Routing(unittest.TestCase):
                 self.assertIn("capabilities check failed", result.stderr)
                 self.assertFalse(self.marker.exists())
 
+    def test_doctor_help_does_not_inspect_index_or_backend(self):
+        self.entry.write_text(f"open({str(self.marker)!r}, 'w').close()", encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "maid.py"), "doctor", "--help"],
+            env=dict(os.environ, MAID_AWO_ROOT=str(self.root),
+                     MAID_PROJECT_INDEX=str(self.root / "absent.json")),
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--index FILE", result.stdout)
+        self.assertIn("--lanes", result.stdout)
+        self.assertFalse(self.marker.exists())
+
     def test_legacy_requires_complete_layout(self):
         self.assertEqual(self.call("maid.py", "doctor").returncode, 0)
         self.assertTrue(self.marker.exists())

@@ -19,24 +19,46 @@ pub fn paths(exe:&Path,index:Option<PathBuf>,db:Option<PathBuf>,demo:bool)->Resu
         }
         return Ok((idx,root.join("roles.sqlite3"),root));
     }
-    let v=settings(exe)?;
-    let conf=opt("MAID_WORKBENCH_CONFIG",&v,"config");
-    let cfg=match &conf{Some(p) if p.is_file()=>serde_json::from_slice(&fs::read(p)?)?,_=>Value::Null};
-    let idx=index.or_else(||env::var_os("MAID_PROJECT_INDEX").map(PathBuf::from))
-        .or_else(||cfg["index"].as_str().map(|v|conf.as_ref().unwrap().parent().unwrap_or(base).join(v)))
-        .or_else(||v["index"].as_str().map(PathBuf::from)).unwrap_or_else(||base.join("maid-data").join("projects.json"));
-    let idx=std::path::absolute(idx)?;
+    let (idx,conf)=resolve_index(exe,index,true)?;
     let parent=idx.parent().context("Index must have a parent")?;
     if !idx.exists(){fs::create_dir_all(parent)?;init(&idx,br#"{"projects":{}}"#)?;}
     let root=parent.join("native-workbench-state");
     let roles=db.or_else(||conf.map(|p|p.with_extension("roles.sqlite3"))).unwrap_or_else(||root.join("roles.sqlite3"));
     Ok((idx,roles,root))
 }
+fn resolve_index(exe:&Path,index:Option<PathBuf>,use_env:bool)->Result<(PathBuf,Option<PathBuf>)>{
+    let base=exe.parent().context("Missing binary directory")?;
+    let v=settings(exe)?;
+    let conf=if use_env{opt("MAID_WORKBENCH_CONFIG",&v,"config")}else{v["config"].as_str().map(PathBuf::from)};
+    let from_config=match conf.as_ref().filter(|p|p.is_file()){
+        Some(p)=>{
+            let cfg:Value=serde_json::from_slice(&fs::read(p)?)?;
+            cfg["index"].as_str().map(|entry|p.parent().unwrap_or(base).join(entry))
+        },
+        None=>None,
+    };
+    let idx=index.or_else(||if use_env{env::var_os("MAID_PROJECT_INDEX").map(PathBuf::from)}else{None})
+        .or(from_config).or_else(||v["index"].as_str().map(PathBuf::from))
+        .unwrap_or_else(||base.join("maid-data").join("projects.json"));
+    Ok((std::path::absolute(idx)?,conf))
+}
+pub fn installed_index(exe:&Path)->Result<PathBuf>{Ok(resolve_index(exe,None,false)?.0)}
 fn init(path:&Path,data:&[u8])->Result<()>{
     let tmp=path.with_extension(format!("{}.new",std::process::id()));
     fs::write(&tmp,data)?;
     let out=fs::hard_link(&tmp,path);fs::remove_file(tmp)?;
     if !path.is_file(){out?;}Ok(())
+}
+pub fn state_for_index(index:&Path,root:&Path)->PathBuf{
+    use std::hash::{Hash,Hasher};
+    let mut hash=std::collections::hash_map::DefaultHasher::new();
+    index.hash(&mut hash);
+    root.join(format!("host-{:016x}",hash.finish()))
+}
+pub fn installed_host_state(index:&Path)->Result<PathBuf>{
+    let index=std::path::absolute(index)?;
+    let root=index.parent().context("Index must have a parent")?.join("native-workbench-state");
+    Ok(state_for_index(&index,&root))
 }
 pub fn legacy(exe:&Path,args:&[String])->Result<()>{
     let v=settings(exe)?;

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.7 - Workbench recovery and task delivery
 
 - Expanding a focused live conversation now grows its terminal even in Read only. Narrow read-only views still fit the output locally, and another frontend's input lease keeps control of its terminal size.
 - Short or narrow terminal views keep the latest output visible. Wheel and keyboard scrolling can reveal rows clipped by the smaller viewport before moving into terminal history.
@@ -8,6 +8,7 @@
 - Resume distinguishes a chat managed by MAID, a client lock, and an unverifiable lock. Different MAID hosts reserve the same saved chat before either client can start, and upgrades wait for client descendants to exit.
 - The workbench shows Submitting until the terminal writer confirms delivery. If a client prompt interrupts submission, MAID does not press Enter or retry automatically.
 - Review receipt lets the user stop waiting for an unconfirmed task without closing its conversation. It keeps the original record and requires permission again before any queued task can be sent.
+- Upgrades check the background host for the installation's project index. Other installations and trial hosts no longer produce warnings or get retirement requests from this installer.
 
 ## v0.5.6 - Stable terminal scrolling and focus
 

@@ -12,7 +12,16 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["doctor"]:
         args = sys.argv[2:]
         import argparse
-        parser = argparse.ArgumentParser(add_help=False)
+        parser = argparse.ArgumentParser(
+            prog="maid doctor", add_help=False,
+            description="Check the AWO backend and the project's local reporting route.",
+        )
+        if args in (["--help"], ["-h"]):
+            parser.add_argument("-h", "--help", action="help", help="show this help and exit")
+            parser.add_argument("--index", metavar="FILE", help="check reporting routes in the project index")
+            parser.add_argument("--lanes", nargs="?", metavar="FILE",
+                                help="discover local clients, or validate an existing lanes file")
+            parser.parse_args(args)
         from pathlib import Path
         default_index = Path.cwd() / "projects.json"
         parser.add_argument("--index", default=os.environ.get("MAID_PROJECT_INDEX") or

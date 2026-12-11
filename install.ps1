@@ -103,37 +103,35 @@ function Expand-MaidPackage([string]$Archive, [string]$Destination) {
     }
 }
 
-# Old and portable builds may use a different pipe even for the same project.
-function Show-MaidHostInventory([string]$Destination, [string]$Index) {
+function Invoke-MaidInstallerCommand([string]$Executable, [string]$Argument) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Executable, $Argument)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $process = [Diagnostics.Process]::Start($start)
     try {
-        $hosts = @(Get-CimInstance Win32_Process -Filter "Name='maid.exe'" -ErrorAction Stop |
-            Where-Object { $_.CommandLine -match '(?:^|\s)--native-host(?:\s|$)' -and $_.ExecutablePath -and
-                $_.ExecutablePath -ine (Join-Path $Destination 'maid.exe') })
-        if ($hosts.Count -eq 0) { return }
-        Write-Warning "Found $($hosts.Count) background MAID host(s) running from other builds or installations. Their live clients can still hold conversation locks after the frontend closes."
-        $stateRoot = Join-Path (Split-Path -Parent $Index) 'native-workbench-state'
-        $states = @($hosts | ForEach-Object {
-            if ($_.CommandLine -match '\s--native-host\s+(?:"([^"]+)"|([^"]+?))\s*$') {
-                $state = ($Matches[1] + $Matches[2]).Trim()
-                if ([IO.Path]::IsPathRooted($state) -and
-                    [IO.Path]::GetDirectoryName($state) -ieq $stateRoot -and
-                    [IO.Path]::GetFileName($state) -match '^host-[0-9a-f]{16}$') { $state }
-            }
-        } | Sort-Object -Unique)
-        # The installer may be used to reinstall or roll back an older release.
+        $output = $process.StandardOutput.ReadToEnd()
+        $process.WaitForExit()
+        return @{ ExitCode = $process.ExitCode; Output = $output }
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Prepare-MaidWorkspaceHost([string]$Destination) {
+    try {
         $candidateExe = Join-Path $Destination 'maid.exe'
-        $canRetire = $states.Count -gt 0 -and ((& $candidateExe --help) -match '--retire-idle-host')
-        foreach ($state in $states) {
-            if (-not $canRetire) { break }
-            & (Join-Path $Destination 'maid.exe') --retire-idle-host $state
-            if ($LASTEXITCODE) { Write-Warning 'An older host could not be retired automatically.' }
+        # Reinstalling or rolling back an older release must not probe or
+        # retire hosts for other indexes, including siblings in one data folder.
+        $help = Invoke-MaidInstallerCommand $candidateExe '--help'
+        if ($help.ExitCode -eq 0 -and $help.Output -match '--prepare-host-upgrade') {
+            $check = Invoke-MaidInstallerCommand $candidateExe '--prepare-host-upgrade'
+            if ($check.Output.Trim()) { Write-Host $check.Output.TrimEnd() }
+            if ($check.ExitCode) { Write-Warning 'The host for this workspace could not be checked. Open MAID to inspect it.' }
         }
-        foreach ($group in ($hosts | Group-Object ExecutablePath)) {
-            Write-Host ("  {0}  (host PID: {1})" -f $group.Name, ($group.Group.ProcessId -join ', '))
-        }
-        Write-Host 'Reopen MAID to finish the host switch. If a previous host is still needed, follow the workbench instructions for each conversation.'
     } catch {
-        Write-Warning 'Could not inspect background MAID hosts. If a chat is locked, check the original MAID workbench.'
+        Write-Warning 'The host for this workspace could not be checked. Open MAID to inspect it.'
     }
 }
 
@@ -161,6 +159,7 @@ function Install-MaidRelease {
     }
     $staging = Join-Path $root ('.install-' + [Guid]::NewGuid().ToString('N'))
     try {
+        $settings = $null
         $index = if ($DataDir) {
             Join-Path $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDir) 'projects.json'
         } else {
@@ -197,11 +196,18 @@ function Install-MaidRelease {
         $unpacked = Join-Path $staging 'package'
         Expand-MaidPackage $archive $unpacked
         $candidate = Join-Path $unpacked 'maid.exe'
-        $reported = & $candidate --version
-        if ($LASTEXITCODE -ne 0 -or ($reported -join "`n") -cne "MAID $number") {
+        $reported = Invoke-MaidInstallerCommand $candidate '--version'
+        if ($reported.ExitCode -ne 0 -or $reported.Output.TrimEnd() -cne "MAID $number") {
             throw 'Downloaded executable did not report the expected MAID version.'
         }
-        Write-TextFile (Join-Path $unpacked 'maid-install.json') (@{ index = $index } | ConvertTo-Json -Compress)
+        $nextSettings = [ordered]@{ index = $index }
+        if ($null -ne $settings) {
+            foreach ($field in @('config', 'python', 'cli', 'external')) {
+                $property = $settings.PSObject.Properties[$field]
+                if ($null -ne $property) { $nextSettings[$field] = $property.Value }
+            }
+        }
+        Write-TextFile (Join-Path $unpacked 'maid-install.json') ($nextSettings | ConvertTo-Json -Depth 8 -Compress)
 
         [void][IO.Directory]::CreateDirectory($releases)
         [void][IO.Directory]::CreateDirectory($bin)
@@ -242,7 +248,7 @@ exit /b %errorlevel%
         }
         if (-not $NoPath) { Add-MaidToUserPath $bin }
 
-        Show-MaidHostInventory $destination $index
+        Prepare-MaidWorkspaceHost $destination
         Write-Host "Installed MAID $number."
         Write-Host "Launcher: $launcher"
         Write-Host "Project index: $index"
@@ -255,7 +261,11 @@ exit /b %errorlevel%
         if (Test-Path -LiteralPath $staging -PathType Container) {
             $item = Get-Item -LiteralPath $staging -Force
             if ($item.Parent.FullName -ieq $root -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                Remove-Item -LiteralPath $item.FullName -Recurse -Force
+                try {
+                    Remove-Item -LiteralPath $item.FullName -Recurse -Force
+                } catch {
+                    Write-Warning "Could not remove installer staging directory: $($item.FullName)"
+                }
             }
         }
     }

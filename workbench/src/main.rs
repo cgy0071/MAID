@@ -120,6 +120,11 @@ fn main() -> Result<()> {
         Some("--m3-smoke") => m2_probe::lifecycle(),
         Some("--m2-smoke") => m2_probe::verify(),
         Some("--m2-probe-phase") => m2_probe::phase(&args.next().unwrap_or_default(), std::path::Path::new(&args.next().ok_or_else(||anyhow::anyhow!("Missing state directory"))?)),
+        Some("--prepare-host-upgrade") => {
+            let index=startup::installed_index(&env::current_exe()?)?;
+            let state=startup::installed_host_state(&index)?;
+            host::Host::prepare_upgrade(&state)
+        },
         Some("--retire-idle-host") => {
             let state = args.next().context("Missing host state directory")?;
             let state = std::path::Path::new(&state);
@@ -145,7 +150,7 @@ fn main() -> Result<()> {
         Some("--pty-smoke") => smoke(),
         Some("--workspace") => browse(&rows(&std::fs::read_to_string(args.next().ok_or_else(|| anyhow::anyhow!("Missing JSON path"))?)?)?),
         Some("--version"|"-V")=>{println!("MAID {}",env!("CARGO_PKG_VERSION"));Ok(())},
-        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --pty-smoke | --version\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nInstaller maintenance: --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
+        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --pty-smoke | --version\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nInstaller maintenance: --prepare-host-upgrade | --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
         first => {
             let mut rest: Vec<_> = first.map(String::from).into_iter().chain(args).collect();
             if let Some(command)=rest.first(){if !command.starts_with("-") || command=="--thread"{return startup::legacy(&env::current_exe()?, &rest);}}
@@ -167,10 +172,7 @@ fn main() -> Result<()> {
             let (index,roles,sandbox)=startup::paths(&env::current_exe()?,index,db,demo)?;
             std::fs::create_dir_all(&sandbox)?;
             let projects = projects::load(&index)?;
-            use std::hash::{Hash, Hasher};
-            let mut hash=std::collections::hash_map::DefaultHasher::new();
-            index.hash(&mut hash);
-            let state=sandbox.join(format!("host-{:016x}",hash.finish()));
+            let state=startup::state_for_index(&index,&sandbox);
             std::fs::create_dir_all(&state)?;
             startup::sources(&env::current_exe()?,&state,demo,&projects)?;
             ui::run(projects,&roles, &std::path::absolute(&index)?, &state,demo)
@@ -182,6 +184,22 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn installer_resolves_the_configured_index_without_initializing_it() -> Result<()> {
+        let root=std::env::temp_dir().join(format!("maid-install-index-{}",std::process::id()));
+        let installs=root.join("installed");
+        let data=root.join("data");
+        std::fs::create_dir_all(&installs)?;
+        std::fs::create_dir_all(&data)?;
+        let config=data.join("workbench.json");
+        std::fs::write(&config,serde_json::json!({"index":"custom.json"}).to_string())?;
+        std::fs::write(installs.join("maid-install.json"),serde_json::json!({"index":root.join("old.json"),"config":config}).to_string())?;
+        let chosen=startup::installed_index(&installs.join("maid.exe"))?;
+        assert_eq!(chosen,data.join("custom.json"));
+        assert!(!chosen.exists());
+        assert!(!startup::installed_host_state(&chosen)?.exists());
+        Ok(())
+    }
     #[test] fn shared_fixture() {
         let r = rows(include_str!("../fixtures/workbench-example.json")).unwrap();
         assert!(r[0].starts_with("Secretary: ")); assert!(r.iter().any(|x| x.starts_with("  ")));

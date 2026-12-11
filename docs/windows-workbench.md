@@ -10,7 +10,7 @@ Open a new terminal and run `maid --version`, then `maid`. The installer verifie
 
 When a previous MAID host supports saved checkpoints, the updated workbench first tries to quit idle Codex conversations that were opened with Resume and have not received any input or tasks since opening. The new host reopens the same saved conversation, role, and handoff details in read-only mode. For other saved conversations, finish your work and exit inside the client to reopen them after the update. The workbench's Close action removes the window instead.
 
-An active input lease, unfinished task, or older host without checkpoint support can delay the switch. The workbench explains why. MAID does not close or take over external Herdr windows.
+An active input lease, unfinished task, or older host without checkpoint support can delay the switch. The installer checks only the background host for this installation's project index. Open the workbench to see what still needs attention. MAID does not close or take over external Herdr windows.
 
 If `maid --version` still shows the old version, use `where.exe maid` or `Get-Command maid -All` to locate an older launcher, alias, or function. You can run the new launcher directly at `%LOCALAPPDATA%\MAID\workbench\bin\maid.cmd`.
 

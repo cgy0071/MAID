@@ -10,7 +10,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 如果旧宿主支持保存恢复信息，MAID 会尝试正常退出经「恢复」打开、仍处于空闲且尚未接收任何输入或任务的 Codex 对话。新版宿主会以只读方式打开同一对话，并保留角色和交接信息。其他已绑定历史的对话，可在完成工作后从客户端内部正常退出，升级后会重新打开。工作台的「关闭」则会移除窗口。
 
-有窗口占用输入权、任务未结，或旧宿主不支持恢复时，MAID 会提示原因并等待。升级不会接管或关闭外部 Herdr 窗格。
+有窗口占用输入权、任务未结，或旧宿主不支持恢复时，MAID 会等待。安装器只检查当前安装所用项目索引的后台宿主；打开工作台可查看具体阻塞原因。升级不会接管或关闭外部 Herdr 窗格。
 
 如果 `maid --version` 仍是旧版本，可用 `where.exe maid` 或 `Get-Command maid -All` 查找排在前面的旧入口，也可以直接运行 `%LOCALAPPDATA%\MAID\workbench\bin\maid.cmd`。
 

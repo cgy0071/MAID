@@ -786,6 +786,27 @@ impl Host{
  #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:true,receipt_review:true,can_replace:true,pipe:Mutex::new(None),connected:Arc::new(AtomicBool::new(false))}}
  // The pipe identifies the state directory, not protocol compatibility.
  pub(crate) fn negotiated_existing(state:&Path)->Result<Self>{Self::negotiated(pipe::Client::open(&pipe::name(state)?)?)}
+ pub(crate) fn prepare_upgrade(state:&Path)->Result<()>{
+    // The installer only addresses the existing host for its own index. It
+    // never starts a host or stops other workspaces by process name.
+    let host=match Self::negotiated_existing(state){
+        Ok(host)=>host,
+        Err(error) if error.downcast_ref::<std::io::Error>().and_then(|e|e.raw_os_error())==Some(2)=>return Ok(()),
+        Err(error)=>return Err(error.context("Could not check this workspace's background host")),
+    };
+    if !host.skew{return Ok(())}
+    if !host.can_replace {
+        println!("Kept this workspace's background host because it is newer or its version could not be verified.");
+        return Ok(())
+    }
+    let rows=host.list()?;
+    if host.retire_if_safe(state,&rows)?{
+        println!("Previous workspace host stopped safely. The new host will start when you open MAID.");
+    }else{
+        println!("Kept this workspace's previous host while it still has live sessions or unfinished work. Open MAID to see what needs attention.");
+    }
+    Ok(())
+ }
  fn negotiated(client:pipe::Client)->Result<Self>{
     let mut host=Self{skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:false,receipt_review:false,can_replace:true,pipe:Mutex::new(Some(client)),connected:Arc::new(AtomicBool::new(true))};
     let hello=host.rpc(json!({"op":"hello","protocol":1})).context("Session host handshake failed")?;
@@ -1704,6 +1725,39 @@ mod tests {
  fn ready(state:&Path)->Host{let deadline=std::time::Instant::now()+Duration::from_secs(5);
     loop{if let Ok(f)=pipe::Client::open(&pipe::name(state).unwrap()){return Host::negotiated(f).unwrap()}
     assert!(std::time::Instant::now()<deadline);thread::sleep(Duration::from_millis(15));}}
+ #[test]
+ fn installer_does_not_retire_a_sibling_index_host() -> Result<()> {
+    struct Guard(std::process::Child);
+    impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+    let base=std::env::temp_dir().join(format!("maid-install-scope-{}",std::process::id()));
+    std::fs::create_dir_all(&base)?;
+    let primary=crate::startup::installed_host_state(&base.join("projects.json"))?;
+    let sibling=crate::startup::installed_host_state(&base.join("second-index.json"))?;
+    assert_ne!(primary,sibling);
+    Host::prepare_upgrade(&primary)?;
+    assert!(!primary.exists(),"first install must not start a host or write state");
+    let mut first=Guard(fixture(&primary,true));
+    let mut second=Guard(fixture(&sibling,true));
+    let observer=ready(&primary);
+    let other=ready(&sibling);
+    let active:Info=serde_json::from_value(observer.rpc(json!({"op":"create","cwd":base,"kind":"shell","rows":16,"cols":80}))?)?;
+    Host::prepare_upgrade(&primary)?;
+    assert!(observer.list()?[0].alive);
+    assert!(other.list()?.is_empty());
+    observer.close(&active.id)?;
+    Host::prepare_upgrade(&primary)?;
+    let deadline=Instant::now()+Duration::from_secs(3);
+    loop{
+        if let Some(status)=first.0.try_wait()?{assert!(status.success());break}
+        ensure!(Instant::now()<deadline,"the idle primary host should retire");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(other.list()?.is_empty());
+    assert!(second.0.try_wait()?.is_none(),"sibling host must remain untouched");
+    other.stop_if_idle()?;
+    assert!(second.0.wait()?.success());
+    Ok(())
+ }
  #[test]
  fn upgrade_preflight_preserves_lease_and_queued_task() -> Result<()> {
     use UpgradeBlocker::*;
