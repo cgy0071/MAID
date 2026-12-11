@@ -23,10 +23,29 @@ pub struct Snapshot{
     #[serde(default)] pub mouse_mode:bool,
     #[serde(default)] pub max_scroll:Option<usize>,
 }
-struct Entry{grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit,resume_claim:Option<pipe::ResumeClaim>,delivery:Option<TrackedDelivery>}
+struct Entry{grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit,resume_claim:Option<pipe::ResumeClaim>,delivery:Option<TrackedDelivery>,exit_frame:Option<u64>}
 
 struct TrackedDelivery{task:String,ack:std::sync::mpsc::Receiver<Submission>,result:Option<Submission>}
 impl Entry{
+    fn record_target_exit(&mut self, db: &rusqlite::Connection) -> Result<()> {
+        let generation = self.session.generation.load(Ordering::Acquire);
+        if self.exit_frame == Some(generation) { return Ok(()); }
+        let diagnostic = if self.info.kind == "codex" {
+            // The PTY reader can still receive stderr after the process exits.
+            // Recheck on a new frame and refine only a generic exit recorded earlier.
+            let Ok(parser) = self.session.parser.try_lock() else { return Ok(()); };
+            codex_startup_exit_reason(parser.screen())
+        } else {
+            None
+        };
+        db.execute("UPDATE tasks SET status='failed',failure_reason=?1,delivery_started=0
+            WHERE to_window=?2 AND (status IN ('queued','sent') OR
+                (status='failed' AND failure_reason='target_exited' AND ?1!='target_exited'))",
+            rusqlite::params![diagnostic.unwrap_or("target_exited"), self.info.id])?;
+        self.exit_frame = Some(generation);
+        Ok(())
+    }
+
     fn commit_delivery_result(&mut self,db:&rusqlite::Connection)->Result<()>{
         use std::sync::mpsc::TryRecvError;
         let Some(pending)=self.delivery.as_mut() else{return Ok(())};
@@ -407,6 +426,17 @@ fn agy_onboarding_hint(rows: &[String]) -> Option<&'static str> {
     None
 }
 
+fn codex_startup_exit_reason(screen: &vt100::Screen) -> Option<&'static str> {
+    let text = visible_prompt_lines(screen, 20).join(" ").to_ascii_lowercase();
+    if text.contains("app-server-control.sock") && text.contains("path must be shorter than sun_len") {
+        Some("codex_socket_path")
+    } else if text.contains("failed to migrate state db") && text.contains("unable to open database file") {
+        Some("codex_state_db")
+    } else {
+        None
+    }
+}
+
 // Observations only: never advance the ledger or authorize an action from screen text.
 fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
     let limit = if kind == "agy" { usize::MAX } else { 20 };
@@ -673,14 +703,14 @@ impl Hub{
     #[cfg(test)]
     if history.is_some() && std::env::var_os("MAID_TEST_RESUME_SHELL").is_some() {
         let session = Session::spawn(Path::new(&info.cwd), rows, cols)?;
-        return Ok(Entry { grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None });
+        return Ok(Entry { grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None });
     }
     let session = Session::spawn_with_args(Path::new(&info.cwd), &info.kind, rows, cols, color,
         &[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),
           ("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],
         args.as_ref().map_or(&[][..], |a| a.as_slice()))?;
     let grant = (info.kind=="shell").then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
-    Ok(Entry { grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None })
+    Ok(Entry { grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None })
  }
  fn release_exited_resume_claims(&mut self){
     for entry in self.entries.values_mut(){
@@ -764,7 +794,7 @@ impl Hub{
     let Some(db)=&self.db else{return Ok(())};
     for(id,e)in self.entries.iter_mut(){
         e.commit_delivery_result(db)?;
-        if !e.session.alive(){db.execute("UPDATE tasks SET status='failed',failure_reason='target_exited',delivery_started=0 WHERE to_window=? AND status IN ('queued','sent')",[id])?;continue}
+        if !e.session.alive() { e.record_target_exit(db)?; continue; }
         let now=Instant::now();
         if e.grant.as_ref().is_some_and(|g|g.left(now)==0) {e.grant=None;}
         let Some(grant)=e.grant.as_mut() else {continue};
@@ -1804,6 +1834,46 @@ mod tests {
  }
 
  #[test]
+ fn codex_exit_keeps_a_sanitized_late_startup_diagnostic() -> Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    init_task_ledger(&db)?;
+    let mut hub = Hub{db:Some(db), ..Default::default()};
+    let cwd = std::env::temp_dir();
+    let target = hub.op(1, json!({"op":"create","kind":"shell","cwd":cwd,"rows":20,"cols":38}))?;
+    let id = target["id"].as_str().unwrap();
+    let entry = hub.entries.get_mut(id).unwrap();
+    entry.info.kind = "codex".into();
+    entry.grant = None;
+    entry.session.input(b"exit\r")?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while hub.entries[id].session.alive() {
+        ensure!(Instant::now() < deadline, "Synthetic shell did not exit");
+        thread::sleep(Duration::from_millis(20));
+    }
+    hub.db()?.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,status,failure_reason)
+        VALUES('pending','source',?1,'demo',0,'queued',''),
+              ('uncertain','source',?1,'demo',0,'failed','submission_uncertain')",[id])?;
+    hub.pump()?;
+    let reason = |hub: &Hub, task| -> Result<String> {
+        Ok(hub.db()?.query_row("SELECT failure_reason FROM tasks WHERE task_id=?1", [task], |r| r.get(0))?)
+    };
+    assert_eq!(reason(&hub, "pending")?, "target_exited");
+    let entry = &hub.entries[id];
+    {
+        let mut parser = entry.session.parser.lock().unwrap();
+        parser.process(b"\x1b[2J\x1b[HError: failed to migrate state DB at C:\\Example\\state_5.sqlite\r\nwhile executing migration 23: unable to open database file");
+        entry.session.generation.fetch_add(1, Ordering::Release);
+    }
+    hub.pump()?;
+    assert_eq!(reason(&hub, "pending")?, "codex_state_db");
+    assert_eq!(reason(&hub, "uncertain")?, "submission_uncertain");
+    let mut socket = vt100::Parser::new(20, 38, 0);
+    socket.process(b"Error: app-server-control.sock was unavailable\r\nCause: path must be shorter than SUN_LEN");
+    assert_eq!(codex_startup_exit_reason(socket.screen()), Some("codex_socket_path"));
+    Ok(())
+ }
+
+ #[test]
  fn an_inflight_task_is_not_sent_and_a_fast_authenticated_receipt_wins() -> Result<()> {
     let dir=std::env::temp_dir();
     let db=rusqlite::Connection::open_in_memory()?;
@@ -2399,7 +2469,7 @@ mod tests {
     session.input(if cfg!(windows){b"exit\r"}else{b"exit\n"})?;
     let info=Info{id:"dead-lease".into(),cwd:state.to_string_lossy().into_owned(),kind:"codex".into(),name:"Codex".into(),secretary:false,alive:false,receive_left:0};
     let mut hub=Hub{db:Some(db),..Default::default()};
-    hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default(),resume_claim:None,delivery:None});
+    hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default(),resume_claim:None,delivery:None,exit_frame:None});
     let deadline=Instant::now()+Duration::from_secs(2);
     while hub.entries["dead-lease"].session.alive() && Instant::now()<deadline {thread::sleep(Duration::from_millis(10));}
     assert!(!hub.entries["dead-lease"].session.alive());

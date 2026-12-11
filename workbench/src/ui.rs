@@ -702,6 +702,8 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                 Some("failed")=>{let reason=match t["failure_reason"].as_str(){
                     Some("target_closed")=>"Target window was closed before a receipt arrived.",
                     Some("target_exited")=>"Target process exited before a receipt arrived.",
+                    Some("codex_socket_path")=>"Codex could not start: its local socket path is too long. Check the Codex home path before reopening.",
+                    Some("codex_state_db")=>"Codex could not open its local state database during startup. Check the target terminal before reopening.",
                     Some("host_restarted")=>"Host restarted before a receipt arrived.",
                     Some("delivery_error")=>"Could not deliver the task to the target window.",
                     Some("submission_uncertain")=>"Could not verify terminal submission. Check the target before retrying.",
