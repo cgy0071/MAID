@@ -676,6 +676,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                 },
                 Some("queued")=>{let dst=destination(a,t["to"].as_str().unwrap_or(""));
                     if t["target_hint"]=="previous_receipt"{format!("Queued for {dst}: waiting for the previous task's receipt.")}
+                    else if t["target_hint"]=="approval_prompt"{format!("Queued for {dst}: resolve the current client approval before delivery.")}
                     else if t["target_hint"]=="waiting_for_editor"{format!("Queued for {dst}: waiting for an empty DSH input box. No need to resend.")}
                     else if t["target_hint"]=="waiting_for_prompt"{format!("Queued for {dst}: waiting for an empty, idle prompt. Finish or clear any draft before allowing delivery.")}
                     else if t["target_hint"]=="input_held"{format!("Queued for {dst}: input is in use. Wait for its release.")}

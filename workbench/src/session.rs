@@ -26,7 +26,7 @@ fn write_submission(writer:&mut impl Write,parser:&Mutex<vt100::Parser>,generati
     bytes:&[u8],client:Option<&str>)->Submission{
     use std::time::{Duration,Instant};
     let check=|kind| match parser.lock(){
-        Ok(p) if crate::host::delivery_modal(kind, p.screen())=>Some(Submission::ClientPrompt),
+        Ok(p) if crate::host::client_blocks_submission(kind, p.screen())=>Some(Submission::ClientPrompt),
         Ok(_)=>None,
         Err(_)=>Some(Submission::ScreenUnavailable),
     };
@@ -437,6 +437,7 @@ mod tests {
         for (client,menu) in [
             ("codex","Update available!\r\n1. Update now\r\n2. Skip"),
             ("agy","Do you trust the contents of this project?\r\nYes, I trust this folder"),
+            ("agy","Error: Eligibility check failed\r\n>\r\n? for shortcuts"),
         ]{
             struct OpensMenu<'a>{bytes:Vec<u8>,parser:&'a Mutex<vt100::Parser>,menu:&'a str}
             impl Write for OpensMenu<'_>{

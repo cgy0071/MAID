@@ -77,7 +77,7 @@ impl UpgradeQuit {
 fn codex_checkpoint_prompt(screen: &vt100::Screen) -> bool {
     let (_, cols) = screen.size();
     let (row, col) = screen.cursor_position();
-    if screen.hide_cursor() || col > 3 || !followup_prompt("codex", screen) {
+    if screen.hide_cursor() || col > 3 || !empty_dispatch_prompt("codex", screen) {
         return false;
     }
     let lines = screen.rows(0, cols).collect::<Vec<_>>();
@@ -173,9 +173,8 @@ impl ReceiveGrant {
     }
 }
 
-// A receipt may be emitted while the client is still finishing its turn. A
-// changed screen and a known empty prompt are required for subsequent tasks.
-fn followup_prompt(kind: &str, screen: &vt100::Screen) -> bool {
+// A receipt or a released input lease does not prove the editor is ready.
+fn empty_dispatch_prompt(kind: &str, screen: &vt100::Screen) -> bool {
     match kind {
         "dsh" => dsh_editor_visible(&screen.contents()),
         "codex" => {
@@ -184,6 +183,21 @@ fn followup_prompt(kind: &str, screen: &vt100::Screen) -> bool {
                 && !lines.iter().any(|line| {
                     let line = line.to_ascii_lowercase();
                     line.contains("esc to interrupt") || line.contains("working (")
+                })
+                && prompt_hint(kind, &lines).is_none()
+        }
+        "agy" => {
+            let lines = visible_prompt_lines(screen, 20);
+            let Some(index) = lines.iter().rposition(|row| row.trim_start().starts_with('>')) else { return false; };
+            idle_composer(kind, &lines[index])
+                && lines[index + 1..].iter().all(|row| {
+                    let row = row.trim();
+                    row.starts_with("? for shortcuts") || row.starts_with("auto \u{00b7}")
+                        || row.starts_with("plan \u{00b7}") || row.starts_with("accept edits \u{00b7}")
+                })
+                && !lines.iter().any(|line| {
+                    let line = line.trim().to_ascii_lowercase();
+                    line.starts_with("working (") || line.contains("esc to interrupt")
                 })
                 && prompt_hint(kind, &lines).is_none()
         }
@@ -207,6 +221,10 @@ fn followup_prompt(kind: &str, screen: &vt100::Screen) -> bool {
 
 pub fn supports_followup(kind: &str) -> bool {
     matches!(kind, "codex" | "dsh") || (cfg!(windows) && kind == "shell")
+}
+
+fn needs_empty_dispatch_prompt(kind: &str) -> bool {
+    kind == "agy" || supports_followup(kind)
 }
 
 // DSH can print a launcher notice well before its interactive editor exists.
@@ -402,8 +420,9 @@ fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
     else if kind=="pi" && tail.iter().any(|s|s.trim_start().to_ascii_lowercase().starts_with("error") && s.contains("model_not_found")) {Some("model_error")}
     else {None}
 }
-pub(crate) fn delivery_modal(kind: &str, screen: &vt100::Screen) -> bool {
-    matches!(target_hint(kind,screen),Some("project_trust"|"update_available"|"approval_prompt"))
+pub(crate) fn client_blocks_submission(kind: &str, screen: &vt100::Screen) -> bool {
+    matches!(target_hint(kind, screen),
+        Some("project_trust" | "update_available" | "approval_prompt" | "agy_eligibility_failed"))
 }
 
 #[cfg(test)]
@@ -443,11 +462,11 @@ fn narrow_startup_menus_and_later_composers_follow_terminal_wraps() {
             let mut parser = vt100::Parser::new(24, cols, 0);
             parser.process(menu.as_bytes());
             assert_eq!(target_hint(kind, parser.screen()), Some(hint), "{kind} at {cols} columns");
-            assert!(delivery_modal(kind, parser.screen()));
+            assert!(client_blocks_submission(kind, parser.screen()));
             let border = "\u{2500}".repeat(usize::from(cols));
             parser.process(format!("\r\n{border}{composer}").as_bytes());
             assert_eq!(target_hint(kind, parser.screen()), None, "{kind} after normal composer");
-            assert!(!delivery_modal(kind, parser.screen()));
+            assert!(!client_blocks_submission(kind, parser.screen()));
         }
     }
 }
@@ -712,15 +731,15 @@ impl Hub{
                 e.session.generation.load(Ordering::Relaxed) == generation) { continue; }
             let kind = e.info.kind.as_str();
             let checks_startup = matches!(kind, "codex" | "agy" | "pi");
-            if checks_startup || supports_followup(kind) {
+            if checks_startup || needs_empty_dispatch_prompt(kind) {
                 let Ok(parser) = e.session.parser.try_lock() else { continue };
                 let screen = parser.screen();
                 if checks_startup && startup_hint(kind, &visible_prompt_lines(screen, 8)).is_some() {
                     e.grant = None;
                     continue;
                 }
-                if supports_followup(kind) &&
-                    (!e.session.manual_input_observed() || !followup_prompt(kind, screen)) { continue; }
+                if needs_empty_dispatch_prompt(kind) &&
+                    (!e.session.manual_input_observed() || !empty_dispatch_prompt(kind, screen)) { continue; }
             }
             // Persist the one-shot attempt before sending bytes. Only the PTY
             // writer or the authenticated target receipt can confirm delivery.
@@ -786,15 +805,15 @@ impl Hub{
          let parser=e.session.parser.try_lock().ok()?;
          let screen = parser.screen();
          target_hint(kind, screen).or_else(|| {
-             (supports_followup(kind) && e.grant.as_ref().is_some_and(|g|g.left(Instant::now())>0)
-                 && (!e.session.manual_input_observed() || !followup_prompt(kind, screen)))
+             (needs_empty_dispatch_prompt(kind) && e.grant.as_ref().is_some_and(|g|g.left(Instant::now())>0)
+                 && (!e.session.manual_input_observed() || !empty_dispatch_prompt(kind, screen)))
                  .then_some(if kind == "dsh" { "waiting_for_editor" } else { "waiting_for_prompt" })
          })
      });
      if let Some(h)=hint {
          let waiting = matches!(h, "waiting_for_editor" | "waiting_for_prompt");
          if (t["status"] == "sent" && !waiting) ||
-             (t["status"] == "queued" && (waiting || matches!(h, "project_trust" | "update_available" | "agy_eligibility_failed"))) {
+             (t["status"] == "queued" && (waiting || matches!(h, "project_trust" | "update_available" | "agy_eligibility_failed" | "approval_prompt"))) {
              t["target_hint"] = json!(h);
          }
      }
@@ -1523,11 +1542,11 @@ mod tests {
         let mut p = vt100::Parser::new(12, cols, 0);
         p.process(format!("{}\u{203a} Ask Codex to do anything", "\u{2500}".repeat(usize::from(cols))).as_bytes());
         assert!(p.screen().contents().contains("\u{2500}\u{203a}"));
-        assert!(followup_prompt("codex", p.screen()), "empty composer at {cols} columns");
+        assert!(empty_dispatch_prompt("codex", p.screen()), "empty composer at {cols} columns");
         p.process(b" draft");
-        assert!(!followup_prompt("codex", p.screen()));
+        assert!(!empty_dispatch_prompt("codex", p.screen()));
         p.process("\r\nWorking (22s, esc to interrupt)\r\n\u{203a} Ask Codex to do anything".as_bytes());
-        assert!(!followup_prompt("codex", p.screen()), "busy at {cols} columns");
+        assert!(!empty_dispatch_prompt("codex", p.screen()), "busy at {cols} columns");
     }
  }
  #[test]
@@ -1690,6 +1709,50 @@ mod tests {
         assert_eq!(row["status"],status);
         assert_eq!(row["target_hint"],"agy_eligibility_failed");
     }
+    Ok(())
+ }
+
+ #[test]
+ fn agy_dispatch_waits_for_a_clean_composer_after_startup_or_client_errors() -> Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    init_task_ledger(&db)?;
+    let mut h = Hub{db:Some(db), ..Default::default()};
+    let dir = std::env::temp_dir();
+    let source = h.op(1, json!({"op":"create","kind":"shell","cwd":dir,"rows":16,"cols":34}))?;
+    let target = h.op(1, json!({"op":"create","kind":"shell","cwd":dir,"rows":16,"cols":34}))?;
+    let id = target["id"].as_str().unwrap();
+    let entry = h.entries.get_mut(id).unwrap();
+    entry.info.kind = "agy".into();
+    entry.grant = None;
+    let parser = entry.session.parser.clone();
+    let set_screen = |text: &str| {
+        let mut p = parser.lock().unwrap();
+        p.process(b"\x1b[2J\x1b[H");
+        p.process(text.as_bytes());
+    };
+    let task = h.op(1, json!({"op":"queue","from":source["id"],"to":id,"body":"rem synthetic-delivery"}))?;
+    for (screen, hint) in [
+        ("Error: Eligibility check failed\r\n>\r\n? for shortcuts", "agy_eligibility_failed"),
+        (">\r\n> existing draft\r\n? for shortcuts", "waiting_for_prompt"),
+        (">\r\nWorking (esc to interrupt)\r\n>\r\n? for shortcuts", "waiting_for_prompt"),
+        (">\r\nRun this command?\r\n1. Yes, run command\r\n4. No, cancel", "approval_prompt"),
+    ] {
+        set_screen(screen);
+        h.op(1, json!({"op":"ready","id":id}))?;
+        h.pump()?;
+        let rows = h.op(1, json!({"op":"tasks"}))?;
+        let row = rows.as_array().unwrap().iter().find(|t|t["task_id"]==task).unwrap();
+        assert_eq!(row["status"], "queued");
+        assert_eq!(row["submitting"], false, "{screen}");
+        assert_eq!(row["target_hint"], hint);
+        assert_eq!(getinfo(&h.entries[id]).receive_left, 1);
+    }
+    set_screen("> Auto mode: edits & safe commands auto-approved\r\n? for shortcuts");
+    h.pump()?;
+    let rows = h.op(1, json!({"op":"tasks"}))?;
+    let row = rows.as_array().unwrap().iter().find(|t|t["task_id"]==task).unwrap();
+    assert_eq!(row["submitting"], true);
+    assert_eq!(getinfo(&h.entries[id]).receive_left, 0);
     Ok(())
  }
 
