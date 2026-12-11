@@ -46,7 +46,8 @@ impl Entry{
             Submission::ScreenUnavailable=>("failed","submission_screen_unavailable"),
         };
         // A fast, authenticated reply may already have finalized this task.
-        db.execute("UPDATE tasks SET status=?1,failure_reason=?2,delivery_started=0
+        db.execute("UPDATE tasks SET status=?1,failure_reason=?2,delivery_started=0,
+            sent_at=CASE WHEN ?1='sent' THEN unixepoch() ELSE 0 END
             WHERE task_id=?3 AND status='queued' AND delivery_started=1",rusqlite::params![status,reason,pending.task])?;
         if result!=Submission::Submitted{self.grant=None;}
         self.delivery=None;
@@ -599,8 +600,13 @@ impl Hub{
  "upgrade-blockers"=>Ok(serde_json::to_value(self.upgrade_blockers()?)?),
  "watch-upgrade"=>{self.track_upgrade(v["build"].as_str().context("Missing replacement build")?)?;Ok(Value::Null)}
  "upgrade-recovery"=>Ok(json!(crate::upgrade::needs_review(self.db()?)?)),
- "tasks"=>{let mut query=self.db()?.prepare("SELECT task_id,from_window,to_window,auto_return,status,reply_summary,failure_reason,delivery_started FROM tasks ORDER BY rowid DESC LIMIT 256")?;
- let mut items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?,"failure_reason":r.get::<_,String>(6)?,"submitting":r.get::<_,bool>(7)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+ "tasks"=>{
+ let mut query=self.db()?.prepare("WITH recent AS (SELECT rowid FROM tasks ORDER BY rowid DESC LIMIT 256),
+     active AS (SELECT rowid FROM tasks WHERE status='sent' ORDER BY rowid DESC LIMIT 256)
+     SELECT task_id,from_window,to_window,auto_return,status,reply_summary,failure_reason,delivery_started,
+            CASE WHEN status='sent' AND sent_at>0 THEN max(0,unixepoch()-sent_at) ELSE NULL END
+       FROM tasks WHERE rowid IN (SELECT rowid FROM recent UNION SELECT rowid FROM active) ORDER BY rowid DESC")?;
+ let mut items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?,"failure_reason":r.get::<_,String>(6)?,"submitting":r.get::<_,bool>(7)?,"sent_age_secs":r.get::<_,Option<u64>>(8)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
  // All tasks for a window observe the same frame in this response. Never retain
  // a screen observation across requests: a trust dialog may already be gone.
  let mut sent=self.db()?.prepare("SELECT DISTINCT to_window FROM tasks WHERE status='sent' OR (status='queued' AND delivery_started=1)")?;
@@ -663,6 +669,20 @@ impl Hub{
  self.pump()?;Ok(Value::Null)}
  "receive-stop"=>{let id=v["id"].as_str().context("Select native target")?;
  let e=self.entries.get_mut(id).context("Select native target")?; e.grant=None; Ok(Value::Null)}
+ "close-receipt-wait"=>{
+    let id=v["id"].as_str().context("Select the receiving window")?;
+    let task=v["task"].as_str().context("Select the original task")?;
+    let entry=self.entries.get(id).context("Receiving window no longer exists")?;
+    ensure!(entry.writer.is_none(),"Release input in the target window first");
+    ensure!(entry.delivery.is_none() && !entry.session.submitting(),"Wait for terminal submission to finish");
+    let count=self.db()?.execute("UPDATE tasks SET status='failed',failure_reason='receipt_wait_closed'
+        WHERE task_id=?1 AND to_window=?2 AND status='sent' AND delivery_started=0",rusqlite::params![task,id])?;
+    ensure!(count==1,"The original task is no longer awaiting a receipt. Refresh its status.");
+    // A missing receipt is not proof of completion or of a safe prompt. Do
+    // not signal the client or let a previous receive grant dispatch more work.
+    self.entries.get_mut(id).context("Receiving window no longer exists")?.grant=None;
+    Ok(Value::Null)
+ }
  "reply"=>{let task=v["task"].as_str().context("Missing task")?;let msg=v["summary"].as_str().context("Missing summary")?;ensure!(!msg.trim().is_empty() && msg.len()<=4096 && !msg.chars().any(char::is_control),"Invalid summary");
  let dst:String=self.db()?.query_row("SELECT to_window FROM tasks WHERE task_id=?",[task],|r|r.get(0))?;
  ensure!(self.entries.get(&dst).is_some_and(|e|Some(e.token.as_str())==v["token"].as_str()),"Reply must come from the target window");
@@ -759,21 +779,22 @@ impl Hub{
 
 const BUILD:&str=env!("MAID_BUILD");
 const HOST_BUILD:&str=env!("MAID_HOST_BUILD");
-pub struct Host{ pipe:Mutex<Option<pipe::Client>>, connected:Arc<AtomicBool>, pub(crate) skew:bool, legacy_protocol:bool, upgrade_protocol:bool, pub(crate) view_resize:bool, can_replace:bool }
+pub struct Host{ pipe:Mutex<Option<pipe::Client>>, connected:Arc<AtomicBool>, pub(crate) skew:bool, legacy_protocol:bool, upgrade_protocol:bool, pub(crate) view_resize:bool, pub(crate) receipt_review:bool, can_replace:bool }
 const SKEW_NOTE:&str="Update ready. The previous host can switch only after conversations, input leases, and unfinished tasks are clear.";
 impl Host { pub fn warning(&self)->Option<&'static str>{self.skew.then_some(if self.can_replace {SKEW_NOTE} else {"This frontend is older than the background host. Reopen MAID with the current installation."})} }
 impl Host{
- #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:true,can_replace:true,pipe:Mutex::new(None),connected:Arc::new(AtomicBool::new(false))}}
+ #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:true,receipt_review:true,can_replace:true,pipe:Mutex::new(None),connected:Arc::new(AtomicBool::new(false))}}
  // The pipe identifies the state directory, not protocol compatibility.
  pub(crate) fn negotiated_existing(state:&Path)->Result<Self>{Self::negotiated(pipe::Client::open(&pipe::name(state)?)?)}
  fn negotiated(client:pipe::Client)->Result<Self>{
-    let mut host=Self{skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:false,can_replace:true,pipe:Mutex::new(Some(client)),connected:Arc::new(AtomicBool::new(true))};
+    let mut host=Self{skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:false,receipt_review:false,can_replace:true,pipe:Mutex::new(Some(client)),connected:Arc::new(AtomicBool::new(true))};
     let hello=host.rpc(json!({"op":"hello","protocol":1})).context("Session host handshake failed")?;
     ensure!(hello["service"]=="maid.sessions" && hello["protocol"]==1 && hello["ready"]==true,
         "Incompatible session host; existing conversations were left open");
     host.legacy_protocol=hello["host_build"].as_str().is_none();
     host.upgrade_protocol=hello["upgrade_resume"]==1;
     host.view_resize=hello["view_resize"]==true;
+    host.receipt_review=hello["receipt_review"]==true;
     host.can_replace=hello["version"].as_str().and_then(crate::update::version)
         .zip(crate::update::version(env!("CARGO_PKG_VERSION"))).is_some_and(|(running,current)| running<=current);
     // A package version alone cannot identify the background-host build. Old
@@ -874,7 +895,7 @@ impl Host{
             *slot=None;
             self.connected.store(false,Ordering::Release);
             return Err(err.context(match op{
-                "create"|"resume"|"close"|"queue"|"input"|"reply"|"receive-grant"|"receive-stop"=>
+                "create"|"resume"|"close"|"queue"|"input"|"reply"|"receive-grant"|"receive-stop"|"close-receipt-wait"=>
                     "Session host connection lost. Check the conversation or task before retrying",
                 _=>"Session host connection lost",
             }));
@@ -923,6 +944,7 @@ impl Host{
  pub fn tasks(&self)->Result<Vec<Value>>{Ok(serde_json::from_value(self.rpc(json!({"op":"tasks"}))?)?)}
  pub fn receive(&self,id:&str,count:u64,minutes:u64)->Result<()>{ensure!(!self.skew,SKEW_NOTE);self.rpc(json!({"op":"receive-grant","id":id,"count":count,"minutes":minutes}))?;Ok(())}
  pub fn stop_receiving(&self,id:&str)->Result<()>{ensure!(!self.skew,SKEW_NOTE);self.rpc(json!({"op":"receive-stop","id":id}))?;Ok(())}
+ pub fn close_receipt_wait(&self,id:&str,task:&str)->Result<()>{ensure!(self.receipt_review,"The background host cannot review receipts. Update it first.");self.rpc(json!({"op":"close-receipt-wait","id":id,"task":task}))?;Ok(())}
  pub fn reply(&self,id:&str,msg:&str,token:&str)->Result<()>{self.rpc(json!({"op":"reply","task":id,"summary":msg,"token":token}))?;Ok(())}
  pub fn task(&self,id:&str,text:&str)->Result<()>{
     ensure!(!text.trim().is_empty() && text.len()<=16000 && !text.chars().any(char::is_control),"Task must be one printable message (up to 16000 bytes)");
@@ -989,6 +1011,9 @@ fn init_task_ledger(db:&rusqlite::Connection)->Result<()> {
  if !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name='delivery_started')",[],|r|r.get::<_,bool>(0))? {
      db.execute("ALTER TABLE tasks ADD COLUMN delivery_started INTEGER NOT NULL DEFAULT 0",[])?;
  }
+ if !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name='sent_at')",[],|r|r.get::<_,bool>(0))? {
+     db.execute("ALTER TABLE tasks ADD COLUMN sent_at INTEGER NOT NULL DEFAULT 0",[])?;
+ }
  db.execute_batch("CREATE INDEX IF NOT EXISTS tasks_awaiting_receipt ON tasks(to_window) WHERE status='sent'")?;
  Ok(())
 }
@@ -1022,13 +1047,14 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  if v["op"]=="hello" {
     negotiated=v["protocol"]==1;
     let reply=if negotiated{
-        let hello=json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true,"build":reported_build(),"version":reported_version(),"host_build":reported_host_build(),"upgrade_resume":1,"view_resize":true}});
+        let hello=json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true,"build":reported_build(),"version":reported_version(),"host_build":reported_host_build(),"upgrade_resume":1,"view_resize":true,"receipt_review":true}});
         #[cfg(test)]
         let hello=if std::env::var_os("MAID_OLD_PROTOCOL_FIXTURE").is_some(){
             let mut legacy=hello;
             legacy["ok"].as_object_mut().unwrap().remove("host_build");
             legacy["ok"].as_object_mut().unwrap().remove("upgrade_resume");
             legacy["ok"].as_object_mut().unwrap().remove("view_resize");
+            legacy["ok"].as_object_mut().unwrap().remove("receipt_review");
             legacy
         }else{hello};
         hello
@@ -1473,6 +1499,64 @@ mod tests {
     assert_eq!(tasks[0]["submitting"],false);
     host.stop_if_idle()?;
     assert!(server.0.wait()?.success());
+    Ok(())
+ }
+
+ #[test]
+ fn stopping_one_receipt_wait_keeps_the_client_and_revokes_future_delivery() -> Result<()> {
+    let dir=std::env::temp_dir();
+    let db=rusqlite::Connection::open_in_memory()?;
+    init_task_ledger(&db)?;
+    let mut h=Hub{db:Some(db),state:dir.display().to_string(),..Default::default()};
+    let source=h.op(1,json!({"op":"create","kind":"shell","cwd":dir,"rows":16,"cols":90}))?;
+    let target=h.op(1,json!({"op":"create","kind":"shell","cwd":dir,"rows":16,"cols":90}))?;
+    let (src,dst)=(source["id"].as_str().unwrap(),target["id"].as_str().unwrap());
+    h.op(1,json!({"op":"receive-stop","id":dst}))?;
+    let first=h.op(1,json!({"op":"queue","from":src,"to":dst,"body":"echo first"}))?;
+    let second=h.op(1,json!({"op":"queue","from":src,"to":dst,"body":"echo second"}))?;
+    h.op(1,json!({"op":"receive-grant","id":dst,"count":0,"minutes":0}))?;
+    let status=|h:&Hub,id:&Value|->Result<String>{Ok(h.db()?.query_row("SELECT status FROM tasks WHERE task_id=?",[id.as_str().unwrap()],|r|r.get(0))?)};
+    let wait=|h:&mut Hub,id:&Value|->Result<()> {
+        let deadline=Instant::now()+Duration::from_secs(4);
+        loop{
+            h.pump()?;
+            if status(h,id)?=="sent"{return Ok(())}
+            ensure!(Instant::now()<deadline,"task never reached the terminal");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait(&mut h,&first)?;
+    for item in 0..256{
+        // Keep the blocked task discoverable even if it falls outside recent activity.
+        h.db()?.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,status) VALUES(?1,?2,?3,'history',0,'done')",
+            rusqlite::params![format!("recent-{item}"),src,dst])?;
+    }
+    let tasks=h.op(1,json!({"op":"tasks"}))?;
+    assert!(tasks.as_array().unwrap().iter().any(|task|task["task_id"]==first && task["sent_age_secs"].is_u64()));
+    let stop=|target,task:&Value|json!({"op":"close-receipt-wait","id":target,"task":task});
+    assert!(h.op(1,stop(src,&first)).is_err());
+    assert!(h.op(1,stop(dst,&second)).is_err());
+    h.op(2,json!({"op":"acquire","id":dst}))?;
+    assert!(h.op(1,stop(dst,&first)).is_err());
+    h.op(2,json!({"op":"release","id":dst}))?;
+    // Restore an existing grant to exercise explicit revocation on resolving.
+    h.entries.get_mut(dst).unwrap().grant=Some(ReceiveGrant{left:u64::MAX,expires:None,explicit:true,sent:None});
+    h.op(1,stop(dst,&first))?;
+    h.pump()?;
+    assert!(h.entries[dst].session.alive());
+    assert!(h.entries[dst].grant.is_none());
+    assert_eq!(status(&h,&first)?,"failed");
+    assert_eq!(status(&h,&second)?,"queued");
+    let reason:String=h.db()?.query_row("SELECT failure_reason FROM tasks WHERE task_id=?",[first.as_str().unwrap()],|row|row.get(0))?;
+    assert_eq!(reason,"receipt_wait_closed");
+
+    h.op(1,json!({"op":"ready","id":dst}))?;
+    wait(&mut h,&second)?;
+    assert!(h.op(1,stop(dst,&first)).is_err(),"old confirmation cannot resolve a different task");
+    let token=h.entries[dst].token.clone();
+    assert!(h.op(1,json!({"op":"reply","task":first,"summary":"late","token":token})).is_err());
+    h.op(1,json!({"op":"reply","task":second,"summary":"valid","token":token}))?;
+    assert_eq!(status(&h,&second)?,"done");
     Ok(())
  }
 

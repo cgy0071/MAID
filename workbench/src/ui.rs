@@ -29,11 +29,12 @@ enum ConfirmTarget {
     Conversation(String),
     Project(String, PathBuf),
     Receive { id: String, focused: bool, choice:ReceiveChoice },
+    Receipt { id:String, task:String, focused:bool },
 }
 
 impl ConfirmTarget {
     fn return_page(&self) -> Page {
-        if matches!(self, Self::Receive { focused: true, .. }) {
+        if matches!(self, Self::Receive { focused: true, .. }|Self::Receipt { focused: true, .. }) {
             Page::Conversation
         } else {
             Page::Home
@@ -41,7 +42,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Send(String,String,String,usize), Home, Conversation, Help, Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{SwitchPane,Field(usize),NewTarget,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{SwitchPane,Field(usize),NewTarget,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -120,6 +121,22 @@ impl App {
         v.push(Node::AddProject);v
     }
     fn window(&self)->Option<usize>{match self.selected{Node::Window(i)=>Some(i),Node::Secretary=>self.wins.iter().rposition(|w|w.secretary && w.alive),_=>None}}
+    fn waiting_receipt(&self)->Option<(&str,&str)>{
+        if !self.host.receipt_review{return None}
+        let w=self.wins.get(self.window()?)?;
+        if !w.visible || !w.alive || w.external.is_some(){return None}
+        let mut awaiting=self.envelopes.iter().filter(|task|task["to"]==w.id && task["status"]=="sent");
+        let task=awaiting.next()?.get("task_id")?.as_str()?;
+        if awaiting.next().is_some(){return None}
+        Some((&w.id,task))
+    }
+    fn review_receipt(&mut self)->Result<()>{
+        ensure!(!self.typing,"Release input before reviewing the receipt");
+        let (id,task)=self.waiting_receipt().context("This window has no single task awaiting its receipt")?;
+        let target=ConfirmTarget::Receipt{id:id.into(),task:task.into(),focused:matches!(self.page,Page::Conversation)};
+        self.page=Page::ConfirmX("Stop waiting for this receipt? Check the target first. This sends no input and does not stop the client. Queued tasks need fresh permission.".into(),false,target);
+        Ok(())
+    }
     fn confirm_target(&self)->Option<ConfirmTarget>{
         if let Some(i)=self.window(){let w=self.wins.get(i)?;return w.visible.then(||ConfirmTarget::Conversation(w.id.clone()))}
         if let Node::Project(p)=self.selected{let (key,root)=self.projects.get(p)?;return Some(ConfirmTarget::Project(key.clone(),root.clone()))}
@@ -404,10 +421,10 @@ fn panes(area:Rect,full:bool,preferred:Option<u16>)->(Rect,Rect,Rect){
     let lw=if full{0}else{preferred.map_or((area.width/3).clamp(12,34).min(area.width/2), |w| w.max(16).min(area.width.saturating_sub(32)))};
     (Rect::new(area.x,area.y,lw,h),Rect::new(area.x+lw,area.y,area.width-lw,h),footer)
 }
-fn toolbar(area:Rect,external:bool,live:bool,receiving:bool)->Vec<(&'static str,Click,Rect)>{
+fn toolbar(area:Rect,external:bool,live:bool,receiving:bool,review:bool)->Vec<(&'static str,Click,Rect)>{
     let mut cells=Vec::new();let(mut x,mut y)=(0,0);
-    for (label,action) in [("[Send task]",Click::SendTask),("[Open]",Click::Open),("[Role]",Click::Role),("[Transfer]",Click::Transfer),(if external{"[Unbind]"}else{"[Close]"},Click::Close),("[Allow next task]",Click::Ready),("[Stop receiving]",Click::StopReceiving)]{
-        if action==Click::Ready && (external||!live){continue}
+    for (label,action) in [("[Send task]",Click::SendTask),("[Open]",Click::Open),("[Role]",Click::Role),("[Transfer]",Click::Transfer),(if external{"[Unbind]"}else{"[Close]"},Click::Close),(if review{("[Review receipt]",Click::ReviewReceipt)}else{("[Allow next task]",Click::Ready)}),("[Stop receiving]",Click::StopReceiving)]{
+        if matches!(action,Click::Ready|Click::ReviewReceipt) && (external||!live){continue}
         if action==Click::StopReceiving && (external||!live||!receiving){continue}
         let n=label.len() as u16;if n>area.width{continue}
         if x+n>area.width{x=0;y+=1;}
@@ -456,10 +473,12 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         if let Page::ConfirmX(label,yes,target)=&a.page {
             let choice=if let ConfirmTarget::Receive{choice,..}=target {Some(choice)} else {None};
             let (question,effect)=label.rsplit_once("? ").unwrap_or((label,""));
-            let verb=question.split_whitespace().next().unwrap_or("Confirm");
+            let receipt=matches!(target,ConfirmTarget::Receipt{..});
             let screen=f.area();
             let w=screen.width.saturating_sub(2).min(60);
             let cols=w.saturating_sub(4).max(1);
+            let (verb,cancel)=if receipt && cols>=30{("Stop waiting","Keep waiting")}else if receipt{("Stop","Keep")}
+                else{(question.split_whitespace().next().unwrap_or("Confirm"),"Cancel")};
             let q=Paragraph::new(format!("{question}?")).style(Style::default().add_modifier(Modifier::BOLD)).wrap(Wrap{trim:false});
             let msg=Paragraph::new(effect).wrap(Wrap{trim:false});
             let qh=q.line_count(cols) as u16;
@@ -489,7 +508,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     }
                 }
                 let mut bx=x;
-                for (name,action,on) in [(verb,Click::Confirm,*yes),("Cancel",Click::Cancel,!*yes)] {
+                for (name,action,on) in [(verb,Click::Confirm,*yes),(cancel,Click::Cancel,!*yes)] {
                     let txt=format!("[{name}]");let len=(txt.len() as u16).min(r.right().saturating_sub(bx+1));
                     let rect=Rect::new(bx,r.bottom()-2,len,1);
                     let st=if on && choice.is_none_or(|choice|choice.field==2){themed(a.color,Color::Cyan).add_modifier(Modifier::REVERSED|Modifier::BOLD)}else{Style::default()};
@@ -580,7 +599,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }else{panel(&title,a.color)};
     let mut inside=b.inner(right);f.render_widget(b,right);
     if matches!(a.page,Page::Conversation|Page::Home){pane_switch(f,a,false);}
-    let toolbar_rows=toolbar(inside,false,true,false).last().map_or(0,|v|v.2.bottom()-inside.y);
+    let toolbar_rows=toolbar(inside,false,true,false,false).last().map_or(0,|v|v.2.bottom()-inside.y);
     a.launch_size=(inside.height.saturating_sub(toolbar_rows).max(1),inside.width.max(1));
     let warning=a.host.warning().map(|warning|
         w.and_then(|i|a.upgrade_blockers.get(&a.wins[i].id)).map_or(warning,|reason|reason.message()));
@@ -631,8 +650,14 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             Node::Window(i)=>{let win=&a.wins[i];text.push(format!("{} | {}",if win.external.is_some(){"External (view only)"}else if win.alive{"Running"}else{"Exited"},if win.role.is_empty(){"unassigned"}else{win.role.as_str()}));screen=true;}
         }
     }
+    if matches!(a.page,Page::Help) && a.host.receipt_review{
+        text.insert(1,"Alt+R or Review receipt: inspect a missing receipt in its target conversation.".into());
+    }
     if matches!(a.page,Page::Home|Page::Conversation){
-        if let Some(i)=w{for t in a.envelopes.iter().filter(|t|t["to"]==a.wins[i].id || t["from"]==a.wins[i].id).take(2){
+        if let Some(i)=w{
+        let incoming=a.waiting_receipt().and_then(|(_,task)|a.envelopes.iter().find(|t|t["task_id"]==task));
+        let relevant=a.envelopes.iter().filter(|t|t["to"]==a.wins[i].id || t["from"]==a.wins[i].id);
+        for t in incoming.into_iter().chain(relevant.filter(|t|incoming.is_none_or(|row|row["task_id"]!=t["task_id"]))).take(2){
             let label=if t["from"]==a.wins[i].id && t["status"]=="done" && t["auto"]==true{format!("Reply: {}",t["summary"].as_str().unwrap_or(""))}
             else{match t["status"].as_str(){
                 Some("queued") if t["submitting"]==true=>format!("Submitting to {}. No need to resend.",destination(a,t["to"].as_str().unwrap_or(""))),
@@ -654,8 +679,11 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     Some("missing_receipt_credential")=>format!("Open {dst}: the tool shell could not authenticate its receipt."),
                     Some("approval_prompt")=>format!("Sent. Open {dst} to review the approval request. No need to resend."),
                     Some("model_error")=>format!("Open {dst}: the client reports model_not_found."),
-                    _=>format!("Awaiting receipt from {dst}.")
+                    _=>if let Some(age)=t["sent_age_secs"].as_u64().filter(|&age|age>=60){
+                        format!("Awaiting receipt from {dst} ({}m). Check the target before retrying.",age/60)
+                    }else{format!("Awaiting receipt from {dst}.")}
                 }},
+                Some("failed") if t["failure_reason"]=="receipt_wait_closed"=>"Unconfirmed: stopped waiting for the receipt.".into(),
                 Some("failed")=>{let reason=match t["failure_reason"].as_str(){
                     Some("target_closed")=>"Target window was closed before a receipt arrived.",
                     Some("target_exited")=>"Target process exited before a receipt arrived.",
@@ -676,14 +704,14 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     if let Some(i)=w.filter(|_|matches!(a.page,Page::Home|Page::Conversation)){
         let external=a.wins[i].external.is_some();
         let receive_left=a.wins[i].receive_left;
-        for (label,action,rect) in toolbar(inside,external,a.wins[i].alive,receive_left!=0){
+        for (label,action,rect) in toolbar(inside,external,a.wins[i].alive,receive_left!=0,a.waiting_receipt().is_some()){
             f.render_widget(Paragraph::new(label).style(themed(a.color,Color::Cyan)),rect);
             offset=rect.bottom()-inside.y;a.buttons.push((rect,action));
         }
         if full {
             // Reserve space for the largest toolbar for this source, so grants,
             // exit notifications and input lease changes cannot move the PTY.
-            offset=toolbar(inside,external,true,true).last().map_or(0,|v|v.2.bottom()-inside.y);
+            offset=toolbar(inside,external,true,true,false).last().map_or(0,|v|v.2.bottom()-inside.y);
         }
         if receive_left!=0 {
             receive_status=Some(if receive_left==u64::MAX{"Receiving: unlimited".into()}else{format!("Receiving: {receive_left} remaining")});
@@ -859,6 +887,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         );
         return Ok(());
     }
+    if action==Click::ReviewReceipt{return a.review_receipt()}
     if action==Click::StopReceiving {
         let i=a.window().context("Select a live, writable conversation")?;
         a.host.stop_receiving(&a.wins[i].id)?;
@@ -950,12 +979,43 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         }
         return Ok(true);
     }
+    if let Page::ConfirmX(_,yes,target @ ConfirmTarget::Receipt{id,task,..})=&a.page {
+        let back=target.return_page();
+        match k.code{
+            K::Esc|K::Char('n'|'N')=>a.page=back,
+            K::Left|K::Right|K::Tab|K::BackTab=>{
+                if let Page::ConfirmX(_,confirm,_)=&mut a.page{*confirm=!*confirm;}
+            },
+            K::Enter=>{
+                let (id,task,confirmed)=(id.clone(),task.clone(),*yes);
+                a.page=back;
+                if confirmed{
+                    if a.waiting_receipt()!=Some((id.as_str(),task.as_str())){
+                        a.note="The original task changed. Check its latest receipt.".into();
+                        return Ok(true)
+                    }
+                    a.host.close_receipt_wait(&id,&task)?;
+                    if let Some(w)=a.wins.iter_mut().find(|w|w.id==id){w.receive_left=0;}
+                    if let Some(row)=a.envelopes.iter_mut().find(|row|row["task_id"]==task){
+                        row["status"]=serde_json::json!("failed");
+                        row["failure_reason"]=serde_json::json!("receipt_wait_closed");
+                    }
+                    a.note="Stopped waiting. No input was sent. Queued tasks need permission again.".into();
+                }
+            },
+            _=>(),
+        }
+        return Ok(true)
+    }
     if let Page::ConfirmX(_,_,expected)=&a.page {
         if a.confirm_target().as_ref()!=Some(expected){
             a.page=Page::Home;a.note="Selection changed. Open a new confirmation.".into();return Ok(true)
         }
     }
     if matches!(a.page,Page::SecPath(..)) && k.code==K::Esc {if let Some(prev)=a.address_back.take(){a.page=*prev;return Ok(true)}}
+    if matches!(a.page,Page::Home|Page::Conversation) && !a.typing && matches!(k.code,K::Char('r'|'R')) && k.modifiers==Mod::ALT{
+        a.review_receipt()?;return Ok(true)
+    }
     if matches!(a.page,Page::Home|Page::Conversation) && k.code==K::Char('k') && k.modifiers.contains(Mod::CONTROL){
         let i=a.window().context("Select a source conversation")?;
         if a.typing{a.host.release(&a.wins[i].id)?;a.typing=false;}
@@ -1507,7 +1567,29 @@ mod tests{
         let output=t.backend().buffer().content.iter().map(|cell|cell.symbol()).collect::<String>();
         assert!(output.contains("Awaiting receipt from alpha / Shell"));
         assert!(!output.contains("Reply: NOT-DONE"));
-    }    fn test_app()->App{App{upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
+    }
+    #[test]
+    fn receipt_review_defaults_to_waiting_and_refuses_a_replacement_task(){
+        let mut a=test_app();let db=Path::new("unused");
+        a.page=Page::Conversation;
+        a.envelopes=vec![serde_json::json!({"to":"test","task_id":"original","status":"sent","sent_age_secs":120})];
+        let mut t=Terminal::new(TestBackend::new(48,24)).unwrap();
+        t.draw(|f|{draw(f,&mut a);}).unwrap();
+        assert!(a.buttons.iter().any(|(_,c)|*c==Click::ReviewReceipt));
+        assert!(!a.buttons.iter().any(|(_,c)|*c==Click::Ready));
+        click(&mut a,db,Click::ReviewReceipt).unwrap();
+        assert!(matches!(a.page,Page::ConfirmX(_,false,ConfirmTarget::Receipt{..})));
+        key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),db,10).unwrap();
+        assert!(matches!(a.page,Page::Conversation));
+        assert_eq!(a.envelopes[0]["status"],"sent");
+        key(&mut a,KeyEvent::new(K::Char('r'),Mod::ALT),db,10).unwrap();
+        a.envelopes[0]["task_id"]=serde_json::json!("replacement");
+        click(&mut a,db,Click::Confirm).unwrap();
+        assert!(matches!(a.page,Page::Conversation));
+        assert!(a.note.contains("original task changed"));
+        assert_eq!(a.envelopes[0]["status"],"sent");
+    }
+    fn test_app()->App{App{upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
     #[test]
     fn wheel_coordinates_route_tree_content_and_ignore_forms() {
         let mut a=test_app();

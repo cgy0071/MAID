@@ -48,7 +48,7 @@ class ReceiptObserver(unittest.TestCase):
                 db.commit()
                 self.assertEqual(observe(path, "id")["failure_reason"], "not_recorded")
                 db.execute("ALTER TABLE tasks ADD COLUMN failure_reason")
-                for code in ("host_restarted", "target_closed", "target_exited", "delivery_error",
+                for code in ("host_restarted", "target_closed", "target_exited", "delivery_error", "receipt_wait_closed",
                              "submission_uncertain", "submission_blocked", "submission_screen_unavailable"):
                     db.execute("UPDATE tasks SET failure_reason=?", (code,))
                     db.commit()

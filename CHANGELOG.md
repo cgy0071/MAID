@@ -7,6 +7,7 @@
 - If the background host stops answering, the workbench keeps cached output read-only, lets the user leave the view, and reconnects in the background without repeating interrupted actions.
 - Resume distinguishes a chat managed by MAID, a client lock, and an unverifiable lock. Different MAID hosts reserve the same saved chat before either client can start, and upgrades wait for client descendants to exit.
 - The workbench shows Submitting until the terminal writer confirms delivery. If a client prompt interrupts submission, MAID does not press Enter or retry automatically.
+- Review receipt lets the user stop waiting for an unconfirmed task without closing its conversation. It keeps the original record and requires permission again before any queued task can be sent.
 
 ## v0.5.6 - Stable terminal scrolling and focus
 

@@ -51,3 +51,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 在源码目录运行 `python tools/observe_receipt.py <window-tasks.sqlite3> <原任务ID>`，数据库选发出该任务的工作区那一份。加上 `--expect "demo-ok"` 可比对测试摘要，正文不会打印。查询不会启动宿主、发送输入或重新派工。退出码：0 表示已完成（如指定摘要，也已匹配）；1 表示失败或摘要不符；2 表示找不到任务或无法读取数据库；3 表示仍在排队或已投递，尚未签收。
 
 如果发送端提示目标客户端正在请求授权，请打开目标对话，检查是否正在询问要不要调用回执工具。愿意提交这笔摘要时，在客户端选择仅允许本次调用，再回到发送端查看原任务。等待期间不用重发；只有收到匹配的回执，任务才会变为 done。
+
+如果原任务一直没有回执，先查看目标窗口，再打开该窗口上的 **Review receipt（检查回执）**；只读模式也可按 Alt+R。弹窗默认 **Keep waiting（继续等待）**。选择 **Stop waiting（停止等待）** 会保留原任务并标记为未核实完成，对话保持打开，不会发送输入。确认目标输入框空闲后，重新选择 **Allow next task** 才会继续派送排队任务。

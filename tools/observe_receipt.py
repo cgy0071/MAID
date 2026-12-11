@@ -22,7 +22,7 @@ def observe(database, task_id, expected=None):
     status, summary, reason, submitting = row
     result = {"task_id": task_id, "status": status}
     if status == "failed":
-        codes = {"target_exited", "target_closed", "delivery_error", "host_restarted",
+        codes = {"target_exited", "target_closed", "delivery_error", "host_restarted", "receipt_wait_closed",
                  "submission_uncertain", "submission_blocked", "submission_screen_unavailable"}
         result["failure_reason"] = reason if reason in codes else "not_recorded"
     if status == "queued" and submitting == 1:
