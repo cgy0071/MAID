@@ -1,5 +1,5 @@
 use super::{themed, Click};
-use crate::{external, history::{self, Catalog}, host::{Host, Info}};
+use crate::{external, history::{self, Availability, Catalog}, host::{Host, Info}};
 use anyhow::{anyhow, Context, Result};
 use ratatui::{layout::Rect, style::{Color, Modifier, Style}, text::{Line, Span}, widgets::{Paragraph, Wrap}, Frame};
 use std::{path::{Path, PathBuf}, sync::mpsc::{self, Receiver, TryRecvError}, thread};
@@ -142,7 +142,7 @@ impl Picker {
         }
         let mut y = r.y + 1;
         let description = match self.section {
-            Section::Resume => "Continue a saved chat in MAID. Close it elsewhere first.",
+            Section::Resume => "Continue a saved chat. Enter rechecks whether it is available.",
             Section::External => "View an existing window. Type in its original terminal.",
         };
         let mut paragraph = |msg: &str, color_value: Color, y: &mut u16| {
@@ -176,8 +176,13 @@ impl Picker {
             let (meta, detail) = match self.section {
                 Section::Resume => {
                     let row = &self.history.as_ref().unwrap().as_ref().unwrap().rows[index];
-                    let hint = if row.possibly_open { " | may be open" } else { "" };
-                    (format!("{} | {}{hint}", row.key.client.label(), history::recency(row.updated)), row.title.as_str())
+                    let hint = match row.availability {
+                        Availability::Ready => "",
+                        Availability::InMaid => " | In MAID",
+                        Availability::ClientLock => " | Client in use",
+                        Availability::Unverified => " | Lock unverified",
+                    };
+                    (format!("{}{hint} | {}", row.key.client.label(), history::recency(row.updated)), row.title.as_str())
                 }
                 Section::External => {
                     let row = &self.external.as_ref().unwrap().as_ref().unwrap()[index];

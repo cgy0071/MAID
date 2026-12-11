@@ -47,8 +47,11 @@ pub struct Row {
     pub key: Key,
     pub updated: u64,
     pub title: String,
-    pub possibly_open: bool,
+    pub availability: Availability,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Availability { Ready, InMaid, ClientLock, Unverified }
 
 pub struct Catalog {
     pub rows: Vec<Row>,
@@ -74,7 +77,13 @@ impl Roots {
             Client::Agy => None,
         }
     }
+    fn resume_root(&self,client:Client)->Result<PathBuf>{
+        self.log_root(client).unwrap_or_else(||self.agy.join("conversations")).canonicalize()
+            .context("Cannot verify local conversation storage")
+    }
 }
+
+pub(crate) fn resume_root(key:&Key)->Result<PathBuf>{Roots::current()?.resume_root(key.client)}
 
 fn uuid(s: &str) -> bool {
     s.len() == 36 && s.bytes().enumerate().all(|(i, b)| {
@@ -220,7 +229,7 @@ fn scan_logs(roots: &Roots, client: Client, project: &Path) -> Result<Vec<Row>> 
         let Some(key) = log_key(client, &log) else { continue; };
         let Some(text) = read_log(roots, &key, project) else { continue; };
         if seen.insert(key.id.clone()) {
-            rows.push(Row { key, updated, title: title(&text, client), possibly_open: false });
+            rows.push(Row { key, updated, title: title(&text, client), availability: Availability::Ready });
         }
         if rows.len() >= MAX_ROWS { break; }
     }
@@ -285,7 +294,7 @@ fn scan_agy(roots: &Roots, project: &Path, id: Option<&str>) -> Result<Vec<Row>>
         if !agy_workspace(uri).is_some_and(|p| same_project(&p, project)) { continue; }
         if safe_log(&roots.agy.join("conversations"), Path::new(&format!("{id}.db"))).is_none() { continue; }
         let key = Key { client: Client::Agy, id: id.to_ascii_lowercase(), log: None };
-        rows.push(Row { key, updated: row.get::<_, u64>(2).unwrap_or(0), title: title(&row.get::<_, String>(3).unwrap_or_default(), Client::Agy), possibly_open: false });
+        rows.push(Row { key, updated: row.get::<_, u64>(2).unwrap_or(0), title: title(&row.get::<_, String>(3).unwrap_or_default(), Client::Agy), availability: Availability::Ready });
         if rows.len() >= MAX_ROWS { break; }
     }
     Ok(rows)
@@ -294,24 +303,59 @@ fn scan_agy(roots: &Roots, project: &Path, id: Option<&str>) -> Result<Vec<Row>>
 fn lock_held(path: &Path) -> std::io::Result<bool> {
     // Existing lockfiles can outlive the process. Check the OS lock and never create a file.
     match File::open(path) {
-        Ok(f) => match f.try_lock_shared() {
-            Ok(()) => Ok(false),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
-            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        Ok(f) if f.metadata()?.is_file() => lock_conflicts(&f),
+        Ok(_) => Err(std::io::Error::other("Invalid client lock file")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Windows also returns PATH_NOT_FOUND for a regular file in
+            // place of the lock folder. That is not an absent lock.
+            if let Some(parent)=path.parent(){
+                match fs::metadata(parent){
+                    Ok(info) if !info.is_dir()=>return Err(std::io::Error::other("Invalid client lock directory")),
+                    Err(error) if error.kind()!=std::io::ErrorKind::NotFound=>return Err(error),
+                    _=>(),
+                }
+            }
+            Ok(false)
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
 }
 
 #[cfg(windows)]
-fn claude_process_alive(value: &Value) -> bool {
+fn lock_conflicts(file: &File) -> std::io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use winapi::{shared::winerror::ERROR_LOCK_VIOLATION, um::{fileapi::LockFileEx,
+        minwinbase::{LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, OVERLAPPED}}};
+    // Match the client's exclusive writer lock, but use only GENERIC_READ.
+    // The probe handle is immediately closed by lock_held, including on success.
+    let mut region: OVERLAPPED = unsafe { std::mem::zeroed() };
+    if unsafe { LockFileEx(file.as_raw_handle().cast(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+        0, u32::MAX, u32::MAX, &mut region) } != 0 { return Ok(false); }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) { Ok(true) } else { Err(error) }
+}
+
+#[cfg(not(windows))]
+fn lock_conflicts(file: &File) -> std::io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+#[cfg(windows)]
+fn claude_process_alive(value: &Value) -> std::io::Result<bool> {
     use winapi::{shared::minwindef::FILETIME, um::{handleapi::CloseHandle, processthreadsapi::{GetExitCodeProcess, GetProcessTimes, OpenProcess}, winnt::PROCESS_QUERY_LIMITED_INFORMATION}};
-    let Some(pid) = value["pid"].as_u64().and_then(|p| u32::try_from(p).ok()) else { return false; };
+    let pid = value["pid"].as_u64().and_then(|p| u32::try_from(p).ok()).filter(|p|*p!=0)
+        .ok_or_else(||std::io::Error::other("No valid client process ID"))?;
     let started = value["procStart"].as_str().and_then(|s| s.parse::<u64>().ok());
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() { return std::io::Error::last_os_error().raw_os_error() != Some(87); }
+        if handle.is_null() {
+            let error=std::io::Error::last_os_error();
+            return if error.raw_os_error()==Some(87){Ok(false)}else{Err(error)};
+        }
         let mut status = 0;
         let mut times: [FILETIME; 4] = std::mem::zeroed();
         let p = times.as_mut_ptr();
@@ -319,33 +363,62 @@ fn claude_process_alive(value: &Value) -> bool {
         let timed = GetProcessTimes(handle, p, p.add(1), p.add(2), p.add(3)) != 0;
         CloseHandle(handle);
         let born = (u64::from(times[0].dwHighDateTime) << 32) | u64::from(times[0].dwLowDateTime);
-        (!opened || status == 259) && (!timed || started.is_none_or(|time| time == born))
+        if opened && status != 259{return Ok(false)}
+        if !opened || !timed || started.is_none(){return Err(std::io::Error::other("Cannot verify client process identity"))}
+        Ok(started==Some(born))
     }
 }
 
 #[cfg(not(windows))]
-fn claude_process_alive(value: &Value) -> bool {
-    value["pid"].as_u64().is_some_and(|id| Path::new("/proc").join(id.to_string()).exists())
+fn claude_process_alive(value: &Value) -> std::io::Result<bool> {
+    let id=value["pid"].as_u64().ok_or_else(||std::io::Error::other("No valid client process ID"))?;
+    Path::new("/proc").join(id.to_string()).try_exists()
 }
 
-fn active_claude(roots: &Roots) -> HashSet<String> {
-    let Ok(files) = fs::read_dir(roots.claude.join("sessions")) else { return HashSet::new(); };
-    files.flatten().take(4096).filter_map(|item| {
-        if item.path().extension()? != "json" || !item.file_type().ok()?.is_file() { return None; }
-        let value: Value = serde_json::from_reader(File::open(item.path()).ok()?.take(64 * 1024)).ok()?;
-        let id = value["sessionId"].as_str().filter(|id| uuid(id))?;
-        claude_process_alive(&value).then(|| id.to_ascii_lowercase())
-    }).collect()
+#[derive(Default)]
+struct ClaudePresence { live:HashSet<String>, uncertain:HashSet<String>, incomplete:bool }
+impl ClaudePresence {
+    fn active(&self,id:&str)->std::io::Result<bool>{
+        if self.live.contains(id){return Ok(true)}
+        if self.incomplete || self.uncertain.contains(id){return Err(std::io::Error::other("Cannot check Claude session presence"))}
+        Ok(false)
+    }
+}
+fn active_claude(roots: &Roots) -> ClaudePresence {
+    let mut presence=ClaudePresence::default();
+    let files=match fs::read_dir(roots.claude.join("sessions")){
+        Ok(files)=>files,
+        Err(error)=>{presence.incomplete=error.kind()!=std::io::ErrorKind::NotFound;return presence}
+    };
+    for (index,item) in files.enumerate(){
+        if index>=4096{presence.incomplete=true;break}
+        let Ok(item)=item else{presence.incomplete=true;continue};
+        if item.path().extension().is_none_or(|ext|ext!="json"){continue}
+        let Ok(kind)=item.file_type() else{presence.incomplete=true;continue};
+        if !kind.is_file(){continue}
+        let value=File::open(item.path()).ok().and_then(|file|serde_json::from_reader::<_,Value>(file.take(64*1024)).ok());
+        let Some(value)=value else{presence.incomplete=true;continue};
+        let Some(id)=value["sessionId"].as_str().filter(|id|uuid(id)) else{presence.incomplete=true;continue};
+        match claude_process_alive(&value){
+            Ok(true)=>{presence.live.insert(id.to_ascii_lowercase());},
+            Err(_)=>{presence.uncertain.insert(id.to_ascii_lowercase());},
+            Ok(false)=>(),
+        }
+    }
+    presence
 }
 
-fn active(roots: &Roots, key: &Key, claude: &HashSet<String>) -> std::io::Result<bool> {
+fn active(roots: &Roots, key: &Key, claude: &ClaudePresence) -> std::io::Result<bool> {
     let file = format!("{}.lock", key.id);
     match key.client {
         Client::Codex => lock_held(&roots.codex.join("thread-writer-locks").join(file)),
-        Client::Claude => Ok(claude.contains(&key.id)),
+        Client::Claude => claude.active(&key.id),
         Client::Agy => {
-            if lock_held(&roots.agy.join("presence").join(&file))? { return Ok(true); }
-            roots.agy.parent().map_or(Ok(false), |parent| lock_held(&parent.join("antigravity/presence").join(file)))
+            let own=lock_held(&roots.agy.join("presence").join(&file));
+            if matches!(own,Ok(true)){return Ok(true)}
+            let previous=roots.agy.parent().map_or(Ok(false), |parent| lock_held(&parent.join("antigravity/presence").join(file)));
+            if matches!(previous,Ok(true)){return Ok(true)}
+            own.and(previous)
         }
     }
 }
@@ -356,13 +429,23 @@ pub fn catalog(project: &Path, clients: &[String]) -> Result<Catalog> {
 
 fn scan(roots: &Roots, project: &Path, clients: &[String]) -> Result<Catalog> {
     let mut catalog = Catalog { rows: Vec::new(), unavailable: Vec::new() };
-    let open_claude = active_claude(roots);
+    let open_claude = if clients.iter().any(|kind|kind==Client::Claude.kind()){active_claude(roots)}else{ClaudePresence::default()};
     for client in [Client::Codex, Client::Claude, Client::Agy] {
         if !clients.iter().any(|kind| kind == client.kind()) { continue; }
         let result = if client == Client::Agy { scan_agy(roots, project, None) } else { scan_logs(roots, client, project) };
         match result {
             Ok(mut rows) => {
-                for row in &mut rows { row.possibly_open = active(roots, &row.key, &open_claude).unwrap_or(true); }
+                let root=roots.resume_root(client);
+                for row in &mut rows {
+                    use Availability::*;
+                    let managed=root.as_ref().ok().and_then(|root|crate::host::resume_is_managed(&row.key,root).ok());
+                    row.availability = match (managed, active(roots, &row.key, &open_claude)) {
+                        (Some(true), _) => InMaid,
+                        (_, Ok(true)) => ClientLock,
+                        (Some(false), Ok(false)) => Ready,
+                        _ => Unverified,
+                    };
+                }
                 catalog.rows.append(&mut rows);
             }
             Err(_) => catalog.unavailable.push(client.label()),
@@ -394,8 +477,16 @@ fn verify_identity_in(roots: &Roots, key: &Key, project: &Path) -> Result<()> {
 
 fn validate_in(roots: &Roots, key: &Key, project: &Path) -> Result<()> {
     verify_identity_in(roots, key, project)?;
-    let claude = if key.client == Client::Claude { active_claude(roots) } else { HashSet::new() };
-    ensure!(!active(roots, key, &claude).context("Cannot check the client session lock. Refresh and try again.")?, "Conversation is open elsewhere. Close it there before resuming, or select External read-only.");
+    let root=roots.resume_root(key.client)?;
+    ensure!(!crate::host::resume_is_managed(key,&root).context("Cannot check whether MAID already manages this conversation")?,
+        "{}",crate::host::RESUME_MANAGED);
+    let claude = if key.client == Client::Claude { active_claude(roots) } else { ClaudePresence::default() };
+    let client = key.client.label();
+    match active(roots, key, &claude) {
+        Ok(false) => (),
+        Ok(true) => anyhow::bail!("{client} still reports this chat in use. Check the original client or its background host, then refresh."),
+        Err(_) => anyhow::bail!("Could not verify the {client} session lock. Check access to the local client data, then refresh."),
+    }
     Ok(())
 }
 
@@ -518,11 +609,52 @@ mod tests {
         fs::create_dir(&dir)?;
         let lock = File::create(dir.join(format!("{OLD}.lock")))?;
         lock.try_lock()?;
-        assert!(validate_in(&f.roots, &key, &f.project).unwrap_err().to_string().contains("open elsewhere"));
-        assert!(scan(&f.roots, &f.project, &["codex".into()])?.rows[0].possibly_open);
+        assert!(validate_in(&f.roots, &key, &f.project).unwrap_err().to_string().contains("in use"));
+        assert_eq!(scan(&f.roots, &f.project, &["codex".into()])?.rows[0].availability, Availability::ClientLock);
         drop(lock);
-        assert!(!scan(&f.roots, &f.project, &["codex".into()])?.rows[0].possibly_open);
+        assert_eq!(scan(&f.roots, &f.project, &["codex".into()])?.rows[0].availability, Availability::Ready);
         validate_in(&f.roots, &key, &f.project)?;
+        Ok(())
+    }
+
+    #[test]
+    fn read_only_resume_probe_distinguishes_shared_conflicts_and_unverified_data() -> Result<()> {
+        let f = Fixture::new()?;
+        let key = f.log(Client::Codex, OLD, &f.project, 10, "draft")?;
+        let dir = f.roots.codex.join("thread-writer-locks");
+        fs::create_dir(&dir)?;
+        let path=dir.join(format!("{OLD}.lock"));
+        let file=File::create_new(&path)?;
+        file.try_lock_shared()?;
+        assert_eq!(scan(&f.roots,&f.project,&["codex".into()])?.rows[0].availability,Availability::ClientLock);
+        drop(file);
+        assert_eq!(scan(&f.roots,&f.project,&["codex".into()])?.rows[0].availability,Availability::Ready);
+        assert_eq!(fs::metadata(&path)?.len(),0);
+        // The lock parent is not readable as a directory. This is not proof
+        // that its conversation is open or safe to resume.
+        fs::remove_file(&path)?;
+        fs::remove_dir(&dir)?;
+        fs::write(&dir,b"synthetic invalid lock directory")?;
+        assert_eq!(scan(&f.roots,&f.project,&["codex".into()])?.rows[0].availability,Availability::Unverified);
+        assert!(validate_in(&f.roots,&key,&f.project).unwrap_err().to_string().contains("Could not verify"));
+        assert_eq!(fs::read(dir)?,b"synthetic invalid lock directory");
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn claude_pid_without_matching_creation_time_does_not_prove_an_active_chat() -> Result<()> {
+        let f=Fixture::new()?;
+        let key=f.log(Client::Claude,OLD,&f.project,10,"draft")?;
+        let sessions=f.roots.claude.join("sessions");
+        fs::create_dir(&sessions)?;
+        let pid=std::process::id();
+        let record=sessions.join(format!("{pid}.json"));
+        fs::write(&record,json!({"pid":pid,"sessionId":OLD}).to_string())?;
+        assert_eq!(scan(&f.roots,&f.project,&["claude".into()])?.rows[0].availability,Availability::Unverified);
+        fs::write(&record,json!({"pid":pid,"sessionId":OLD,"procStart":"1"}).to_string())?;
+        assert_eq!(scan(&f.roots,&f.project,&["claude".into()])?.rows[0].availability,Availability::Ready);
+        validate_in(&f.roots,&key,&f.project)?;
         Ok(())
     }
 

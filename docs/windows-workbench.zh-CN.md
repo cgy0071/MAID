@@ -30,7 +30,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 - **A / Resume** 列出归属当前目录的 Codex、Claude Code 和 Antigravity CLI 历史对话。选中后按 Enter，由 MAID 后台恢复。打开时是只读，按第二次 Enter 开始输入。关闭前端后仍可继续运行，也可以设置角色、接收任务。
 - **A / External read-only** 关联已配置外部来源的窗口，例如 Herdr。按 Tab 或点击分组名即可切换。输入仍在原窗口操作。
 
-打开列表只读取本地历史，不发送提示词。已在同一 MAID 宿主恢复过的活会话会直接打开原视图。若客户端或外部适配器报告对话已在别处打开，先在原窗口关闭它再恢复。部分外部客户端没有提供当前会话 ID。项目归属无法确认的记录不会显示。
+打开列表只读取本地历史，不发送提示词。**In MAID** 表示已有 MAID 宿主管理这段对话；如果就在当前宿主，按 Enter 会打开原视图。**Client in use** 表示原客户端仍报告占用，关闭窗格后后台进程仍有可能持锁。**Lock unverified** 表示锁状态无法核验。检查原客户端或本地资料访问权限后，按 **R** 刷新。MAID 在启动前会复查，不会删除客户端锁文件。部分外部客户端没有提供当前会话 ID。项目归属无法确认的记录不会显示。
 
 确认弹窗默认选中 **Cancel（取消）**，直接按 Enter 就会取消。要执行操作，请点击 **Close（关闭）**、**Unbind（解绑）** 或 **Remove（移除）**，也可以用左右键选中所需按钮，再按 Enter。
 

@@ -226,6 +226,12 @@ impl Session {
 
     pub fn exited_cleanly(&self) -> bool { self.exit_status().is_some_and(|status| status.success()) }
     pub fn exit_confirmed(&self) -> bool { self.exit_status().is_some() }
+    pub fn tree_exited(&self) -> bool {
+        if !self.exit_confirmed(){return false}
+        #[cfg(windows)]
+        if let Some(job)=&self.job{return job.is_empty()}
+        true
+    }
 
     pub fn alive(&self) -> bool {
         self.child.lock().ok().and_then(|mut c| c.try_wait().ok()).is_some_and(|status| status.is_none())
@@ -329,11 +335,20 @@ impl Drop for Session {
 mod job {
     use anyhow::{ensure, Context, Result};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-    use winapi::um::{jobapi2::{AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject},
-        winnt::{JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}};
+    use winapi::um::{jobapi2::{AssignProcessToJobObject, CreateJobObjectW, QueryInformationJobObject, SetInformationJobObject},
+        winnt::{JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}};
 
-    pub(super) struct Job(#[allow(dead_code)] OwnedHandle);
+    pub(super) struct Job(OwnedHandle);
     impl Job {
+        pub(super) fn is_empty(&self) -> bool {
+            unsafe {
+                let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION=std::mem::zeroed();
+                QueryInformationJobObject(self.0.as_raw_handle().cast(),JobObjectBasicAccountingInformation,
+                    (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                    std::mem::size_of_val(&info) as u32,std::ptr::null_mut())!=0 && info.ActiveProcesses==0
+            }
+        }
         pub(super) fn attach(process: RawHandle) -> Result<Self> {
             ensure!(!process.is_null(), "Invalid child process handle");
             // All input handles are live, owned handles, not discovered or recycled PIDs.

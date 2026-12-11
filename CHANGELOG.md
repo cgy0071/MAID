@@ -5,6 +5,7 @@
 - Expanding a focused live conversation now grows its terminal even in Read only. Narrow read-only views still fit the output locally, and another frontend's input lease keeps control of its terminal size.
 - Short or narrow terminal views keep the latest output visible. Wheel and keyboard scrolling can reveal rows clipped by the smaller viewport before moving into terminal history.
 - If the background host stops answering, the workbench keeps cached output read-only, lets the user leave the view, and reconnects in the background without repeating interrupted actions.
+- Resume distinguishes a chat managed by MAID, a client lock, and an unverifiable lock. Different MAID hosts reserve the same saved chat before either client can start, and upgrades wait for client descendants to exit.
 
 ## v0.5.6 - Stable terminal scrolling and focus
 

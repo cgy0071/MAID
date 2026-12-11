@@ -23,7 +23,10 @@ pub struct Snapshot{
     #[serde(default)] pub mouse_mode:bool,
     #[serde(default)] pub max_scroll:Option<usize>,
 }
-struct Entry{grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit}
+struct Entry{grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit,resume_claim:Option<pipe::ResumeClaim>}
+
+pub(crate) fn resume_is_managed(key:&crate::history::Key,root:&Path)->Result<bool>{pipe::resume_is_managed(key,root)}
+pub(crate) const RESUME_MANAGED:&str="This conversation is already managed by another MAID host. Return to its original workbench or close it there.";
 
 #[derive(Default)]
 struct UpgradeQuit {
@@ -67,6 +70,7 @@ pub(crate) enum UpgradeBlocker {
     NoBoundHistory,
     AwaitingClientCheckpoint,
     SavingClient,
+    ChildStillRunning,
 }
 
 impl UpgradeBlocker {
@@ -79,6 +83,7 @@ impl UpgradeBlocker {
             Self::UnsupportedClient => "This client must exit before the host can switch.",
             Self::NoBoundHistory => "The live window has no bound saved conversation.",
             Self::SavingClient => "Waiting for the client to exit normally before restarting the host.",
+            Self::ChildStillRunning => "A process from this conversation is still running. The host will wait for it to exit.",
             Self::AwaitingClientCheckpoint => "Exit from inside this saved conversation to let MAID reopen it after the update. Close removes it instead.",
         }
     }
@@ -233,6 +238,7 @@ fn dsh_does_not_append_to_existing_or_multiline_drafts(){
 struct Hub{db:Option<rusqlite::Connection>,state:String,entries:BTreeMap<String,Entry>,next:u64,upgrading:Option<(String,std::collections::BTreeSet<String>)>}
 const MAX:usize=4*1024*1024;
 pub(crate) const TERMINAL_UNAVAILABLE: &str = "Terminal unavailable";
+const STOP_BUSY:&str="Host still owns a live session, input lease, or unfinished task";
 fn read_frame(f:&mut impl Read)->Result<Value>{let mut n=[0;4];f.read_exact(&mut n)?;let n=u32::from_le_bytes(n) as usize;ensure!(n<=MAX,"Frame too large");let mut b=vec![0;n];f.read_exact(&mut b)?;Ok(serde_json::from_slice(&b)?)}
 fn send(f:&mut impl Write,v:&Value)->Result<()>{let b=serde_json::to_vec(v)?;ensure!(b.len()<=MAX,"Frame too large");f.write_all(&(b.len() as u32).to_le_bytes())?;f.write_all(&b)?;Ok(())}
 fn dims(v:&Value)->Result<(u16,u16)>{let r=v["rows"].as_u64().unwrap_or(0);let c=v["cols"].as_u64().unwrap_or(0);ensure!((1..=200).contains(&r)&&(1..=500).contains(&c),"Unsupported terminal dimensions");Ok((r as u16,c as u16))}
@@ -332,6 +338,7 @@ impl Hub{
     )?;
     let has_blockers = busy || self.entries.values().any(|entry| entry.writer.is_some()
         || entry.session.submitting()
+        || (!entry.session.alive() && !entry.session.tree_exited())
         || (entry.session.alive() && (entry.history.as_ref().is_none_or(|key|key.client != crate::history::Client::Codex)
             || entry.quit.touched || entry.grant.is_some()
             || (entry.quit.attempted && !entry.quit.in_progress()))));
@@ -404,6 +411,9 @@ impl Hub{
  }
  fn spawn_entry(&self, info: Info, history: Option<crate::history::Key>, rows: u16, cols: u16, color: Option<bool>) -> Result<Entry> {
     let args = history.as_ref().map(|key| key.client.args(&key.id)).transpose()?;
+    // Different state directories use different pipes. A saved client
+    // identity is shared across all hosts for this Windows user.
+    let resume_claim=history.as_ref().map(|key|pipe::ResumeClaim::acquire(key,&crate::history::resume_root(key)?)).transpose()?;
     let token: String = self.db()?.query_row("SELECT lower(hex(randomblob(32)))", [], |r| r.get(0))?;
     let exe = std::env::current_exe()?;
     let bin = exe.to_string_lossy();
@@ -412,14 +422,19 @@ impl Hub{
     #[cfg(test)]
     if history.is_some() && std::env::var_os("MAID_TEST_RESUME_SHELL").is_some() {
         let session = Session::spawn(Path::new(&info.cwd), rows, cols)?;
-        return Ok(Entry { grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default() });
+        return Ok(Entry { grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim });
     }
     let session = Session::spawn_with_args(Path::new(&info.cwd), &info.kind, rows, cols, color,
         &[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),
           ("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],
         args.as_ref().map_or(&[][..], |a| a.as_slice()))?;
     let grant = (info.kind=="shell").then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
-    Ok(Entry { grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default() })
+    Ok(Entry { grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim })
+ }
+ fn release_exited_resume_claims(&mut self){
+    for entry in self.entries.values_mut(){
+        if entry.resume_claim.is_some() && entry.session.tree_exited(){entry.resume_claim=None;}
+    }
  }
  fn restore_upgrade(&mut self, mut validate: impl FnMut(&crate::upgrade::Checkpoint) -> Result<()>) -> Result<()> {
     // Called only by the process owning the first pipe instance. Never replay
@@ -466,7 +481,7 @@ impl Hub{
         } else if unfinished.contains(id) {
             Some(UnfinishedTask)
         } else if !entry.session.alive() {
-            None
+            (!entry.session.tree_exited()).then_some(ChildStillRunning)
         } else if !matches!(entry.info.kind.as_str(), "codex" | "claude" | "agy") {
             Some(UnsupportedClient)
         } else if entry.history.is_none() {
@@ -485,7 +500,7 @@ impl Hub{
     Ok(blockers)
  }
  fn can_stop_if_idle(&self) -> Result<bool> {
-    if self.entries.values().any(|entry| !entry.session.exit_confirmed() || entry.writer.is_some() || entry.session.submitting()) {
+    if self.entries.values().any(|entry| !entry.session.tree_exited() || entry.writer.is_some() || entry.session.submitting()) {
         return Ok(false);
     }
     let has_unfinished: bool = self.db()?.query_row(
@@ -632,6 +647,7 @@ impl Hub{
          ensure!(Path::new(&existing.info.cwd)==cwd,"Conversation is already open in another project");
          return Ok(json!(getinfo(existing)));
      }
+     self.release_exited_resume_claims();
      crate::history::validate(key,&cwd)?;
      ensure!(!crate::external::active_history(Path::new(&self.state),&cwd,key).unwrap_or(false),
          "Conversation is open in an external window. Close it there before resuming, or select External read-only.");
@@ -876,8 +892,11 @@ impl Host{
     if !self.can_replace { return Ok(false) }
     self.watch_upgrade()?;
     if rows.iter().any(|row|row.alive) || (self.legacy_protocol && legacy_host_has_pending_tasks(state)?){return Ok(false)}
-    self.stop_if_idle()?;
-    Ok(true)
+    match self.stop_if_idle() {
+        Ok(())=>Ok(true),
+        Err(error) if error.to_string()==STOP_BUSY=>Ok(false),
+        Err(error)=>Err(error),
+    }
  }
 }
 
@@ -934,6 +953,7 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  let worker=hub.clone();thread::spawn(move||loop{thread::sleep(Duration::from_millis(220));if let Ok(mut h)=worker.lock(){let mut c=observers.lock().unwrap();
  if c.0!=0 || h.entries.values().any(|e|e.session.alive()){c.1=std::time::Instant::now()}
  else if c.1.elapsed()>=idle_timeout() && h.can_stop_if_idle().unwrap_or(false) && h.checkpoint_upgrade().is_ok(){std::process::exit(0)}drop(c);
+ h.release_exited_resume_claims();
  if let Err(e)=h.advance_upgrade(){eprintln!("Upgrade shutdown: {e}");}
  if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}}});let next=AtomicU64::new(1);
  loop{let connected=pipe::accept(&listener)?;let mut f=listener;if connected{clients.lock().unwrap().0+=1;}listener=pipe::listener(&name,false)?;if !connected{continue}
@@ -965,7 +985,7 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
         Ok(idle)
     }) {
         Ok(true) => { let _=send(&mut f,&json!({"ok":null}));std::process::exit(0); }
-        Ok(false) => { let _=send(&mut f,&json!({"error":"Host still owns a live session, input lease, or unfinished task"}));continue; }
+        Ok(false) => { let _=send(&mut f,&json!({"error":STOP_BUSY}));continue; }
         Err(error) => { let _=send(&mut f,&json!({"error":format!("Cannot verify host shutdown safety: {error:#}")}));continue; }
     }
  }
@@ -976,16 +996,17 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
 mod pipe {
  use super::*;
  use std::{ffi::OsStr,hash::{Hash,Hasher},io,os::windows::{ffi::OsStrExt,fs::OpenOptionsExt,io::{AsRawHandle,FromRawHandle,OwnedHandle}},ptr};
- use winapi::shared::winerror::{ERROR_IO_PENDING,WAIT_TIMEOUT};
+ use winapi::shared::winerror::{ERROR_ALREADY_EXISTS,ERROR_FILE_NOT_FOUND,ERROR_IO_PENDING,WAIT_TIMEOUT};
  use winapi::um::{
-  winnt::{HANDLE,TOKEN_QUERY,TokenUser,TOKEN_USER,PROCESS_QUERY_LIMITED_INFORMATION},
+  winnt::{HANDLE,TOKEN_QUERY,TokenUser,TOKEN_USER,PROCESS_QUERY_LIMITED_INFORMATION,SYNCHRONIZE},
   processthreadsapi::{GetCurrentProcess,OpenProcess,OpenProcessToken},
   securitybaseapi::GetTokenInformation,
   namedpipeapi::{ConnectNamedPipe,CreateNamedPipeW},
   winbase::{GetNamedPipeServerProcessId,LocalFree,FILE_FLAG_OVERLAPPED,WAIT_OBJECT_0},
   handleapi::INVALID_HANDLE_VALUE,minwinbase::{OVERLAPPED,SECURITY_ATTRIBUTES},
   fileapi::{ReadFile,WriteFile},ioapiset::{CancelIoEx,GetOverlappedResult},
-  synchapi::{CreateEventW,ResetEvent,WaitForSingleObject}};
+  errhandlingapi::SetLastError,
+  synchapi::{CreateEventW,OpenEventW,ResetEvent,WaitForSingleObject}};
  use winapi::shared::sddl::{ConvertSidToStringSidW,ConvertStringSecurityDescriptorToSecurityDescriptorW};
  fn wide(s:&str)->Vec<u16>{OsStr::new(s).encode_wide().chain(Some(0)).collect()}
  fn sid(process:HANDLE)->Result<String>{unsafe{
@@ -996,6 +1017,51 @@ mod pipe {
   let mut strptr=ptr::null_mut();if ConvertSidToStringSidW((*(buf.as_ptr() as *const TOKEN_USER)).User.Sid,&mut strptr)==0{return Err(std::io::Error::last_os_error().into());}
   let mut len=0;while *strptr.add(len)!=0{len+=1;}let s=String::from_utf16_lossy(std::slice::from_raw_parts(strptr,len));LocalFree(strptr.cast());Ok(s)
  }}
+ fn resume_label(key:&crate::history::Key,root:&Path)->Result<(String,Vec<u16>)>{
+    key.client.args(&key.id)?;
+    let owner=sid(unsafe{GetCurrentProcess()})?;
+    // Keep the canonical local store out of the name, and keep the key
+    // stable across Rust or MAID versions. It is a local collision guard.
+    let fingerprint=root.to_string_lossy().to_lowercase().bytes().fold(0xcbf29ce484222325u64,
+        |hash,byte|(hash^u64::from(byte)).wrapping_mul(0x100000001b3));
+    let name=wide(&format!(r"Global\MAID-resume-v1-{owner}-{fingerprint:016x}-{}-{}",key.client.kind(),key.id.to_ascii_lowercase()));
+    Ok((owner,name))
+ }
+ // An event is used as a lifetime token, not as a thread-owned mutex. It
+ // remains registered after the request connection closes and disappears with
+ // the last handle, including after a host crash. Do not inherit the handle.
+ pub struct ResumeClaim{_event:OwnedHandle}
+ impl ResumeClaim{
+    pub fn acquire(key:&crate::history::Key,root:&Path)->Result<Self>{
+        let (owner,name)=resume_label(key,root)?;
+        let policy=wide(&format!("O:{owner}D:P(A;;GA;;;{owner})"));
+        unsafe{
+            let mut desc=ptr::null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(policy.as_ptr(),1,&mut desc,ptr::null_mut())==0{
+                return Err(io::Error::last_os_error()).context("Cannot secure saved conversation reservation");
+            }
+            let mut sa=SECURITY_ATTRIBUTES{nLength:std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,lpSecurityDescriptor:desc,bInheritHandle:0};
+            SetLastError(0);
+            let handle=CreateEventW(&mut sa,1,0,name.as_ptr());
+            let error=io::Error::last_os_error();
+            LocalFree(desc.cast());
+            if handle.is_null(){return Err(error).context("Cannot reserve this conversation across MAID hosts")}
+            let handle=OwnedHandle::from_raw_handle(handle.cast());
+            ensure!(error.raw_os_error()!=Some(ERROR_ALREADY_EXISTS as i32),"{RESUME_MANAGED}");
+            Ok(Self{_event:handle})
+        }
+    }
+ }
+ pub fn resume_is_managed(key:&crate::history::Key,root:&Path)->Result<bool>{
+    let (_,name)=resume_label(key,root)?;
+    let handle=unsafe{OpenEventW(SYNCHRONIZE,0,name.as_ptr())};
+    if handle.is_null(){
+        let error=io::Error::last_os_error();
+        return if error.raw_os_error()==Some(ERROR_FILE_NOT_FOUND as i32){Ok(false)}else{Err(error.into())}
+    }
+    drop(unsafe{OwnedHandle::from_raw_handle(handle.cast())});
+    Ok(true)
+ }
  pub fn name(p:&Path)->Result<String>{let abs=std::path::absolute(p)?;let path=abs.canonicalize().unwrap_or(abs);let mut h=std::collections::hash_map::DefaultHasher::new();
  path.as_os_str().to_string_lossy().to_lowercase().hash(&mut h);let sid=sid(unsafe{GetCurrentProcess()})?;Ok(format!(r"\\.\pipe\MAID-native-v3-{}-{:016x}",sid,h.finish()))}
  fn open_file(name:&str,flags:u32)->Result<File>{let f=std::fs::OpenOptions::new().read(true).write(true).custom_flags(0x0010_0000 | flags).open(name)?; // SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS
@@ -1074,6 +1140,9 @@ mod pipe {
 #[cfg(not(windows))]
 mod pipe{
     use super::*;
+    pub struct ResumeClaim;
+    impl ResumeClaim{pub fn acquire(_:&crate::history::Key,_:&Path)->Result<Self>{bail!("Windows only")}}
+    pub fn resume_is_managed(_:&crate::history::Key,_:&Path)->Result<bool>{Ok(false)}
     pub struct Client;
     impl Client{
         pub fn open(_: &str)->Result<Self>{bail!("Windows only")}
@@ -1292,7 +1361,7 @@ mod tests {
     assert_eq!(read_frame(&mut {second}).unwrap(),json!("next"));
  }
  #[test]
- fn stalled_partial_reply_expires_and_is_not_retried() -> Result<()> {
+    fn stalled_partial_reply_expires_and_is_not_retried() -> Result<()> {
     let name=format!(r"\\.\pipe\MAID-partial-reply-{}",std::process::id());
     let mut server=pipe::listener(&name,true)?;
     let (done,wait)=std::sync::mpsc::channel();
@@ -1319,6 +1388,81 @@ mod tests {
     assert!(host.input("test",b"twice").is_err());
     wait.recv_timeout(Duration::from_secs(2))?;
     run.join().unwrap()?;
+    Ok(())
+ }
+ #[test]
+ fn two_hosts_cannot_start_the_same_saved_conversation() -> Result<()> {
+    struct Guard(std::process::Child);
+    impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+    let identity=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let base=std::env::temp_dir().join(format!("maid-resume-race-{}-{identity}",std::process::id()));
+    let project=base.join("project");let home=base.join("profile");
+    let first=base.join("state-a");let second=base.join("state-b");
+    let logs=home.join("sessions/2026/12/11");
+    for dir in [&project,&logs,&first,&second]{std::fs::create_dir_all(dir)?;}
+    let id=format!("10000000-0000-4000-8000-{:012x}",identity & 0xffffffffffff);
+    let log=format!("rollout-2026-12-11T00-00-00-{id}.jsonl");
+    std::fs::write(logs.join(&log),format!("{}\n",json!({"type":"session_meta","payload":{"id":id,"cwd":project}})))?;
+    let key=crate::history::Key{client:crate::history::Client::Codex,id,log:Some(Path::new("2026/12/11").join(log))};
+    let launch=|state:&Path|->Result<Guard>{Ok(Guard(std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact","host::tests::serve_fixture","--nocapture"])
+        .env("MAID_TEST_PIPE_STATE",state).env("CODEX_HOME",&home).env("MAID_TEST_RESUME_SHELL","1").spawn()?))};
+    let mut server_a=launch(&first)?;let mut server_b=launch(&second)?;
+    let a=ready(&first);let b=ready(&second);
+    let gate=std::sync::Barrier::new(2);
+    let (a_result,b_result)=std::thread::scope(|scope|{
+        let start=scope.spawn(||{gate.wait();a.resume(&project,&key,16,68)});
+        gate.wait();
+        let b=b.resume(&project,&key,16,68);
+        (start.join().unwrap(),b)
+    });
+    let (winner,loser,session,denial)=match (a_result,b_result){
+        (Ok(session),Err(denial))=>(&a,&b,session,denial),
+        (Err(denial),Ok(session))=>(&b,&a,session,denial),
+        other=>panic!("Expected exactly one launch, got {other:?}"),
+    };
+    assert!(denial.to_string().contains("another MAID host"));
+    let root=home.join("sessions").canonicalize()?;
+    assert!(resume_is_managed(&key,&root)?);
+    assert!(loser.list()?.is_empty());
+    assert_eq!(winner.resume(&project,&key,16,68)?.id,session.id);
+    assert!(!resume_is_managed(&crate::history::Key{client:crate::history::Client::Agy,..key.clone()},&root)?);
+    assert!(!resume_is_managed(&key,&project.canonicalize()?)?);
+
+    winner.acquire(&session.id)?;
+    winner.input(&session.id,b"start \"\" /b \"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -Command \"Write-Output CHILD-READY; Start-Sleep -Seconds 4\"\r")?;
+    let end=Instant::now()+Duration::from_secs(8);
+    loop{
+        let shot=winner.snapshot(&session.id,0)?;
+        let mut parser=vt100::Parser::new(shot.rows,shot.cols,0);
+        parser.process(&shot.data);
+        let output=parser.screen().contents();
+        if output.lines().any(|line|line.trim_end().ends_with("CHILD-READY")){break}
+        ensure!(Instant::now()<end,"fixture descendant did not start: {output:?}");
+        thread::sleep(Duration::from_millis(25));
+    }
+    winner.input(&session.id,b"exit\r")?;
+    winner.release(&session.id)?;
+    let end=Instant::now()+Duration::from_secs(2);
+    while winner.list()?[0].alive{
+        ensure!(Instant::now()<end,"fixture root should exit before its descendant");
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(winner.upgrade_blockers()?.get(&session.id),Some(&UpgradeBlocker::ChildStillRunning));
+    assert!(resume_is_managed(&key,&root)?);
+    let winner_state=if std::ptr::eq(winner,&a){&first}else{&second};
+    assert!(!winner.retire_if_safe(winner_state,&winner.list()?)?);
+    let end=Instant::now()+Duration::from_secs(5);
+    while resume_is_managed(&key,&root)?{
+        ensure!(Instant::now()<end,"normal exit did not release the reservation");
+        thread::sleep(Duration::from_millis(25));
+    }
+    let next=loser.resume(&project,&key,16,68)?;
+    assert_ne!(next.id,session.id);
+    loser.close(&next.id)?;
+    assert!(!resume_is_managed(&key,&root)?);
+    a.stop_if_idle()?;b.stop_if_idle()?;
+    assert!(server_a.0.wait()?.success() && server_b.0.wait()?.success());
     Ok(())
  }
  #[test] fn serve_fixture(){if let Some(p)=std::env::var_os("MAID_TEST_PIPE_STATE"){serve(Path::new(&p)).unwrap();}}
@@ -1486,7 +1630,11 @@ mod tests {
             [&row.id],|r|r.get(0))?;
         assert_eq!(status,"closing","the identity must be durable before the client quits");
     }
-    assert!(watcher.retire_if_safe(&state,&watcher.list()?)?);
+    let deadline=Instant::now()+Duration::from_secs(5);
+    while !watcher.retire_if_safe(&state,&watcher.list()?)?{
+        ensure!(Instant::now()<deadline,"The exited client's process tree did not settle");
+        thread::sleep(Duration::from_millis(30));
+    }
     assert!(old.0.wait()?.success());
     let rows=crate::upgrade::pending(&db,HOST_BUILD)?;
     assert_eq!(rows.len(),1);
@@ -1605,14 +1753,18 @@ mod tests {
     session.input(if cfg!(windows){b"exit\r"}else{b"exit\n"})?;
     let info=Info{id:"dead-lease".into(),cwd:state.to_string_lossy().into_owned(),kind:"codex".into(),name:"Codex".into(),secretary:false,alive:false,receive_left:0};
     let mut hub=Hub{db:Some(db),..Default::default()};
-    hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default()});
+    hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default(),resume_claim:None});
     let deadline=Instant::now()+Duration::from_secs(2);
     while hub.entries["dead-lease"].session.alive() && Instant::now()<deadline {thread::sleep(Duration::from_millis(10));}
     assert!(!hub.entries["dead-lease"].session.alive());
     assert_eq!(hub.upgrade_blockers()?.get("dead-lease"),Some(&UpgradeBlocker::InputHeld));
     assert!(!hub.can_stop_if_idle()?);
     hub.entries.get_mut("dead-lease").unwrap().writer=None;
-    assert!(hub.can_stop_if_idle()?);
+    let deadline=Instant::now()+Duration::from_secs(3);
+    while !hub.can_stop_if_idle()?{
+        ensure!(Instant::now()<deadline,"the exited shell's process tree did not settle");
+        thread::sleep(Duration::from_millis(20));
+    }
     Ok(())
  }
  #[test]
