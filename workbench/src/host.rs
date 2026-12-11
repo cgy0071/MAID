@@ -23,7 +23,7 @@ pub struct Snapshot{
     #[serde(default)] pub mouse_mode:bool,
     #[serde(default)] pub max_scroll:Option<usize>,
 }
-struct Entry{grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit}
+struct Entry{grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit}
 
 #[derive(Default)]
 struct UpgradeQuit {
@@ -412,14 +412,14 @@ impl Hub{
     #[cfg(test)]
     if history.is_some() && std::env::var_os("MAID_TEST_RESUME_SHELL").is_some() {
         let session = Session::spawn(Path::new(&info.cwd), rows, cols)?;
-        return Ok(Entry { grant:None, token, info, session, writer:None, history, color, quit:Default::default() });
+        return Ok(Entry { grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default() });
     }
     let session = Session::spawn_with_args(Path::new(&info.cwd), &info.kind, rows, cols, color,
         &[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),
           ("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],
         args.as_ref().map_or(&[][..], |a| a.as_slice()))?;
     let grant = (info.kind=="shell").then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
-    Ok(Entry { grant, token, info, session, writer:None, history, color, quit:Default::default() })
+    Ok(Entry { grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default() })
  }
  fn restore_upgrade(&mut self, mut validate: impl FnMut(&crate::upgrade::Checkpoint) -> Result<()>) -> Result<()> {
     // Called only by the process owning the first pipe instance. Never replay
@@ -670,26 +670,43 @@ impl Hub{
     e.quit.touched = true;
     e.session.input(&b)?;Ok(Value::Null)}
  "resize"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Size belongs to another window");let (r,c)=dims(&v)?;e.session.resize(r,c)?;Ok(Value::Null)}
+ "fit-view"=>{
+    let typing=e.writer==Some(conn);
+    if !e.session.alive() || e.quit.in_progress() || e.session.submitting()
+        || (!typing && (e.writer.is_some() || e.view_owner.is_some_and(|owner|owner!=conn))) {
+        return Ok(json!(false));
+    }
+    let (mut rows,mut cols)=dims(&v)?;
+    let (old_rows,old_cols)=e.session.parser.lock().map_err(|_|anyhow!(TERMINAL_UNAVAILABLE))?.screen().size();
+    // ConPTY can truncate old rows on shrink. A read-only viewer can grow the
+    // grid but fits smaller viewports locally, keeping the shared history intact.
+    if !typing { rows=rows.max(old_rows);cols=cols.max(old_cols); }
+    e.session.resize(rows,cols)?;
+    e.view_owner=Some(conn);
+    Ok(json!(true))
+ }
+ "release-view"=>{if e.view_owner==Some(conn){e.view_owner=None;}Ok(Value::Null)}
  _=>bail!("Unknown host operation")}}}}
- fn detach(&mut self,id:u64){for e in self.entries.values_mut(){if e.writer==Some(id){e.writer=None;}}}
+ fn detach(&mut self,id:u64){for e in self.entries.values_mut(){if e.writer==Some(id){e.writer=None;}if e.view_owner==Some(id){e.view_owner=None;}}}
 }
 
 const BUILD:&str=env!("MAID_BUILD");
 const HOST_BUILD:&str=env!("MAID_HOST_BUILD");
-pub struct Host{ pipe:Mutex<File>, pub(crate) skew:bool, legacy_protocol:bool, upgrade_protocol:bool, can_replace:bool }
+pub struct Host{ pipe:Mutex<File>, pub(crate) skew:bool, legacy_protocol:bool, upgrade_protocol:bool, pub(crate) view_resize:bool, can_replace:bool }
 const SKEW_NOTE:&str="Update ready. The previous host can switch only after conversations, input leases, and unfinished tasks are clear.";
 impl Host { pub fn warning(&self)->Option<&'static str>{self.skew.then_some(if self.can_replace {SKEW_NOTE} else {"This frontend is older than the background host. Reopen MAID with the current installation."})} }
 impl Host{
- #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{skew:false,legacy_protocol:false,upgrade_protocol:false,can_replace:true,pipe:Mutex::new(File::open(std::env::current_exe().unwrap()).unwrap())}}
+ #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:true,can_replace:true,pipe:Mutex::new(File::open(std::env::current_exe().unwrap()).unwrap())}}
  // The pipe identifies the state directory, not protocol compatibility.
  pub(crate) fn negotiated_existing(state:&Path)->Result<Self>{Self::negotiated(pipe::open(&pipe::name(state)?)?)}
  fn negotiated(f:File)->Result<Self>{
-    let mut host=Self{skew:false,legacy_protocol:false,upgrade_protocol:false,can_replace:true,pipe:Mutex::new(f)};
+    let mut host=Self{skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:false,can_replace:true,pipe:Mutex::new(f)};
     let hello=host.rpc(json!({"op":"hello","protocol":1})).context("Session host handshake failed")?;
     ensure!(hello["service"]=="maid.sessions" && hello["protocol"]==1 && hello["ready"]==true,
         "Incompatible session host; existing conversations were left open");
     host.legacy_protocol=hello["host_build"].as_str().is_none();
     host.upgrade_protocol=hello["upgrade_resume"]==1;
+    host.view_resize=hello["view_resize"]==true;
     host.can_replace=hello["version"].as_str().and_then(crate::update::version)
         .zip(crate::update::version(env!("CARGO_PKG_VERSION"))).is_some_and(|(running,current)| running<=current);
     // A package version alone cannot identify the background-host build. Old
@@ -812,6 +829,8 @@ impl Host{
     Ok(())
  }
  pub fn resize(&self,id:&str,rows:u16,cols:u16)->Result<()>{self.rpc(json!({"op":"resize","id":id,"rows":rows,"cols":cols}))?;Ok(())}
+ pub fn fit_view(&self,id:&str,rows:u16,cols:u16)->Result<bool>{Ok(self.rpc(json!({"op":"fit-view","id":id,"rows":rows,"cols":cols}))?==true)}
+ pub fn release_view(&self,id:&str)->Result<()>{self.rpc(json!({"op":"release-view","id":id}))?;Ok(())}
  pub fn snapshot(&self,id:&str,scroll:usize)->Result<Snapshot>{Ok(serde_json::from_value(self.rpc(json!({"op":"snapshot","id":id,"scroll":scroll}))?)?)}
  pub fn close(&self,id:&str)->Result<()>{self.rpc(json!({"op":"close","id":id}))?;Ok(())}
  pub fn stop_if_idle(&self)->Result<()>{self.rpc(json!({"op":"stop-if-idle"}))?;Ok(())}
@@ -887,12 +906,13 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  if v["op"]=="hello" {
     negotiated=v["protocol"]==1;
     let reply=if negotiated{
-        let hello=json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true,"build":reported_build(),"version":reported_version(),"host_build":reported_host_build(),"upgrade_resume":1}});
+        let hello=json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true,"build":reported_build(),"version":reported_version(),"host_build":reported_host_build(),"upgrade_resume":1,"view_resize":true}});
         #[cfg(test)]
         let hello=if std::env::var_os("MAID_OLD_PROTOCOL_FIXTURE").is_some(){
             let mut legacy=hello;
             legacy["ok"].as_object_mut().unwrap().remove("host_build");
             legacy["ok"].as_object_mut().unwrap().remove("upgrade_resume");
+            legacy["ok"].as_object_mut().unwrap().remove("view_resize");
             legacy
         }else{hello};
         hello
@@ -1443,7 +1463,7 @@ mod tests {
     session.input(if cfg!(windows){b"exit\r"}else{b"exit\n"})?;
     let info=Info{id:"dead-lease".into(),cwd:state.to_string_lossy().into_owned(),kind:"codex".into(),name:"Codex".into(),secretary:false,alive:false,receive_left:0};
     let mut hub=Hub{db:Some(db),..Default::default()};
-    hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),history:None,color:None,quit:Default::default()});
+    hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default()});
     let deadline=Instant::now()+Duration::from_secs(2);
     while hub.entries["dead-lease"].session.alive() && Instant::now()<deadline {thread::sleep(Duration::from_millis(10));}
     assert!(!hub.entries["dead-lease"].session.alive());
@@ -1504,7 +1524,48 @@ mod tests {
     let deadline=std::time::Instant::now()+Duration::from_secs(4);
     loop{if let Some(exit)=child.try_wait().unwrap(){assert!(exit.success());break}
        assert!(std::time::Instant::now()<deadline);thread::sleep(Duration::from_millis(20));}
- } #[test] fn shared_host_reconnect_lease_history_and_secretary(){
+ }
+ #[test]
+ fn read_only_resize_preserves_the_input_lease_and_releases_geometry_on_detach() -> Result<()> {
+    struct Guard(std::process::Child);
+    impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+    let dir=std::env::temp_dir();
+    let state=dir.join(format!("maid-view-size-{}",std::process::id()));
+    std::fs::create_dir_all(&state)?;
+    let mut server=Guard(fixture(&state,false));
+    let view=ready(&state);
+    let other=ready(&state);
+    assert!(view.view_resize);
+    let session=view.create(&dir,"shell",false,12,46)?;
+    let id=&session.id;
+    let size=|host:&Host|->Result<_>{let s=host.snapshot(id,0)?;Ok((s.rows,s.cols))};
+    assert!(view.fit_view(id,30,120)?);
+    assert_eq!(size(&view)?,(30,120));
+    assert!(view.input(id,b"x").is_err());
+    assert!(view.fit_view(id,17,42)?);
+    assert_eq!(size(&view)?,(30,120),"read-only fit never shrinks the child");
+    assert!(!other.fit_view(id,36,140)?);
+    other.acquire(id)?;
+    assert!(!view.fit_view(id,35,130)?);
+    assert!(other.fit_view(id,17,70)?,"the input owner overrides the view owner");
+    assert_eq!(size(&view)?,(17,70));
+    other.release(id)?;
+    assert!(!view.fit_view(id,30,120)?);
+    other.release_view(id)?;
+    assert!(view.fit_view(id,30,120)?);
+    drop(view);
+    let until=std::time::Instant::now()+Duration::from_secs(2);
+    while !other.fit_view(id,36,140)? {
+        ensure!(std::time::Instant::now()<until,"geometry was not released on detach");
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(size(&other)?,(36,140));
+    other.close(id)?;
+    other.stop_if_idle()?;
+    assert!(server.0.wait()?.success());
+    Ok(())
+ }
+ #[test] fn shared_host_reconnect_lease_history_and_secretary(){
  let state=std::env::temp_dir().join(format!("maid-host-contract-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
  std::fs::create_dir_all(&state).unwrap();let dir=std::env::temp_dir();
  struct Guard(std::process::Child);impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}

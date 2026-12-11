@@ -132,10 +132,18 @@ impl App {
         self.note.clear();
     }
     fn child_geometry(&self)->Option<(String,(u16,u16))>{
-        if !matches!(self.page,Page::Conversation) || !self.typing || self.scroll!=0{return None}
+        if !matches!(self.page,Page::Conversation){return None}
         let w=&self.wins[self.window()?];
         (w.alive && w.external.is_none() && !w.output_unavailable && !self.viewport.is_empty())
             .then(||(w.id.clone(),w.size))
+    }
+    fn should_fit_child(&self)->bool{
+        let Some((_,(rows,cols)))=self.child_geometry() else{return false};
+        let w=&self.wins[self.window().unwrap()];
+        if self.scroll!=0 || w.displayed_scroll!=0{return false}
+        let Some((old_rows,old_cols))=w.screen.as_ref().map(|p|p.screen().size()) else{return false};
+        if self.typing { (rows,cols)!=(old_rows,old_cols) }
+        else { self.host.view_resize && (rows>old_rows || cols>old_cols) }
     }
 }
 fn themed(enabled:bool,c:Color)->Style{if enabled{Style::default().fg(c)}else{Style::default()}}
@@ -1252,7 +1260,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             }
         }else{prev=None}
         std::thread::park_timeout(Duration::from_millis(75));}});
-    let mut retry_resize=Instant::now();let mut geometry=None;let mut observed_geometry=None;let mut settled_since=Instant::now();let mut a=App{upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
+    let mut retry_resize=Instant::now();let mut view_owner:Option<String>=None;let mut observed_geometry=None;let mut settled_since=Instant::now();let mut a=App{upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
 
     let mut dragging_divider=false;
     let mut pending=None; let mut dirty=true; let mut hit=(Rect::default(),Vec::new());
@@ -1280,23 +1288,20 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 drop(demand);snapshots.thread().unpark();
             }
         }
-        // Layout belongs to the frontend. ConPTY can repaint and discard rows
-        // during resize, so only the active writer resizes the child at the live edge.
+        // Follow the focused viewport, not the input toggle. While looking at
+        // history, keep rendering the cached grid and do not resize the PTY.
         let desired=a.child_geometry();
+        if view_owner.as_ref()!=desired.as_ref().map(|(id,_)|id){
+            if let Some(id)=view_owner.take(){let _=a.host.release_view(&id);}
+        }
         if observed_geometry!=desired{observed_geometry=desired.clone();settled_since=Instant::now();}
-        let same_session=geometry.as_ref().zip(desired.as_ref()).is_some_and(|(old,new):(&(String,(u16,u16)),_)|old.0==new.0);
-        // A second frontend may have chosen another size while it held input.
-        // Reconcile only a measured mismatch when we own input, not every
-        // time the lease changes. Rate-limit while a new snapshot is in flight.
-        let mismatch=desired.is_some() && a.window().is_some_and(|i|{
-            let w=&a.wins[i];
-            w.screen.as_ref().is_some_and(|p|p.screen().size()!=w.size)
-        });
-        if (geometry!=desired || mismatch) && (!same_session || settled_since.elapsed()>=Duration::from_millis(350)) && Instant::now()>=retry_resize{
-            if let Some((ref id,(r,c)))=desired{
-                if a.host.resize(id,r,c).is_ok(){geometry=desired;retry_resize=Instant::now()+Duration::from_millis(120);}
-                else{retry_resize=Instant::now()+Duration::from_millis(500);}
-            }else{geometry=None;}
+        if settled_since.elapsed()>=Duration::from_millis(350) && Instant::now()>=retry_resize && a.should_fit_child(){
+            if let Some((id,(r,c)))=desired{
+                let ok=if a.host.view_resize{
+                    if a.host.fit_view(&id,r,c).unwrap_or(false){view_owner=Some(id);true}else{false}
+                }else{a.host.resize(&id,r,c).is_ok()};
+                retry_resize=Instant::now()+Duration::from_millis(if ok{120}else{500});
+            }
         }
         let input=if let Some(e)=pending.take(){e}else{if !event::poll(Duration::from_millis(12))?{continue}event::read()?};
         if matches!(&input,Event::Mouse(m) if m.kind==MouseEventKind::Moved){continue}
@@ -1598,20 +1603,30 @@ mod tests{
         }
     }
     #[test]
-    fn only_a_typing_frontend_at_the_live_edge_resizes_the_child_terminal(){
+    fn focused_read_only_terminal_grows_without_input_and_preserves_history_when_narrowed(){
         let mut a=test_app();
-        let mut term=Terminal::new(TestBackend::new(120,24)).unwrap();
+        a.wins[0].screen=Some(vt100::Parser::new(16,46,0));
+        let mut term=Terminal::new(TestBackend::new(48,20)).unwrap();
         term.draw(|f|{draw(f,&mut a);}).unwrap();
-        assert!(a.child_geometry().is_none());
+        assert!(!a.should_fit_child(),"the tree preview must not resize a terminal");
         a.page=Page::Conversation;
-        term.backend_mut().resize(48,24);
+        term.backend_mut().resize(140,36);
         term.draw(|f|{draw(f,&mut a);}).unwrap();
-        assert_eq!(a.viewport.width,46);
-        assert!(a.child_geometry().is_none());
-        a.typing=true;
-        assert_eq!(a.child_geometry(),Some(("test".into(),(a.viewport.height,46))));
+        assert!(a.viewport.width>46 && a.viewport.height>16);
+        assert!(!a.typing && a.should_fit_child());
         a.scroll=3;
-        assert!(a.child_geometry().is_none());
+        assert!(!a.should_fit_child());
+        a.scroll=0;
+        a.wins[0].displayed_scroll=3;
+        assert!(!a.should_fit_child(),"wait for the live snapshot");
+        a.wins[0].displayed_scroll=0;
+        a.wins[0].screen=Some(vt100::Parser::new(a.viewport.height,a.viewport.width,0));
+        assert!(!a.should_fit_child(),"do not resize a fitting terminal");
+        term.backend_mut().resize(48,20);
+        term.draw(|f|{draw(f,&mut a);}).unwrap();
+        assert!(!a.should_fit_child(),"reflow locally rather than shrink the PTY in read only");
+        a.typing=true;
+        assert!(a.should_fit_child(),"the input owner can shrink the PTY");
     }
     #[test]
     fn unavailable_terminal_labels_the_cached_frame_and_blocks_input(){
