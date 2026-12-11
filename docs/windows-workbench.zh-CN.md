@@ -42,7 +42,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 **按需使用 Python：**学习、检索和 AWO 工作流仍见仓库内的 docs/setup.zh-CN.md。若要从工作台命令调用，分别以 MAID_PYTHON 和 MAID_CLI_SCRIPT 指定 Python 与仓库 maid.py 的绝对路径；证据工作流以 MAID_AWO_ROOT 指定 AWO v1.3.0，PDF 学习另需 pypdf。工作台不会替你安装客户端或登录账号。
 
-从源码构建：在带 Rust stable MSVC 与 Visual Studio C++ 构建工具的 Windows x64 上，进入 workbench 目录运行 `cargo test --locked` 和 `cargo build --release --locked`。
+从源码构建：在带 Rust stable MSVC 与 Visual Studio C++ 构建工具的 Windows x64 上，进入 workbench 目录运行 `cargo test --locked` 和 `cargo build --release --locked`。发布时从仓库根目录运行 `python tools/package_windows.py`，脚本会重新构建并重映射本机路径，然后生成含许可证和校验值的 ZIP。
 
 ## 复查一条未收到回执的任务
 

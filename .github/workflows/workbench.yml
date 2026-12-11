@@ -9,8 +9,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --locked
         working-directory: workbench
-      - run: cargo build --release --locked
-        working-directory: workbench
       - run: python tools/package_windows.py
       - name: Verify the extracted portable executable
         shell: pwsh

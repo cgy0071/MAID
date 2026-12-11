@@ -42,7 +42,7 @@ For a separate sample workspace use `maid --demo`. It keeps its sample projects 
 
 **Optional workflows.** The Python tools remain in the repository. For study, request and other workflow commands, follow docs/setup.md in the repository. To forward these commands from the native executable, set MAID_PYTHON and MAID_CLI_SCRIPT to the absolute paths of your Python executable and this checkout's maid.py. For the v1.3 evidence workflow set MAID_AWO_ROOT to an AWO v1.3.0 checkout; PDF study also needs pypdf. The native workbench does not install these components or sign you into AI clients.
 
-**Build from source.** In workbench/ on Windows x64 with Rust stable MSVC and the Visual Studio C++ build tools, run `cargo test --locked` and `cargo build --release --locked`. The executable is target/release/maid.exe. Run tools/package_windows.py (from the repository root) with a build-time Python interpreter to assemble a release ZIP with notices and checksum.
+**Build from source.** In workbench/ on Windows x64 with Rust stable MSVC and the Visual Studio C++ build tools, run `cargo test --locked` and `cargo build --release --locked`. The executable is target/release/maid.exe. From the repository root, run python tools/package_windows.py to build the release with remapped paths and assemble the ZIP with license notices and a checksum.
 
 ## Checking a pending receipt
 
