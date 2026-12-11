@@ -188,15 +188,16 @@ fn empty_dispatch_prompt(kind: &str, screen: &vt100::Screen) -> bool {
                 && prompt_hint(kind, &lines).is_none()
         }
         "agy" => {
-            let lines = visible_prompt_lines(screen, 20);
-            let Some(index) = lines.iter().rposition(|row| row.trim_start().starts_with('>')) else { return false; };
-            idle_composer(kind, &lines[index])
-                && lines[index + 1..].iter().all(|row| {
+            let lines = visible_prompt_lines(screen, usize::MAX);
+            let recent = &lines[lines.len().saturating_sub(20)..];
+            let Some(index) = recent.iter().rposition(|row| row.trim_start().starts_with('>')) else { return false; };
+            idle_composer(kind, &recent[index])
+                && recent[index + 1..].iter().all(|row| {
                     let row = row.trim();
                     row.starts_with("? for shortcuts") || row.starts_with("auto \u{00b7}")
                         || row.starts_with("plan \u{00b7}") || row.starts_with("accept edits \u{00b7}")
                 })
-                && !lines.iter().any(|line| {
+                && !recent.iter().any(|line| {
                     let line = line.trim().to_ascii_lowercase();
                     line.starts_with("working (") || line.contains("esc to interrupt")
                 })
@@ -385,12 +386,38 @@ fn agy_eligibility_error(rows: &[String]) -> bool {
     false
 }
 
+fn agy_onboarding_hint(rows: &[String]) -> Option<&'static str> {
+    // First-run pages can fill the entire terminal with a theme preview or
+    // policy text. Require both an on-screen heading and its matching affordance.
+    let rows = rows.iter().rposition(|row| idle_composer("agy", row))
+        .map_or(rows, |index| &rows[index + 1..]);
+    for (index, row) in rows.iter().enumerate().rev() {
+        let heading = row.trim();
+        if heading == "Terms of Service & Data Use"
+            && rows[index + 1..].iter().any(|line| line.contains("Privacy Policy:")
+                || line.contains("I agree to help improve Antigravity CLI")) {
+            return Some("agy_data_consent");
+        }
+        if heading.starts_with("Choose your color scheme:")
+            && rows[..index].iter().any(|line| line.trim() == "Welcome to Antigravity CLI!")
+            && rows[index + 1..].iter().any(|line| clean_menu_row(line).starts_with("terminal")) {
+            return Some("agy_theme_setup");
+        }
+    }
+    None
+}
+
 // Observations only: never advance the ledger or authorize an action from screen text.
 fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
-    prompt_hint(kind, &visible_prompt_lines(screen, 20))
+    let limit = if kind == "agy" { usize::MAX } else { 20 };
+    prompt_hint(kind, &visible_prompt_lines(screen, limit))
 }
 
 fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
+    if kind == "agy" {
+        if let Some(hint) = agy_onboarding_hint(rows) { return Some(hint); }
+    }
+    let rows = &rows[rows.len().saturating_sub(20)..];
     if let Some(hint) = startup_hint(kind, rows) { return Some(hint); }
     let tail = rows.iter().rev().collect::<Vec<_>>();
     let has=|needle:&str| tail.iter().any(|s|s.to_ascii_lowercase().contains(needle));
@@ -423,7 +450,8 @@ fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
 }
 pub(crate) fn client_blocks_submission(kind: &str, screen: &vt100::Screen) -> bool {
     matches!(target_hint(kind, screen),
-        Some("project_trust" | "update_available" | "approval_prompt" | "agy_eligibility_failed"))
+        Some("project_trust" | "update_available" | "approval_prompt" |
+             "agy_eligibility_failed" | "agy_theme_setup" | "agy_data_consent"))
 }
 
 #[cfg(test)]
@@ -485,6 +513,23 @@ fn agy_eligibility_failure_survives_return_to_empty_prompt() {
     }
     assert_eq!(target_hint_fixture("agy", "Please explain why eligibility check failed.\n>"), None);
     assert_eq!(target_hint_fixture("agy", "Error: Eligibility chec\nk failed\n>"), None);
+}
+
+#[test]
+fn agy_first_run_decisions_hold_delivery_even_above_the_recent_tail() {
+    let tail = "Preview\r\n".repeat(22);
+    for (frame, hint) in [
+        ("Welcome to Antigravity CLI!\r\nChoose your color scheme:  \u{256d}\u{2500}\u{2500}\r\n> terminal\r\nlight", "agy_theme_setup"),
+        ("Terms of Service & Data Use\r\n> [x] Yes, I agree to help improve Antigravity CLI\r\nPrivacy Policy: example", "agy_data_consent"),
+    ] {
+        let mut parser = vt100::Parser::new(32, 64, 0);
+        parser.process(format!("{frame}\r\n{tail}").as_bytes());
+        assert_eq!(target_hint("agy", parser.screen()), Some(hint));
+        assert!(client_blocks_submission("agy", parser.screen()));
+        parser.process(b"> Auto mode: edits & safe commands auto-approved\r\n? for shortcuts");
+        assert_eq!(target_hint("agy", parser.screen()), None);
+        assert!(empty_dispatch_prompt("agy", parser.screen()));
+    }
 }
 
 #[test]
@@ -814,7 +859,8 @@ impl Hub{
      if let Some(h)=hint {
          let waiting = matches!(h, "waiting_for_editor" | "waiting_for_prompt");
          if (t["status"] == "sent" && !waiting) ||
-             (t["status"] == "queued" && (waiting || matches!(h, "project_trust" | "update_available" | "agy_eligibility_failed" | "approval_prompt"))) {
+             (t["status"] == "queued" && (waiting || matches!(h, "project_trust" | "update_available" |
+                 "agy_eligibility_failed" | "approval_prompt" | "agy_theme_setup" | "agy_data_consent"))) {
              t["target_hint"] = json!(h);
          }
      }

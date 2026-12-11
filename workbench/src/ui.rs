@@ -674,6 +674,10 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     let dst=destination(a,t["to"].as_str().unwrap_or(""));
                     format!("Queued: resolve project trust in {dst}, then choose Allow next task.")
                 },
+                Some("queued") if t["target_hint"]=="agy_theme_setup"=>format!(
+                    "Queued: choose a color scheme in {}, then allow delivery.",destination(a,t["to"].as_str().unwrap_or(""))),
+                Some("queued") if t["target_hint"]=="agy_data_consent"=>format!(
+                    "Queued: review the data-use choice in {} before allowing delivery.",destination(a,t["to"].as_str().unwrap_or(""))),
                 Some("queued")=>{let dst=destination(a,t["to"].as_str().unwrap_or(""));
                     if t["target_hint"]=="previous_receipt"{format!("Queued for {dst}: waiting for the previous task's receipt.")}
                     else if t["target_hint"]=="approval_prompt"{format!("Queued for {dst}: resolve the current client approval before delivery.")}
