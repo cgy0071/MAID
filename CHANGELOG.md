@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.6.0-rc.2 - Development
+
+- Linked Herdr agents: compose a message, then explicitly submit it with Alt+S.
+- During development use 0.x.y. Increment y for fixes and x for new features, resetting y to zero. Reserve 1.x for an explicit stable milestone. The existing v1.0.0 tag is historical.
+
 ## v1.0.0 - Multi-project workbench
 
 - Press / from Home or a read-only conversation to switch projects. Alt+I opens the inbox and Alt+J opens recent tasks. Esc restores the previous conversation.

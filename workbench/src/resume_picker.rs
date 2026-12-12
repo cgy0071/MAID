@@ -140,7 +140,7 @@ impl Picker {
     pub(super) fn draw(&self, f: &mut Frame, r: Rect, color: bool, buttons: &mut Vec<(Rect, Click)>) {
         if r.is_empty() { return; }
         let mut x = r.x;
-        for (section, label) in [(Section::Resume, "[Resume]"), (Section::External, "[External read-only]")] {
+        for (section, label) in [(Section::Resume, "[Resume]"), (Section::External, "[External]")] {
             let label = if section == Section::External && r.width < 31 { "[Read-only]" } else { label };
             let width = label.len() as u16;
             if x + width > r.right() { break; }
@@ -154,7 +154,7 @@ impl Picker {
         let mut y = r.y + 1;
         let description = match self.section {
             Section::Resume => "Enter resumes a saved chat. / Search titles.",
-            Section::External => "View an existing window. Type in its original terminal.",
+            Section::External => "Link a window. Reply to idle Herdr agents; other windows are read only.",
         };
         let mut paragraph = |msg: &str, color_value: Color, y: &mut u16| {
             let text = Paragraph::new(msg).wrap(Wrap { trim: true }).style(themed(color, color_value));
@@ -200,7 +200,7 @@ impl Picker {
                 }
                 Section::External => {
                     let row = &self.external.as_ref().unwrap().as_ref().unwrap()[index];
-                    (format!("{} | {}", if row.claimed { "Linked" } else { "Available" }, row.status), row.name.as_str())
+                    (format!("{} | {} | {}", if row.source=="herdr" && !row.name.eq_ignore_ascii_case("shell") {"Chat"}else{"View"}, if row.claimed { "Linked" } else { "Available" }, row.status), row.name.as_str())
                 }
             };
             let line = Line::from(vec![Span::raw(if index == self.selected { "> " } else { "  " }),

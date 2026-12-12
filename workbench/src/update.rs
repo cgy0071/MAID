@@ -20,9 +20,16 @@ pub(crate) fn build_version(value: &str) -> Option<([u32;3], bool, u32)> {
     Some((version(value)?, true, 0))
 }
 
+// The historical 1.0.0 build shipped between 0.5.10 and 0.6.0-rc.1.
+pub(crate) fn release_order(value: &str) -> Option<([u32;3], bool, u32)> {
+    if value == "1.0.0" { return Some(([0,5,u32::MAX], true, 0)); }
+    build_version(value)
+}
+
 fn newer_tag(location: &str, current: &str) -> Option<String> {
     let tag = location.trim().strip_prefix("https://github.com/cgy0071/MAID/releases/tag/v")?;
-    ((version(tag)?, true, 0) > build_version(current)?).then(|| tag.to_owned())
+    version(tag)?;
+    (release_order(tag)? > release_order(current)?).then(|| tag.to_owned())
 }
 
 pub fn available() -> Option<String> {
@@ -41,6 +48,12 @@ pub fn available() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn development_line_follows_historical_release() {
+        assert!(release_order("0.5.10") < release_order("1.0.0"));
+        assert!(release_order("1.0.0") < release_order("0.6.0-rc.1"));
+        assert!(newer_tag("https://github.com/cgy0071/MAID/releases/tag/v1.0.0", "0.6.0").is_none());
+    }
     #[test]
     fn candidates_upgrade_in_numeric_order_before_stable() {
         assert!(build_version("1.0.0-rc.2").unwrap() < build_version("1.0.0-rc.10").unwrap());

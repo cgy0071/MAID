@@ -1147,8 +1147,8 @@ impl Host{
     host.upgrade_protocol=hello["upgrade_resume"]==1;
     host.view_resize=hello["view_resize"]==true;
     host.receipt_review=hello["receipt_review"]==true;
-    host.can_replace=hello["version"].as_str().and_then(crate::update::build_version)
-        .zip(crate::update::build_version(env!("CARGO_PKG_VERSION"))).is_some_and(|(running,current)| running<=current);
+    host.can_replace=hello["version"].as_str().and_then(crate::update::release_order)
+        .zip(crate::update::release_order(env!("CARGO_PKG_VERSION"))).is_some_and(|(running,current)| running<=current);
     // A package version alone cannot identify the background-host build. Old
     // binaries from the same semver release are still potentially different.
     host.skew=hello["host_build"].as_str().map_or(true,|build|build!=HOST_BUILD);

@@ -1,7 +1,31 @@
-//! External windows are opt-in read-only snapshots; no terminal commands, process enumeration,
+//! External windows default to snapshots. Only explicit Herdr agent replies allow writes; no raw keys
 //! or arbitrary transcript paths. A live adapter exports an atomically replaced project-scoped
 //! snapshot. Historical Python host sessions supply metadata only.
 mod live;
+
+pub fn can_reply(r:&Row)->bool{
+    r.claimed && r.source=="herdr" &&
+        serde_json::from_str::<(String,String,Option<String>)>(&r.instance)
+            .is_ok_and(|(terminal,agent,_)| text_ok(&terminal) && text_ok(&agent) && !agent.eq_ignore_ascii_case("shell"))
+}
+pub fn reply(state:&Path,r:&Row,message:&str,expected:&str)->Result<()> {
+    let exe=live::sources(state)?.herdr.context("Herdr disabled")?;
+    let mut db=Connection::open_with_flags(state.join("external-bindings.sqlite3"),OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    ensure!(stored(&tx,r)?.as_ref()==Some(&r.instance),"Binding changed");
+    ensure!(!expected.trim().is_empty() && live::checked_read(r,|args|live::command(&exe,args))? == expected,
+            "Output changed. Check the chat and reopen Reply.");
+    checked_prompt(r,message,|args|live::command(&exe,args))
+}
+
+fn checked_prompt(r:&Row,message:&str,mut run:impl FnMut(&[&str])->Result<Vec<u8>>)->Result<()>{
+    ensure!(can_reply(r) && !message.starts_with('-') && !message.trim().is_empty() && message.len()<=8192 && !message.chars().any(|c|c.is_control() && c!='\n'),"Invalid reply or target");
+    let list=run(&["pane","list"])?;
+    let current=live::panes(&r.project,&list)?.into_iter().find(|v|v.row.id==r.id && v.row.instance==r.instance).context("Window changed. Reopen it.")?;
+    ensure!(matches!(current.row.status.as_str(),"idle"|"done"),"Agent not idle. Check Herdr.");
+    run(&["agent","prompt",&r.id,message]).map_err(|_|anyhow::anyhow!("Delivery uncertain. Check Herdr before retrying."))?;
+    Ok(())
+}
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -145,6 +169,40 @@ pub fn active_history(state: &Path, project: &Path, key: &crate::history::Key) -
 use super::*;
 use serde_json::json;
 fn temp()->Result<PathBuf>{static NEXT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);let s=std::env::temp_dir().join(format!("maid-ext-{}-{}-{}",std::process::id(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));fs::create_dir(&s)?;Ok(s)}
+#[test]
+fn reply_only_submits_once_to_matching_idle_agent()->Result<()>{
+    let root=temp()?.canonicalize()?;
+    let list=|terminal:&str,status:&str|json!({"result":{"panes":[{
+        "cwd":root,"agent":"codex","terminal_id":terminal,"pane_id":"w1:p1","agent_status":status
+    }]}}).to_string().into_bytes();
+    let mut row=live::panes(&root,&list("one","idle"))?.remove(0).row;
+    row.claimed=true;
+    row.name="Reviewer".into(); // Saved display labels are independent of the bound client.
+    let mut shell=row.clone();
+    shell.instance=serde_json::to_string(&("one","Shell",None::<String>))?;
+    assert!(!can_reply(&shell));
+    checked_prompt(&row,"hello",|args|{
+        if args==["pane","list"] {return Ok(list("one","done"))}
+        assert_eq!(args,["agent","prompt","w1:p1","hello"]);
+        Ok(vec![])
+    })?;
+    for (terminal,status) in [("two","idle"),("one","working"),("one","blocked"),("one","unknown")]{
+        assert!(checked_prompt(&row,"hello",|args|{
+            assert_eq!(args,["pane","list"]);Ok(list(terminal,status))
+        }).is_err());
+    }
+    let mut sends=0;
+    let result=checked_prompt(&row,"hello",|args|{
+        if args==["pane","list"] {return Ok(list("one","idle"))}
+        assert_eq!(args,["agent","prompt","w1:p1","hello"]);
+        sends+=1;anyhow::bail!("lost response")
+    });
+    assert!(result.is_err());assert_eq!(sends,1);
+    row.claimed=false;
+    assert!(checked_prompt(&row,"no",|_|panic!()).is_err());
+    fs::remove_dir(root)?;
+    Ok(())
+}
 #[test] fn fake_transport_refuses_recycled_pane_and_keeps_unbind_safe()->Result<()>{
  let state=temp()?;let p=state.join("alpha");let q=state.join("beta");fs::create_dir(&p)?;fs::create_dir(&q)?;
  let source=|instance:&str,output:&str|{

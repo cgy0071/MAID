@@ -32,7 +32,7 @@ pub(super) fn panes(scope:&Path,data:&[u8])->Result<Vec<Record>>{
  let agent=p["agent"].as_str().filter(|s|text_ok(s)).unwrap_or("Shell");let sess=&p["agent_session"];
  let resume=if sess["kind"]=="id" && sess["agent"]==agent {sess["value"].as_str().filter(|s|text_ok(s))}else{None};
  let instance=serde_json::to_string(&(terminal,agent,resume))?;
- let status=match p["agent_status"].as_str(){Some(x@("working"|"running"|"idle"|"exited"))=>x,_=>"unknown"};
+ let status=match p["agent_status"].as_str(){Some(x@("working"|"running"|"idle"|"done"|"exited"))=>x,_=>"unknown"};
  result.push(Record{row:Row{project:scope.into(),source:"herdr".into(),id:id.into(),instance,name:agent.into(),status:status.into(),claimed:false},preview:String::new()});
  }Ok(result)
 }
