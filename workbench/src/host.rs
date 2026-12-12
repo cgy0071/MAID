@@ -381,6 +381,9 @@ fn startup_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
             || row.strip_prefix("update available").is_some_and(|rest|
                 rest.trim_start_matches(['!', ':', ' ']).starts_with(|c: char| c.is_ascii_digit())),
             &["1. update now", "2. skip"]) => Some("update_available"),
+        "claude" if text.last().is_some_and(|line| line.starts_with("enter to confirm") && line.contains("esc to cancel"))
+            && text.iter().any(|line| line=="no, exit")
+            && text.iter().any(|line| line=="yes, i trust this folder") => Some("project_trust"),
         "agy" if menu(|row| row == "do you trust the contents of this project?",
             &["yes, i trust this folder"]) => Some("project_trust"),
         "pi" if menu(|row| row == "trust project folder?",
@@ -533,6 +536,7 @@ fn target_hint_fixture(kind: &str, rows: &str) -> Option<&'static str> {
 #[test]
 fn startup_menu_requires_current_ordered_visible_choices() {
     let cases = [
+        ("claude","\u{276f} No, exit\nYes, I trust this folder\nEnter to confirm \u{b7} Esc to cancel", "Normal message", "project_trust"),
         ("codex", "\u{2728} Update available! 0.100.0 -> 0.101.0\n\u{203a} 1. Update now (runs npm install)\n2. Skip\n3. Skip until next version",
             "\u{203a} Ask Codex to do anything", "update_available"),
         ("agy", "Do you trust the contents of this project?\n> Yes, I trust this folder",
@@ -866,7 +870,7 @@ impl Hub{
                 now.saturating_duration_since(sent) < Duration::from_secs(1) ||
                 e.session.generation.load(Ordering::Relaxed) == generation) { continue; }
             let kind = e.info.kind.as_str();
-            let checks_startup = matches!(kind, "codex" | "agy" | "pi");
+            let checks_startup = matches!(kind, "codex" | "agy" | "pi" | "claude");
             if checks_startup || needs_empty_dispatch_prompt(kind) {
                 let Ok(parser) = e.session.parser.try_lock() else { continue };
                 let screen = parser.screen();
@@ -936,7 +940,7 @@ impl Hub{
          t["receiving"]=json!(true);
      }
      let kind = e.info.kind.as_str();
-     if !matches!(kind, "shell" | "codex" | "agy" | "pi" | "opencode" | "dsh") { continue; }
+     if !matches!(kind, "shell" | "codex" | "claude" | "agy" | "pi" | "opencode" | "dsh") { continue; }
      let hint=*hints.entry(&e.info.id).or_insert_with(||{
          let parser=e.session.parser.try_lock().ok()?;
          let screen = parser.screen();
@@ -978,7 +982,7 @@ impl Hub{
  ensure!(e.delivery.is_none(),"The previous task is still submitting. Try again shortly.");
  ensure!(!e.quit.in_progress(), "Conversation is saving for the upgrade");
  e.quit.touched = true;
- if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi") {
+ if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi"|"claude") {
      let p=e.session.parser.lock().map_err(|_|anyhow!("Target screen unavailable"))?;
      if let Some(h)=startup_hint(&e.info.kind, &visible_prompt_lines(p.screen(), 8)) {
          e.grant=None;
@@ -1717,6 +1721,7 @@ mod tests {
     };
     h.op(1,json!({"op":"receive-stop","id":dst}))?;
     for (kind, dialog, hint, cols) in [
+        ("claude","\u{276f} No, exit\r\nYes, I trust this folder\r\nEnter to confirm \u{b7} Esc to cancel","project_trust",84),
         ("codex","Update available!\r\n1. Update now\r\n2. Skip","update_available",120),
         ("agy","Do you trust the contents of this project?\r\nYes, I trust this folder","project_trust",30),
     ] {
