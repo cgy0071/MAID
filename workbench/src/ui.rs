@@ -45,7 +45,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Keyboard,Reply,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -116,9 +116,7 @@ impl ViewportPan {
         }
     }
 }
-#[path="reply_panel.rs"] mod reply_panel;
-#[path="linked_keys.rs"] mod linked_keys;
-struct App { keyboard:Option<linked_keys::Control>, reply:Option<reply_panel::Panel>, layout:workspace::Layout, hub:center::Hub, upgrade_blockers:std::collections::BTreeMap<String, UpgradeBlocker>, available:Option<String>, sidebar_width:Option<u16>, carets:[usize;5], picker_area:Rect, viewport:Rect, project_area:Rect, compact:bool, launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, cancel_focus:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, pan:ViewportPan, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
+struct App { layout:workspace::Layout, hub:center::Hub, upgrade_blockers:std::collections::BTreeMap<String, UpgradeBlocker>, available:Option<String>, sidebar_width:Option<u16>, carets:[usize;5], picker_area:Rect, viewport:Rect, project_area:Rect, compact:bool, launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, cancel_focus:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, pan:ViewportPan, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
 impl App {
     fn tree(&self)->Vec<Node> {
         let mut v=vec![Node::Secretary];
@@ -619,9 +617,8 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let live=w.is_some_and(|i|a.wins[i].alive);
     let external=w.is_some_and(|i|a.wins[i].external.is_some());
     let output_unavailable=w.is_some_and(|i|a.wins[i].output_unavailable);
-    let editing=(live && a.typing) || a.keyboard.is_some();
-    let pane_only=w.is_some_and(|i|a.wins[i].external.as_ref().is_some_and(|r|r.status=="pane-only"));
-    let badge=if pane_only{"HERDR | DIFFERENT CHAT | READ ONLY"}else if a.keyboard.as_ref().is_some_and(|k|!k.ready){"HERDR | CHECKING..."}else if a.keyboard.is_some(){"HERDR | KEYBOARD | Ctrl+] Release"}else if w.is_some_and(|i|a.wins[i].external.as_ref().is_some_and(external::can_reply)){"HERDR | Enter: Reply"}else if external{"EXTERNAL · VIEW ONLY"}else if output_unavailable{"OUTPUT UNAVAILABLE"}else if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
+    let editing=(live && a.typing);
+    let badge=if external{"SAVED MESSAGES | READ ONLY"}else if output_unavailable{"OUTPUT UNAVAILABLE"}else if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
     let heading=format!(" {badge} |{}",title);
     let accent=themed(a.color,if editing && !output_unavailable{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
     let b=if full{
@@ -651,7 +648,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     if let Page::Reopen(picker) = &mut a.page {
         if let Some((body,offset,limit))=&mut picker.snapshot {
             a.picker_area=inside;
-            f.render_widget(Paragraph::new(if picker.section==Section::Resume{"Codex messages | Read only"}else{"Herdr snapshot | Read only"}).style(themed(a.color,Color::Yellow)),inside);
+            f.render_widget(Paragraph::new("Saved messages | Read only").style(themed(a.color,Color::Yellow)),inside);
             let mut area=inside;
             area.y+=1;area.height=area.height.saturating_sub(1);
             *limit=crate::transcript::draw_cached(f,area,body,a.color,*offset);
@@ -677,7 +674,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let mut text=Vec::new(); let mut conversations=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. Herdr agents: Enter opens Reply; Alt+S sends. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","Optional Alt+K: share Herdr keyboard. Ctrl+] releases. Esc goes to the client. Do not type secrets: input uses command arguments.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Esc returns focus to Projects. Q quits from home."].map(String::from));},
+        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. V reads saved messages; L pins them. Enter resumes. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Esc returns focus to Projects. Q quits from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -704,8 +701,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                 }
                 if rows.len()>cap { conversations.push(Line::from(format!("{}-{}/{}",off+1,(off+cap).min(rows.len()),rows.len()))); }
             },
-            Node::Window(_) if pane_only=>{text.push("Herdr | Different chat | Read only".into());screen=true;},
-            Node::Window(i)=>{let win=&a.wins[i];text.push(format!("{} | {}",if win.external.as_ref().is_some_and(|r|r.status=="unavailable"){"Link not verified"}else if win.external.as_ref().is_some_and(external::can_reply){"Herdr | Open to reply"}else if win.external.is_some(){"External (view only)"}else{center::status(a,win)},if win.role.is_empty(){"unassigned"}else{win.role.as_str()}));screen=true;}
+            Node::Window(i)=>{let win=&a.wins[i];text.push(format!("{} | {}",if win.external.is_some(){"Saved messages | Read only"}else{center::status(a,win)},if win.role.is_empty(){"unassigned"}else{win.role.as_str()}));screen=true;}
         }
     }
     if matches!(a.page,Page::Help(_)) && a.host.receipt_review{
@@ -789,12 +785,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         let external=a.wins[i].external.is_some();
         let receive_left=a.wins[i].receive_left;
         for (label,action,rect) in toolbar(inside,external,a.wins[i].alive,receive_left!=0,a.waiting_receipt().is_some()){
-            let (label,action)=if pane_only && action==Click::SendTask {
-                ("[Resume]",Click::NativeResume)
-            }else if pane_only && matches!(action,Click::Role|Click::Transfer){continue
-            }else if action==Click::SendTask && full && a.wins[i].external.as_ref().is_some_and(external::can_reply){
-                if a.keyboard.is_some(){("[Release]",Click::Keyboard)}else{("[Resume]",Click::NativeResume)}
-            }else if action==Click::Open && full && a.wins[i].external.as_ref().is_some_and(external::can_reply){("[Chat]",Click::Reply)}else{(label,action)};
+            let (label,action)=if external && action==Click::SendTask{("[History]",Click::NativeResume)}else if external && (action==Click::Transfer || (full && action==Click::Open)){continue}else{(label,action)};
             f.render_widget(Paragraph::new(label).style(themed(a.color,Color::Cyan)),rect);
             offset=rect.bottom()-inside.y;a.buttons.push((rect,action));
         }
@@ -829,7 +820,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     if screen {
         if !full && inside.height.saturating_sub(offset)>=2{
             let width=usize::from(inside.width);
-            let label=if width>=20{"── Terminal preview "}else if width>=8{"Preview "}else{"─"};
+            let label=if external && width>=20{"?? Saved messages "}else if width>=20{"── Terminal preview "}else if width>=8{"Preview "}else{"─"};
             let line=format!("{label}{}", "─".repeat(width.saturating_sub(Line::from(label).width())));
             f.render_widget(Paragraph::new(line).style(themed(a.color,Color::Rgb(155,179,189))),Rect::new(inside.x,inside.y+offset,inside.width,1));
             offset+=1;
@@ -851,10 +842,9 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         }
     }
     let writable=live && !external && !output_unavailable;
-    if let Some(k)=&a.keyboard{footer(f,foot,&[("Ctrl+]","Release"),("",k.status())],a.color);}
-    else if external && matches!(a.page,Page::Conversation|Page::Home) && notice.is_none(){
+    if external && matches!(a.page,Page::Conversation|Page::Home) && notice.is_none(){
         let mode=if a.scroll>0 && a.scroll==a.wins[w.unwrap()].max_scroll {"Oldest"}else if a.scroll>0{"Paused"}else{"Latest"};
-        let enter=if !full{"Open"}else if a.wins[w.unwrap()].external.as_ref().is_some_and(external::can_reply){"Reply"}else{"View only"};
+        let enter=if !full{"Open"}else{"View only"};
         footer(f,foot,&[("R","Recheck"),("PgUp/Dn",mode),("A","History"),("Enter",enter),("Esc","Back")],a.color);
     }
     else if full { conversation_footer(f,foot,a.typing,writable,notice,a.color); }
@@ -1012,11 +1002,6 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
     }else if action==Click::Submit{a.save_focus=form_field(&a.page).is_some();}
     else if action!=Click::SendTask && matches!(a.page,Page::Conversation){
 
-        if action==Click::Keyboard{return linked_keys::start(a)}
-        if action==Click::Reply{
-            key(a,KeyEvent::new(K::Enter,Mod::NONE),db,1)?;
-            return Ok(())
-        }
         if action==Click::Open{return Ok(())}
         if a.typing{let i=a.window().context("No active conversation")?;a.host.release(&a.wins[i].id)?;a.typing=false;}
         a.folded=false;a.page=Page::Home;
@@ -1037,16 +1022,6 @@ fn open_native_history(a:&mut App)->Result<()> {
 fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     if k.kind==KeyEventKind::Release || (k.kind==KeyEventKind::Repeat && matches!(k.code,K::Enter|K::Delete)){return Ok(true)}
     if matches!(a.page,Page::Home|Page::Setup(..)|Page::Folder(..)|Page::SecBrowse(..)|Page::Conversation){a.carets=[usize::MAX;5];}
-    if matches!(a.page,Page::Conversation) && k.modifiers==Mod::ALT && matches!(k.code,K::Char('k'|'K')) && a.window().is_some_and(|i|a.wins[i].external.is_some()){
-        linked_keys::start(a)?;return Ok(true)
-    }
-    if matches!(a.page,Page::Home|Page::Conversation) && !a.typing &&
-        a.window().is_some_and(|i|a.wins[i].external.as_ref().is_some_and(|r|r.status=="pane-only")) &&
-        ((k.modifiers==Mod::ALT && matches!(k.code,K::Char('e'|'E'|'t'|'T'|'k'|'K'))) ||
-         (k.modifiers==Mod::CONTROL && k.code==K::Char('k'))) {
-        a.note="Different chat. Read only; original role preserved.".into();
-        return Ok(true)
-    }
     if workspace::handle(a,k,page)?{return Ok(true)}
     if changes::handle(a,k,page)?{return Ok(true)}
     if center::handle(a,k)? {return Ok(true)}
@@ -1072,6 +1047,14 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             K::Up | K::Down => picker.select_row(step(picker.selected, picker.len(), k.code)),
             K::Enter if picker.section == Section::Resume && picker.len() != 0 => {
                 picker.resume(&a.state, a.launch_size)?;
+            }
+            K::Char('l'|'L') if picker.section==Section::Resume=>{
+                let project=picker.project.clone();
+                let row=picker.pin(&a.state)?;
+                let p=a.projects.iter().position(|(_,path)|path==&project).context("Project selection changed")?;
+                let i=upsert_external(a,db,p,row)?;
+                a.navigate(Node::Window(i));
+                a.page=Page::Conversation;
             }
             K::Char('v'|'V') => picker.view(&a.state)?,
             K::Enter if picker.section == Section::External => {
@@ -1301,9 +1284,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
                 return Ok(true)
             }
             if external{
-                if k.code==K::Enter && a.wins[i].external.as_ref().is_some_and(external::can_reply){
-                    a.reply=Some(reply_panel::Panel::new(a,i)?);
-                }else{a.note="View only. Type in the original window.".into();}
+                a.note="Saved messages only. A: select a chat to resume.".into();
                 return Ok(true)
             }
             match k.code {
@@ -1342,19 +1323,15 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
 }
 struct Guard;
 impl Drop for Guard{fn drop(&mut self){let _=execute!(io::stdout(),DisableMouseCapture,event::DisableFocusChange,event::DisableBracketedPaste,crossterm::cursor::Show,LeaveAlternateScreen);let _=disable_raw_mode();}}
-fn upsert_external(a:&mut App,db:&Path,p:usize,r:external::Row)->Result<usize>{let body=external::preview(&a.state,&r)?;apply_external(a,db,p,r,Some(body))}
+fn upsert_external(a:&mut App,db:&Path,p:usize,r:external::Row)->Result<usize>{let body="Reading saved messages...".into();apply_external(a,db,p,r,Some(body))}
 fn apply_external(a:&mut App,db:&Path,p:usize,r:external::Row,body:Option<String>)->Result<usize>{let id=format!("external:{}",serde_json::to_string(&(&r.project,&r.source,&r.id,&r.instance))?);
     if let Some(i)=a.wins.iter().position(|w|w.id==id){a.wins[i].visible=true;
-        let reading=a.window()==Some(i) && a.scroll>0 && r.source=="herdr"
-            && a.wins[i].external.as_ref().is_some_and(|old|old.status==r.status || external::can_reply(old) && external::can_reply(&r))
-            && r.status!="unavailable";
+        let reading=a.window()==Some(i) && a.scroll>0;
         if let Some(body)=body {
             if !reading || body.starts_with("Cannot read") {a.wins[i].body=body;}
         }
-        else if r.status=="pane-only" || a.wins[i].external.as_ref().is_some_and(|old|old.status=="pane-only" || old.status=="unavailable") {
-            a.wins[i].body="Reading current window...".into();
-        }a.wins[i].alive=matches!(r.status.as_str(),"running"|"working"|"idle"|"done");a.wins[i].external=Some(r);return Ok(i)}
-    let role=ledger::role(db,&id)?;a.wins.push(Win{p,name:r.name.clone(),id,kind:String::new(),role,alive:matches!(r.status.as_str(),"running"|"working"|"idle"|"done"),receive_left:0,secretary:false,external:Some(r),body:body.unwrap_or_else(||"External window selected; waiting for output...".into()),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(24,80)});Ok(a.wins.len()-1)}
+        a.wins[i].alive=matches!(r.status.as_str(),"running"|"working"|"idle"|"done");a.wins[i].external=Some(r);return Ok(i)}
+    let role=ledger::role(db,&id)?;a.wins.push(Win{p,name:r.name.clone(),id,kind:String::new(),role,alive:matches!(r.status.as_str(),"running"|"working"|"idle"|"done"),receive_left:0,secretary:false,external:Some(r),body:body.unwrap_or_else(||"Reading saved messages...".into()),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(24,80)});Ok(a.wins.len()-1)}
 fn paths_same(a:&Path,b:&Path)->bool{a==b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a,b)|a==b)}
 fn folder(path:PathBuf)->Result<Page>{let mut rows=std::fs::read_dir(&path)?.filter_map(|e|e.ok()).filter(|e|e.file_type().is_ok_and(|t|t.is_dir())).map(|e|e.path()).collect::<Vec<_>>();rows.sort();Ok(Page::Folder(path,0,rows))}
 fn save_secretary(state:&Path,cwd:&Path,kind:&str)->Result<()>{let path=state.join("secretary.json");std::fs::write(path,serde_json::to_vec(&serde_json::json!({"client":kind,"cwd":cwd}))?)?;Ok(())}
@@ -1481,7 +1458,6 @@ fn refresh_layout<B: ratatui::backend::Backend>(
         term.draw(|frame| {
             *drawn = frame.area().as_size();
             *hit = draw(frame, app);
-            if let Some(panel)=&mut app.reply {panel.draw(frame,app.color)}
         })?;
     }
     Ok(())
@@ -1509,9 +1485,9 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             }
         });
     }
-    let watch=Arc::new(Mutex::new(None::<String>));let fast=Arc::new(std::sync::atomic::AtomicBool::new(false));let rapid=fast.clone();let reader_watch=watch.clone();let xroots=Arc::new(Mutex::new(projects.iter().map(|(_,p)|p.clone()).collect::<Vec<_>>()));let xread=xroots.clone();let xtx=tx.clone();let xstate=state.to_owned();
+    let watch=Arc::new(Mutex::new(None::<String>));
+    let reader_watch=watch.clone();let xroots=Arc::new(Mutex::new(projects.iter().map(|(_,p)|p.clone()).collect::<Vec<_>>()));let xread=xroots.clone();let xtx=tx.clone();let xstate=state.to_owned();
     let external_reader=std::thread::spawn(move||loop{let roots=xread.lock().unwrap().clone();
-        let inventory=std::cell::OnceCell::new();
         for p in roots{
         let selected=reader_watch.lock().unwrap().clone();
         let saved=match external::saved(&xstate,&p) {
@@ -1521,26 +1497,14 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 continue
             }
         };
-        let rows=saved.into_iter().map(|mut r|{
-            let mut pane=None;
-            if r.source=="herdr" {
-                pane=external::update_link(&mut r,inventory.get_or_init(||external::inventory(&xstate)).as_deref());
-                if r.status=="unavailable" {
-                    let message=if inventory.get().is_some_and(Option::is_none) {
-                        "Cannot read Herdr inventory. Retrying automatically; no need to unbind."
-                    } else {
-                        "Original window closed or changed. A: resume saved chat. Tab: check live windows."
-                    };
-                    return (r,Some(message.into()))
-                }
-            }
+        let rows=saved.into_iter().map(|r|{
             let id=format!("external:{}",serde_json::to_string(&(&r.project,&r.source,&r.id,&r.instance)).unwrap_or_default());
-            let body=(Some(&id)==selected.as_ref()).then(||match external::preview(&xstate,pane.as_ref().unwrap_or(&r)){
+            let body=(Some(&id)==selected.as_ref()).then(||match external::preview(&xstate,&r){
                 Ok(v) if !v.trim().is_empty()=>v, Ok(_)=>"This window has no readable output yet.".into(),
-                Err(e)=>format!("Cannot read this window: {e}")});(r,body)
+                Err(e)=>format!("Cannot read saved messages: {e}")});(r,body)
         }).collect();
         if xtx.send(Update::External(p,rows)).is_err(){return}
-    }std::thread::park_timeout(Duration::from_millis(if rapid.load(std::sync::atomic::Ordering::Relaxed){55}else{800}));});
+    }std::thread::park_timeout(Duration::from_millis(1200));});
     let pinned=Arc::new(Mutex::new(None::<(String,usize)>));
     let peer=pinned.clone();
     let host_state=state.to_owned();
@@ -1660,7 +1624,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             }
         }else{prev=None}
         std::thread::park_timeout(Duration::from_millis(75));}});
-    let mut retry_resize=Instant::now();let mut view_owner:Option<String>=None;let mut observed_geometry:Option<(String,(u16,u16))>=None;let mut settled_since=Instant::now();let mut a=App{keyboard:None,reply:None,layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
+    let mut retry_resize=Instant::now();let mut view_owner:Option<String>=None;let mut observed_geometry:Option<(String,(u16,u16))>=None;let mut settled_since=Instant::now();let mut a=App{layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
 
     if a.hub.load(&a.state).is_err(){a.note="Read markers unavailable. Tasks are unchanged.".into()}
     a.sidebar_width=a.layout.load(&a.state).unwrap_or(None);
@@ -1679,14 +1643,11 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 None => {},
             }
         }
-        dirty|=linked_keys::poll(&mut a);
-        dirty|=reply_panel::poll(&mut a);
         dirty|=changes::poll(&mut a);
         if let Some(find)=&mut a.layout.find{dirty|=find.poll();}
         refresh_layout(&mut term,&mut a,&mut drawn,&mut hit,dirty)?;
         *pinned.lock().unwrap()=a.layout.pinned.clone().filter(|_|!a.layout.area.is_empty()).map(|id|(id,a.layout.offset));
         dirty=false;
-        fast.store(a.keyboard.is_some(),std::sync::atomic::Ordering::Relaxed);
         let selection=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
         {let mut watched=watch.lock().unwrap();if *watched!=selection{*watched=selection;external_reader.thread().unpark();}}
         {let next=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));
@@ -1719,8 +1680,6 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         if matches!(&input,Event::Mouse(m) if m.kind==MouseEventKind::Down(event::MouseButton::Left)) {
             refresh_layout(&mut term,&mut a,&mut drawn,&mut hit,false)?;
         }
-        if linked_keys::intercept(&mut a,&input){continue}
-        if reply_panel::intercept(&mut a,&input){continue}
         if matches!(&input,Event::Key(k) if k.kind==KeyEventKind::Press && k.modifiers.is_empty() && matches!(k.code,K::Char('r'|'R')))
             && matches!(a.page,Page::Conversation|Page::Home) && !a.typing && a.window().is_some_and(|i|a.wins[i].external.is_some()){
             a.scroll_to_live();a.note.clear();external_reader.thread().unpark();continue
@@ -1964,7 +1923,7 @@ mod tests{
         assert!(matches!(a.page,Page::Home));
         Ok(())
     }
-    fn test_app()->App{App{keyboard:None,reply:None,layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
+    fn test_app()->App{App{layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
     #[test]
     fn wheel_coordinates_route_tree_content_and_ignore_forms() {
         let mut a=test_app();
@@ -2068,107 +2027,6 @@ mod tests{
     }
 
     #[test]
-    fn linked_herdr_chat_keeps_native_input_off_and_releases_composer()->Result<()>{
-        let mut a=test_app();
-        let path=a.projects[0].1.clone();
-        let db=Path::new("unused-fixture.sqlite");
-        let root=std::env::temp_dir().join(format!("maid-chat-test-{}",std::process::id()));
-        std::fs::create_dir(&root)?;
-        a.state=root.clone();
-        let row=external::Row{project:path.clone(),source:"herdr".into(),id:"fixture".into(),instance:serde_json::to_string(&("one","codex",None::<String>))?,name:"Reviewer".into(),status:"idle".into(),claimed:true};
-        let i=apply_external(&mut a,db,0,row,Some("ready".into()))?;
-        a.navigate(Node::Window(i));
-        key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),db,10)?;
-        assert!(a.reply.is_none());
-        click(&mut a,db,Click::Reply)?;
-        assert!(a.reply.is_some() && !a.typing);
-        assert!(reply_panel::Panel::new(&a,i).is_err());
-        assert!(reply_panel::intercept(&mut a,&Event::Paste("hello\r\nworld".into())));
-        assert!(reply_panel::intercept(&mut a,&Event::Key(KeyEvent::new(K::Esc,Mod::NONE))));
-        assert!(a.reply.is_none() && matches!(a.page,Page::Conversation));
-        key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),db,10)?;
-        assert!(a.reply.is_some());
-        apply(&mut a,db,Update::External(path,vec![]))?;
-        assert!(reply_panel::poll(&mut a) && a.reply.is_none());
-        std::fs::remove_file(root.join("herdr-reply.lock"))?;
-        std::fs::remove_dir(root)?;
-        Ok(())
-    }
-    #[test]
-    #[cfg(windows)]
-    fn linked_reply_round_trip_through_isolated_cli()->Result<()>{
-        let root=std::env::temp_dir().join(format!("maid-reply-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
-        std::fs::create_dir(&root)?;
-        let root=root.canonicalize()?;
-        let exe=root.join("herdr.exe");
-        let fixture=Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/reply_agent.rs");
-        ensure!(std::process::Command::new("rustc").arg(fixture).arg("-o").arg(&exe).status()?.success(),"fixture compile failed");
-        let write=|file:&str,data:serde_json::Value| std::fs::write(root.join(file),data.to_string());
-        write("external-sources.json",serde_json::json!({"herdr":exe}))?;
-        write("list.json",serde_json::json!({"result":{"panes":[{"cwd":root,"pane_id":"mock","agent":"codex","terminal_id":"one","agent_status":"idle"}]}}))?;
-        std::fs::write(root.join("output"),"ready")?;
-        let mut a=test_app();
-        a.state=root.clone();
-        a.projects[0].1=root.clone();
-        let row=external::list(&root,&root)?.remove(0);
-        external::claim(&root,&row)?;
-        let row=external::saved(&root,&root)?.remove(0);
-        let db=root.join("roles.sqlite");
-        let i=upsert_external(&mut a,&db,0,row.clone())?;
-        a.navigate(Node::Window(i));
-        let enter=KeyEvent::new(K::Enter,Mod::NONE);
-        key(&mut a,enter,&db,10)?;
-        key(&mut a,enter,&db,10)?;
-        let message="hello \u{4e2d}\u{6587}\nline 2";
-        assert!(reply_panel::intercept(&mut a,&Event::Paste(message.into())));
-        let send=Event::Key(KeyEvent::new(K::Char('s'),Mod::ALT));
-        assert!(reply_panel::intercept(&mut a,&send));
-        assert!(reply_panel::intercept(&mut a,&send));
-        let end=Instant::now()+Duration::from_secs(12);
-        while !reply_panel::poll(&mut a){
-            ensure!(Instant::now()<end,"reply timeout");std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(a.reply.is_none());
-        assert_eq!(external::preview(&root,&row)?,format!("received: {message}"));
-        assert!(external::reply(&root,&row,"late","ready").is_err());
-        a.wins[i].body=external::preview(&root,&row)?;
-        click(&mut a,&db,Click::Keyboard)?;
-        let until=Instant::now()+Duration::from_secs(10);
-        while !linked_keys::poll(&mut a){
-            ensure!(Instant::now()<until,"keyboard timeout");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(a.keyboard.is_some(), "{}",a.note);
-        let input=|code,m|Event::Key(KeyEvent::new(code,m));
-        for event in [input(K::Home,Mod::NONE),Event::Paste("a \u{4e2d}+-".into()),
-            input(K::End,Mod::NONE),Event::Paste("never\r\nsubmit".into()),input(K::Left,Mod::NONE),
-            input(K::Tab,Mod::NONE),input(K::Esc,Mod::NONE),input(K::Char('z'),Mod::NONE),input(K::Char('c'),Mod::CONTROL),
-            input(K::Enter,Mod::NONE)]{
-            assert!(linked_keys::intercept(&mut a,&event));
-        }
-        let log=root.join("keys");
-        loop{
-            let keys=std::fs::read_to_string(&log).unwrap_or_default();
-            if keys.ends_with("enter\n"){
-                assert_eq!(keys,"a\nspace\n\u{4e2d}\nplus\nminus\nleft\ntab\nesc\nz\nctrl+c\nenter\n");
-                break
-            }
-            ensure!(Instant::now()<until,"key log incomplete");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(linked_keys::intercept(&mut a,&input(K::Char(']'),Mod::CONTROL)));
-        assert!(a.keyboard.is_none());
-        assert!(!linked_keys::intercept(&mut a,&input(K::Enter,Mod::NONE)));
-        write("list.json",serde_json::json!({"result":{"panes":[{"cwd":root,"pane_id":"mock","agent":"codex","terminal_id":"two","agent_status":"idle"}]}}))?;
-        assert!(external::keyboard(&root,&row,&["enter".into()],&std::sync::atomic::AtomicBool::new(false)).is_err());
-        assert_eq!(std::fs::read_to_string(log)?.lines().count(),11);
-        external::unbind(&root,&row)?;
-        assert!(external::reply(&root,&row,"late",&format!("received: {message}")).is_err());
-        assert_eq!(std::fs::read_to_string(root.join("calls"))?,"1");
-        std::fs::remove_dir_all(root)?;
-        Ok(())
-    }
-    #[test]
     fn linked_history_starts_at_tail_and_holds_position_until_end(){
         let mut a=test_app();
         let db=Path::new("unused");
@@ -2192,29 +2050,6 @@ mod tests{
         key(&mut a,KeyEvent::new(K::End,Mod::NONE),db,10).unwrap();
         apply_external(&mut a,db,0,row,Some("new output".into())).unwrap();
         assert!(show(&mut a).contains("new output"));
-    }
-    #[test]
-    fn different_chat_preview_is_visible_without_inheriting_input() {
-        let mut a=test_app();
-        let db=Path::new("unused");
-        let path=a.projects[0].1.clone();
-        let row=external::Row{project:path.clone(),source:"herdr".into(),id:"pane".into(),
-            instance:r#"["term","codex","saved"]"#.into(),name:"Example".into(),status:"pane-only".into(),claimed:true};
-        let i=apply_external(&mut a,db,0,row.clone(),Some("current pane output".into())).unwrap();
-        a.navigate(Node::Window(i));
-        let mut t=Terminal::new(TestBackend::new(120,30)).unwrap();
-        for _ in 0..2 {
-            t.draw(|f|{draw(f,&mut a);}).unwrap();
-            let text=t.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
-            assert!(text.contains("current pane output") && text.to_lowercase().contains("different chat"));
-            assert!(!a.buttons.iter().any(|(_,c)|matches!(c,Click::Reply|Click::Keyboard|Click::Transfer|Click::SendTask)));
-            key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),db,10).unwrap();
-            assert!(!a.typing && a.reply.is_none());
-        }
-        let mut restored=row;
-        restored.status="idle".into();
-        apply_external(&mut a,db,0,restored,None).unwrap();
-        assert!(!a.wins[i].body.contains("current pane output"));
     }
     #[test]fn external_enter_survives_inventory_refresh_and_revocation(){
         let mut a=test_app();let path=a.projects[0].1.clone();let db=Path::new("unused-fixture.sqlite");

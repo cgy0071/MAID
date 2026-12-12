@@ -457,12 +457,49 @@ fn scan(roots: &Roots, project: &Path, clients: &[String]) -> Result<Catalog> {
     Ok(catalog)
 }
 
+pub fn by_id(client:&str,id:&str,project:&Path)->Result<String>{
+    let roots=Roots::current()?;
+    let client=match client.to_ascii_lowercase().as_str(){
+        "codex"=>Client::Codex,"claude"=>Client::Claude,
+        _=>anyhow::bail!("No local message reader for this client. Use native Resume if available.")
+    };
+    let root=roots.log_root(client).context("Missing client history")?;
+    let levels=if client==Client::Codex{4}else{2};
+    thread_local! {
+        static LAST:std::cell::RefCell<Option<(PathBuf,Key)>>=const{std::cell::RefCell::new(None)};
+    }
+    if let Some(key)=LAST.with(|slot|slot.borrow().as_ref().filter(|(dir,key)|
+        dir==&root && key.client==client && key.id.eq_ignore_ascii_case(id)).map(|(_,k)|k.clone())){
+        if let Ok(body)=messages(&key,project){return Ok(body)}
+    }
+    let key=files_at(&root,levels)?.into_iter().filter_map(|(path,_)|log_key(client,&path))
+        .find(|key|key.id.eq_ignore_ascii_case(id)).context("No matching saved chat. A: choose history.")?;
+    let body=messages(&key,project)?;
+    LAST.with(|slot|*slot.borrow_mut()=Some((root,key)));
+    Ok(body)
+}
+
 pub fn messages(key:&Key,project:&Path)->Result<String>{
-    messages_in(&Roots::current()?,key,&project.canonicalize()?)
+    let roots=Roots::current()?;
+    let project=project.canonicalize()?;
+    let root=roots.log_root(key.client).context("Use native Resume for this client.")?;
+    let path=safe_log(&root,key.log.as_deref().context("Missing log")?).context("History moved")?;
+    let meta=path.metadata()?;
+    let stamp=(project.clone(),path,key.client,key.id.clone(),meta.len(),meta.modified()?);
+    type Stamp=(PathBuf,PathBuf,Client,String,u64,SystemTime);
+    thread_local! {
+        static CACHE:std::cell::RefCell<Option<(Stamp,String)>>=const{std::cell::RefCell::new(None)};
+    }
+    CACHE.with(|slot|{
+        if let Some((_,body))=slot.borrow().as_ref().filter(|(old,_)|old==&stamp){return Ok(body.clone())}
+        let body=messages_in(&roots,key,&project)?;
+        *slot.borrow_mut()=Some((stamp,body.clone()));
+        Ok(body)
+    })
 }
 
 fn messages_in(roots:&Roots,key:&Key,project:&Path)->Result<String>{
-    ensure!(key.client==Client::Codex,"Saved message reading is available for Codex only.");
+    ensure!(key.client!=Client::Agy,"Antigravity: use native Resume to read this conversation.");
     verify_identity_in(roots,key,project)?;
     let root=roots.log_root(key.client).context("History unavailable")?;
     let file=safe_log(&root,key.log.as_deref().context("Missing log")?).context("History moved")?;
@@ -473,14 +510,24 @@ fn messages_in(roots:&Roots,key:&Key,project:&Path)->Result<String>{
     ensure!(size<=128*1024*1024,"Large history. Use native Resume when available.");
     records(&file,size,|v|{
         let m=&v["payload"];
-        if v["type"]=="session_meta"{
+        if key.client==Client::Codex && v["type"]=="session_meta"{
             valid=m["id"].as_str().is_some_and(|id|id.eq_ignore_ascii_case(&key.id))
                 && m["cwd"].as_str().is_some_and(|dir|same_project(Path::new(dir),project))
                 && m["parent_thread_id"].as_str().is_none() && m["source"].get("subagent").is_none();
             return valid
         }
+        if key.client==Client::Claude{valid=true;}
         if !valid{return true}
-        let (speaker,body)=if v["type"]=="response_item" && m["type"]=="message" {
+        let (speaker,body)=if key.client==Client::Claude {
+            if v["isSidechain"]==true || v["isMeta"]==true ||
+                !v["sessionId"].as_str().is_some_and(|id|id.eq_ignore_ascii_case(&key.id)) ||
+                !v["cwd"].as_str().is_some_and(|dir|same_project(Path::new(dir),project)){return true}
+            let speaker=match v["type"].as_str(){Some("user")=>"You",Some("assistant")=>"Claude",_=>return true};
+            let content=&v["message"]["content"];
+            let text=content.as_str().map(str::to_owned).unwrap_or_else(||content.as_array().into_iter().flatten()
+                .filter(|b|b["type"]=="text").filter_map(|b|b["text"].as_str()).collect::<Vec<_>>().join("\n"));
+            (speaker,text)
+        }else if v["type"]=="response_item" && m["type"]=="message" {
             let (speaker,kind)=match m["role"].as_str(){
                 Some("user")=>("You","input_text"),Some("assistant")=>("Codex","output_text"),_=>return true
             };
@@ -566,6 +613,22 @@ mod tests {
         let body=messages_in(&f.roots,&key,&f.project.canonicalize()?)?;
         assert!(body.contains("question") && body.contains("answer") && body.contains("modern") && !body.contains("hidden"));
         assert!(messages_in(&f.roots,&key,&f.other.canonicalize()?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn claude_messages_skip_other_sessions_and_tools()->Result<()>{
+        let f=Fixture::new()?;
+        let key=f.log(Client::Claude,OLD,&f.project,100,"question")?;
+        let path=f.roots.log_root(Client::Claude).unwrap().join(key.log.as_ref().unwrap());
+        let mut data=fs::read_to_string(&path)?;
+        for cwd in [&f.project,&f.other] {
+            data.push_str(&format!("\n{}",json!({"type":"assistant","sessionId":OLD,"cwd":cwd,
+                "message":{"content":[{"type":"tool_use","text":"hidden"},{"type":"text","text":if cwd==&f.project{"answer"}else{"foreign"}}]}})));
+        }
+        fs::write(path,data)?;
+        let body=messages_in(&f.roots,&key,&f.project.canonicalize()?)?;
+        assert_eq!(body.trim(),"You: question\n\nClaude: answer");
         Ok(())
     }
 

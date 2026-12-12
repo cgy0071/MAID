@@ -64,6 +64,12 @@ impl Picker {
         Ok(())
     }
 
+    pub(super) fn pin(&self,state:&Path)->Result<external::Row>{
+        let key=&self.history.as_ref().and_then(|r|r.as_ref().ok()).and_then(|c|self.filtered(c).nth(self.selected))
+            .context("Select a saved conversation")?.key;
+        external::pin(state,&self.project,key)
+    }
+
     pub(super) fn view(&mut self,state:&Path)->Result<()> {
         if self.section==Section::Resume {
             let key=self.history.as_ref().and_then(|r|r.as_ref().ok()).and_then(|c|self.filtered(c).nth(self.selected))
@@ -115,7 +121,7 @@ impl Picker {
                     }
                     if let Some(origin)=self.origin.take().filter(|_| self.section==Section::Resume && self.query.is_empty()) {
                         if let Ok(data)=&result {
-                            if let Some(index)=data.rows.iter().position(|row|external::matches_history(&origin,&row.key)) {
+                            if let Some(index)=data.rows.iter().position(|row|external::saved_identity(&origin,&row.key)) {
                                 self.selected=index;
                             } else {
                                 self.error=Some("No exact window match. Choose by title or search with /.".into());
@@ -214,8 +220,8 @@ impl Picker {
         }
         let mut y = r.y + 1;
         let description = match self.section {
-            Section::Resume => "V: read Codex history. Enter: resume. R: recheck. / Search.",
-            Section::External => "V: view without linking. Enter: link window.",
+            Section::Resume => "V Read   L Pin   Enter Resume   R Refresh   / Search",
+            Section::External => "V: saved messages. Enter: link history only.",
         };
         let mut paragraph = |msg: &str, color_value: Color, y: &mut u16| {
             let text = Paragraph::new(msg).wrap(Wrap { trim: true }).style(themed(color, color_value));
@@ -257,7 +263,7 @@ impl Picker {
                 }
                 Section::External => {
                     let row = &self.external.as_ref().unwrap().as_ref().unwrap()[index];
-                    (format!("{} | {} | {}", if row.source=="herdr" && !row.name.eq_ignore_ascii_case("shell") {"Chat"}else{"View"}, if row.claimed { "Linked" } else { "Available" }, row.status), row.name.as_str())
+                    (format!("{} | {} | {}", if row.source=="herdr" && !row.name.eq_ignore_ascii_case("shell") {"History"}else{"View"}, if row.claimed { "Linked" } else { "Available" }, row.status), row.name.as_str())
                 }
             };
             let line = Line::from(vec![Span::raw(if index == self.selected { "> " } else { "  " }),

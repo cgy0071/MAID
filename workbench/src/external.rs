@@ -1,47 +1,5 @@
-//! External windows default to snapshots. Herdr input requires an explicit user action.
-//! or arbitrary transcript paths. A live adapter exports an atomically replaced project-scoped
-//! snapshot. Historical Python host sessions supply metadata only.
+//! Optional Herdr inventory only. Message content comes from local client history.
 mod live;
-
-pub fn can_reply(r:&Row)->bool{
-    r.claimed && !matches!(r.status.as_str(),"unavailable"|"exited"|"pane-only") && r.source=="herdr" &&
-        serde_json::from_str::<(String,String,Option<String>)>(&r.instance)
-            .is_ok_and(|(terminal,agent,_)| text_ok(&terminal) && text_ok(&agent) && !agent.eq_ignore_ascii_case("shell"))
-}
-pub fn keyboard(state:&Path,r:&Row,keys:&[String],cancel:&std::sync::atomic::AtomicBool)->Result<()> {
-    ensure!(can_reply(r) && !r.id.starts_with('-'),"Not a linked AI window");
-    let exe=live::sources(state)?.herdr.context("Herdr disabled")?;
-    let mut db=Connection::open_with_flags(state.join("external-bindings.sqlite3"),OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    ensure!(stored(&tx,r)?.as_ref()==Some(&r.instance),"Binding changed");
-    let list=live::command(&exe,&["pane","list"])?;
-    let rows=live::panes(&r.project,&list)?;
-    ensure!(rows.iter().any(|v|v.row.id==r.id && v.row.instance==r.instance && v.row.status!="exited"),"Agent changed or exited");
-    if keys.is_empty() || cancel.load(std::sync::atomic::Ordering::Acquire){return Ok(())}
-    let mut args=vec!["agent","send-keys",&r.id];
-    args.extend(keys.iter().map(String::as_str));
-    live::command(&exe,&args).map_err(|_|anyhow::anyhow!("Key delivery uncertain. Check Herdr."))?;
-    Ok(())
-}
-
-pub fn reply(state:&Path,r:&Row,message:&str,expected:&str)->Result<()> {
-    let exe=live::sources(state)?.herdr.context("Herdr disabled")?;
-    let mut db=Connection::open_with_flags(state.join("external-bindings.sqlite3"),OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    ensure!(stored(&tx,r)?.as_ref()==Some(&r.instance),"Binding changed");
-    ensure!(!expected.trim().is_empty() && live::checked_read(r,|args|live::command(&exe,args))? == expected,
-            "Output changed. Check the chat and reopen Reply.");
-    checked_prompt(r,message,|args|live::command(&exe,args))
-}
-
-fn checked_prompt(r:&Row,message:&str,mut run:impl FnMut(&[&str])->Result<Vec<u8>>)->Result<()>{
-    ensure!(can_reply(r) && !message.starts_with('-') && !message.trim().is_empty() && message.len()<=8192 && !message.chars().any(|c|c.is_control() && c!='\n'),"Invalid reply or target");
-    let list=run(&["pane","list"])?;
-    let current=live::panes(&r.project,&list)?.into_iter().find(|v|v.row.id==r.id && v.row.instance==r.instance).context("Window changed. Reopen it.")?;
-    ensure!(matches!(current.row.status.as_str(),"idle"|"done"),"Agent not idle. Check Herdr.");
-    run(&["agent","prompt",&r.id,message]).map_err(|_|anyhow::anyhow!("Delivery uncertain. Check Herdr before retrying."))?;
-    Ok(())
-}
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -72,13 +30,13 @@ fn candidates(state:&Path,project:&Path)->Result<Vec<Record>> {
         for mut record in data.windows {
             let r=&mut record.row;
             if !r.project.is_absolute() || canonical(&r.project).ok().as_ref()!=Some(&scope){continue}
-            ensure!(text_ok(&r.source) && !matches!(r.source.as_str(),"legacy"|"herdr") && text_ok(&r.id) && text_ok(&r.instance) && text_ok(&r.name),"Incomplete external identity");
+            ensure!(text_ok(&r.source) && !matches!(r.source.as_str(),"legacy"|"herdr"|"history") && text_ok(&r.id) && text_ok(&r.instance) && text_ok(&r.name),"Incomplete external identity");
             ensure!(matches!(r.status.as_str(),"running"|"working"|"idle"|"exited"|"unknown"),"Unknown external status");
             r.project=scope.clone();r.claimed=false;out.push(record);
         }
     }
     let sources=live::sources(state)?;
-    if let Some(exe)=sources.herdr {out.extend(live::panes(&scope,&live::command(&exe,&["pane","list"])?)?);}
+    if let Some(exe)=sources.herdr {out.extend(live::panes(&scope,&live::inventory(&exe)?)?);}
     let legacy=sources.legacy_db.unwrap_or_else(||state.join("workbench.sessions.sqlite3"));
     if legacy.try_exists()? {
         let db=Connection::open_with_flags(&legacy,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -122,33 +80,12 @@ pub fn list(state:&Path,project:&Path)->Result<Vec<Row>>{
         let mut rows=stmt.query([scope.to_string_lossy()])?;
         while let Some(rec)=rows.next()?{
             let (source,id,instance,name):(String,String,String,String)=(rec.get(0)?,rec.get(1)?,rec.get(2)?,rec.get(3)?);
-            if !out.iter().any(|r|r.source==source && r.id==id && r.instance==instance){
+            if source!="history" && !out.iter().any(|r|r.source==source && r.id==id && r.instance==instance){
                 out.push(Row{project:scope.clone(),source,id,instance,name,status:"unavailable".into(),claimed:true});
             }
         }
     }
     Ok(out)
-}
-/// Reopen the navigation tree without requesting another application's pane list or transcript.
-pub fn inventory(state:&Path)->Option<Vec<u8>>{
-    let exe=live::sources(state).ok()?.herdr?;
-    live::command(&exe,&["pane","list"]).ok()
-}
-// A different chat may be viewed only as a separate, unclaimed pane.
-pub fn update_link(r:&mut Row,inventory:Option<&[u8]>) -> Option<Row> {
-    if r.source!="herdr"{return None}
-    r.status="unavailable".into();
-    let items=live::panes(&r.project,inventory?).ok()?;
-    let current=items.into_iter().find(|v|v.row.id==r.id)?.row;
-    if current.instance==r.instance {r.status=current.status;return None}
-    let parse=|v:&str|serde_json::from_str::<(String,String,Option<String>)>(v).ok();
-    if matches!((parse(&r.instance),parse(&current.instance)),
-        (Some((t,a,Some(old))),Some((u,b,Some(new)))) if t==u && a==b && old!=new)
-        && matches!(current.status.as_str(),"running"|"working"|"idle"|"done") {
-        r.status="pane-only".into();
-        return Some(current)
-    }
-    None
 }
 pub fn saved(state:&Path,project:&Path)->Result<Vec<Row>>{
     let path=state.join("external-bindings.sqlite3");
@@ -174,6 +111,21 @@ pub fn claim(state:&Path,r:&Row)->Result<()>{
     else{tx.execute("INSERT INTO external_claims VALUES(?,?,?,?,?)",params![rec.project.to_string_lossy(),rec.source,rec.id,rec.instance,rec.name])?;}
     tx.commit()?;Ok(())
 }
+pub fn pin(state:&Path,project:&Path,key:&crate::history::Key)->Result<Row>{
+    crate::history::verify_saved_identity(key,project)?;
+    let project=canonical(project)?;
+    let id=format!("{}:{}",key.client.kind(),key.id);
+    let instance=serde_json::to_string(key)?;
+    let mut db=Connection::open(state.join("external-bindings.sqlite3"))?;
+    let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch(TABLE)?;
+    let scope=project.to_string_lossy();
+    let ordinal:i64=tx.query_row("SELECT count(*) FROM external_claims WHERE project=? AND source='history'",[&scope],|r|r.get(0))?;
+    let name=format!("{} history #{}",key.client.label(),ordinal+1);
+    tx.execute("INSERT OR IGNORE INTO external_claims VALUES(?,'history',?,?,?)",params![scope,id,instance,name])?;
+    tx.commit()?;
+    saved(state,&project)?.into_iter().find(|r|r.source=="history" && r.id==id).context("Saved chat no longer available")
+}
 pub fn unbind(state:&Path,r:&Row)->Result<()>{
     let path=state.join("external-bindings.sqlite3");
     let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -181,7 +133,14 @@ pub fn unbind(state:&Path,r:&Row)->Result<()>{
     ensure!(n==1,"Binding changed or was already removed");Ok(())
 }
 pub fn preview(state:&Path,r:&Row)->Result<String>{
-    if r.source=="herdr"{let exe=live::sources(state)?.herdr.context("External source disabled")?;return live::checked_read(r,|args|live::command(&exe,args));}
+    if r.source=="history" {
+        return crate::history::messages(&serde_json::from_str(&r.instance)?,&r.project)
+    }
+    if r.source=="herdr" {
+        let (_,client,id)=serde_json::from_str::<(String,String,Option<String>)>(&r.instance)?;
+        let Some(id)=id else{return Ok("No saved chat ID. Open History (A) and choose a conversation.".into())};
+        return crate::history::by_id(&client,&id,&r.project)
+    }
     let rec=resolve(state,r)?;
     if rec.preview.is_empty(){return Ok("No output was saved for this window.".into())}
     Ok(rec.preview)
@@ -192,13 +151,20 @@ pub fn preview(state:&Path,r:&Row)->Result<String>{
 pub fn active_history(state: &Path, project: &Path, key: &crate::history::Key) -> Result<bool> {
     let Some(exe) = live::sources(state)?.herdr else { return Ok(false); };
     let scope = canonical(project)?;
-    let rows = live::panes(&scope, &live::command(&exe, &["pane", "list"])?)?;
+    let rows = live::panes(&scope, &live::inventory(&exe)?)?;
     Ok(rows.iter().any(|record| matches_history(&record.row, key)))
 }
 
 // Both callers pass project-scoped inventory. Never infer ownership from cwd alone.
 pub fn matches_history(row: &Row, key: &crate::history::Key) -> bool {
-    if row.source != "herdr" || matches!(row.status.as_str(), "exited" | "unavailable" | "pane-only") {
+    !matches!(row.status.as_str(),"exited"|"unavailable") && saved_identity(row,key)
+}
+
+pub fn saved_identity(row:&Row,key:&crate::history::Key)->bool{
+    if row.source=="history" {
+        return serde_json::from_str::<crate::history::Key>(&row.instance).is_ok_and(|k|k.client==key.client && k.id==key.id)
+    }
+    if row.source != "herdr" {
         return false;
     }
     let Ok((_, agent, Some(id))) = serde_json::from_str::<(String, String, Option<String>)>(&row.instance) else { return false; };
@@ -209,44 +175,6 @@ pub fn matches_history(row: &Row, key: &crate::history::Key) -> bool {
 use super::*;
 use serde_json::json;
 fn temp()->Result<PathBuf>{static NEXT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);let s=std::env::temp_dir().join(format!("maid-ext-{}-{}-{}",std::process::id(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));fs::create_dir(&s)?;Ok(s)}
-#[test]
-fn reply_only_submits_once_to_matching_idle_agent()->Result<()>{
-    let root=temp()?.canonicalize()?;
-    let list=|terminal:&str,status:&str|json!({"result":{"panes":[{
-        "cwd":root,"agent":"codex","terminal_id":terminal,"pane_id":"w1:p1","agent_status":status
-    }]}}).to_string().into_bytes();
-    let mut row=live::panes(&root,&list("one","idle"))?.remove(0).row;
-    row.claimed=true;
-    update_link(&mut row,Some(&list("two","idle")));
-    assert!(!can_reply(&row));
-    update_link(&mut row,Some(&list("one","working")));
-    assert!(can_reply(&row) && row.status=="working");
-    row.name="Reviewer".into(); // Saved display labels are independent of the bound client.
-    let mut shell=row.clone();
-    shell.instance=serde_json::to_string(&("one","Shell",None::<String>))?;
-    assert!(!can_reply(&shell));
-    checked_prompt(&row,"hello",|args|{
-        if args==["pane","list"] {return Ok(list("one","done"))}
-        assert_eq!(args,["agent","prompt","w1:p1","hello"]);
-        Ok(vec![])
-    })?;
-    for (terminal,status) in [("two","idle"),("one","working"),("one","blocked"),("one","unknown")]{
-        assert!(checked_prompt(&row,"hello",|args|{
-            assert_eq!(args,["pane","list"]);Ok(list(terminal,status))
-        }).is_err());
-    }
-    let mut sends=0;
-    let result=checked_prompt(&row,"hello",|args|{
-        if args==["pane","list"] {return Ok(list("one","idle"))}
-        assert_eq!(args,["agent","prompt","w1:p1","hello"]);
-        sends+=1;anyhow::bail!("lost response")
-    });
-    assert!(result.is_err());assert_eq!(sends,1);
-    row.claimed=false;
-    assert!(checked_prompt(&row,"no",|_|panic!()).is_err());
-    fs::remove_dir(root)?;
-    Ok(())
-}
 #[test] fn fake_transport_refuses_recycled_pane_and_keeps_unbind_safe()->Result<()>{
  let state=temp()?;let p=state.join("alpha");let q=state.join("beta");fs::create_dir(&p)?;fs::create_dir(&q)?;
  let source=|instance:&str,output:&str|{
@@ -278,15 +206,10 @@ fn reply_only_submits_once_to_matching_idle_agent()->Result<()>{
  let rows=list(&state,&p)?;assert_eq!(rows.len(),1);assert_eq!(rows[0].status,"unknown");assert!(preview(&state,&rows[0])?.contains("No output"));
  Ok(())
 }
-#[test] fn native_adapter_discards_body_if_terminal_changes_during_read()->Result<()>{
- let state=temp()?;let scope=canonical(&state)?;
- let reply=|term:&str| serde_json::to_vec(&json!({"result":{"panes":[{"pane_id":"slot","terminal_id":term,"cwd":state,"agent":"codex","agent_status":"working","agent_session":{"kind":"id","agent":"codex","value":"thread"}}]}}));
- let row=live::panes(&scope,&reply("old")?)?.remove(0).row;
- let mut calls=vec![];
- let stale=live::checked_read(&row,|args|{calls.push(args.join(" "));Ok(match calls.len(){1=>reply("old")?,2=>b"must not return".to_vec(),_=>reply("new")?})});
- assert!(stale.is_err());assert_eq!(calls,["pane list","pane read slot --lines 1000 --raw","pane list"]);
- let ok=live::checked_read(&row,|args|Ok(if args[1]=="list"{reply("old")?}else{b"expected".to_vec()}))?;
- assert_eq!(ok,"expected");
+#[test] fn herdr_without_id_never_reads_a_screen()->Result<()>{
+ let state=temp()?;
+ let row=Row{project:state.clone(),source:"herdr".into(),id:"pane".into(),instance:r#"["term","codex",null]"#.into(),name:"Example".into(),status:"idle".into(),claimed:true};
+ assert!(preview(&state,&row)?.contains("History"));
  fs::write(state.join("external-sources.json"),r#"{"herdr":"relative.exe"}"#)?;
  assert!(live::sources(&state).is_err());
  Ok(())
@@ -302,14 +225,11 @@ fn changed_chat_is_distinct_from_reused_terminal() -> Result<()> {
     }]}}).to_string().into_bytes();
     let mut row=live::panes(&root,&list("first"))?.remove(0).row;
     row.claimed=true;
-    let saved=row.instance.clone();
-    let view=update_link(&mut row,Some(&list("second"))).unwrap();
-    assert_ne!(view.instance,saved);
-    assert!(!view.claimed && !can_reply(&view));
-    assert_eq!(row.status,"pane-only");
-    assert_eq!(row.instance,saved);
-    assert!(!can_reply(&row));
-    assert!(update_link(&mut row,Some(&list("first"))).is_none());
-    assert!(can_reply(&row));
+    let key=crate::history::Key{client:crate::history::Client::Codex,id:"first".into(),log:None};
+    let newer=live::panes(&root,&list("second"))?.remove(0).row;
+    row.status="unavailable".into();
+    assert!(saved_identity(&row,&key));
+    assert!(!matches_history(&row,&key));
+    assert!(!saved_identity(&newer,&key));
     Ok(())
 }

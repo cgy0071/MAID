@@ -7,12 +7,12 @@ pub(super) fn sources(state:&Path)->Result<Sources>{
  for p in [&conf.legacy_db,&conf.herdr].into_iter().flatten(){ensure!(p.is_absolute(),"Configure absolute source paths");}
  Ok(conf)
 }
-pub(super) fn command(exe:&Path,args:&[&str])->Result<Vec<u8>>{
+pub(super) fn inventory(exe:&Path)->Result<Vec<u8>>{
  use std::{process::{Command,Stdio},thread,time::{Duration,Instant}};
  ensure!(exe.is_absolute() && exe.is_file() && exe.file_name().is_some_and(|v|v.eq_ignore_ascii_case("herdr.exe")),"Herdr executable unavailable");
  let mut cmd=Command::new(exe);
  #[cfg(windows)] {use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
- let mut child=cmd.args(args).stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn()?;
+ let mut child=cmd.args(["pane","list"]).stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn()?;
  let out=child.stdout.take().context("Missing pipe")?;let (tx,rx)=std::sync::mpsc::channel();
  thread::spawn(move||{let mut data=Vec::new();let result=out.take(2_097_153).read_to_end(&mut data).map(|_|data);let _=tx.send(result);});
  let end=Instant::now()+Duration::from_secs(2);
@@ -35,11 +35,4 @@ pub(super) fn panes(scope:&Path,data:&[u8])->Result<Vec<Record>>{
  let status=match p["agent_status"].as_str(){Some(x@("working"|"running"|"idle"|"done"|"exited"))=>x,_=>"unknown"};
  result.push(Record{row:Row{project:scope.into(),source:"herdr".into(),id:id.into(),instance,name:agent.into(),status:status.into(),claimed:false},preview:String::new()});
  }Ok(result)
-}
-pub(super) fn checked_read<F>(r:&Row,mut run:F)->Result<String> where F:FnMut(&[&str])->Result<Vec<u8>>{
- let verify=|bytes:Vec<u8>|->Result<()>{ensure!(panes(&r.project,&bytes)?.iter().any(|v|v.row.id==r.id && v.row.instance==r.instance),"Window identity changed. Select it again.");Ok(())};
- verify(run(&["pane","list"])?)?;
- let bytes=run(&["pane","read",&r.id,"--lines","1000","--raw"])?;
- verify(run(&["pane","list"])?)?;
- Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
