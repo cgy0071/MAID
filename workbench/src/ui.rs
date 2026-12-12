@@ -45,7 +45,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Keyboard,Reply,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{CenterRow(usize),SwitchPane,Field(usize),NewTarget,ViewCurrent,NativeResume,Keyboard,Reply,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -647,7 +647,17 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,false),a.color);
         return (inner,shown)
     }
-    if let Page::Reopen(picker) = &a.page {
+    if let Page::Reopen(picker) = &mut a.page {
+        if let Some((body,offset,limit))=&mut picker.snapshot {
+            a.picker_area=inside;
+            f.render_widget(Paragraph::new("Herdr snapshot | Read only").style(themed(a.color,Color::Yellow)),inside);
+            let mut area=inside;
+            area.y+=1;area.height=area.height.saturating_sub(1);
+            *limit=crate::transcript::draw_cached(f,area,body,a.color,*offset);
+            *offset=(*offset).min(*limit);
+            footer(f,foot,&[("Up/Down","Scroll"),("Esc","Back")],a.color);
+            return (inner,shown)
+        }
         a.picker_area=inside;picker.draw(f, inside, a.color, &mut a.buttons);
         let mut primary = foot;
         if !picker.busy() && foot.width >= 36 && foot.height > 0 {
@@ -693,7 +703,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                 }
                 if rows.len()>cap { conversations.push(Line::from(format!("{}-{}/{}",off+1,(off+cap).min(rows.len()),rows.len()))); }
             },
-            Node::Window(i)=>{let win=&a.wins[i];text.push(format!("{} | {}",if win.external.as_ref().is_some_and(|r|r.status=="unavailable"){"Offline | Unbind to relink"}else if win.external.as_ref().is_some_and(external::can_reply){"Herdr | Open to reply"}else if win.external.is_some(){"External (view only)"}else{center::status(a,win)},if win.role.is_empty(){"unassigned"}else{win.role.as_str()}));screen=true;}
+            Node::Window(i)=>{let win=&a.wins[i];text.push(format!("{} | {}",if win.external.as_ref().is_some_and(|r|r.status=="unavailable"){"Link not verified"}else if win.external.as_ref().is_some_and(external::can_reply){"Herdr | Open to reply"}else if win.external.is_some(){"External (view only)"}else{center::status(a,win)},if win.role.is_empty(){"unassigned"}else{win.role.as_str()}));screen=true;}
         }
     }
     if matches!(a.page,Page::Help(_)) && a.host.receipt_review{
@@ -777,7 +787,9 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         let external=a.wins[i].external.is_some();
         let receive_left=a.wins[i].receive_left;
         for (label,action,rect) in toolbar(inside,external,a.wins[i].alive,receive_left!=0,a.waiting_receipt().is_some()){
-            let (label,action)=if action==Click::SendTask && full && a.wins[i].external.as_ref().is_some_and(external::can_reply){
+            let (label,action)=if action==Click::SendTask && a.wins[i].external.as_ref().is_some_and(|r|r.source=="herdr" && r.status=="unavailable"){
+                ("[View pane]",Click::ViewCurrent)
+            }else if action==Click::SendTask && full && a.wins[i].external.as_ref().is_some_and(external::can_reply){
                 if a.keyboard.is_some(){("[Release]",Click::Keyboard)}else{("[Resume]",Click::NativeResume)}
             }else if action==Click::Open && full && a.wins[i].external.as_ref().is_some_and(external::can_reply){("[Chat]",Click::Reply)}else{(label,action)};
             f.render_widget(Paragraph::new(label).style(themed(a.color,Color::Cyan)),rect);
@@ -867,6 +879,10 @@ fn wheel(a:&mut App,sidebar:Rect,m:event::MouseEvent)->Result<()>{
         }
     }else if let Page::Reopen(picker)=&mut a.page{
         if a.picker_area.contains(pos){
+            if let Some((_,offset,limit))=&mut picker.snapshot {
+                *offset=if down{offset.saturating_add(3).min(*limit)}else{offset.saturating_sub(3)};
+                return Ok(())
+            }
             let next=if down{(picker.selected+3).min(picker.len().saturating_sub(1))}else{picker.selected.saturating_sub(3)};
             picker.select_row(next);
         }
@@ -941,6 +957,14 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         }
         match action {Click::Confirm=>*yes=true,Click::Cancel=>*yes=false,_=>return Ok(())}
         key(a,KeyEvent::new(K::Enter,Mod::NONE),db,1)?;return Ok(())
+    }
+    if action==Click::ViewCurrent {
+        let row=a.window().and_then(|i|a.wins[i].external.clone()).context("No linked window")?;
+        let mut picker=Picker::scan(row.project.clone(),a.state.clone(),a.clients.clone(),a.demo)?;
+        picker.select_section(Section::External);
+        picker.read_snapshot(&a.state,row,true)?;
+        a.page=Page::Reopen(picker);
+        return Ok(())
     }
     if action==Click::SwitchPane{
         if !a.compact{return Ok(())}
@@ -1021,6 +1045,15 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     if center::handle(a,k)? {return Ok(true)}
     if draft_key(a,k){return Ok(true)}
     if let Page::Reopen(picker) = &mut a.page {
+        if let Some((_,offset,limit))=&mut picker.snapshot {
+            match k.code {
+                K::Esc=>picker.close_view(),
+                K::Up|K::PageUp=>*offset=offset.saturating_sub(if k.code==K::Up{1}else{page}),
+                K::Down|K::PageDown=>*offset=offset.saturating_add(if k.code==K::Down{1}else{page}).min(*limit),
+                _=>{}
+            }
+            return Ok(true)
+        }
         if picker.busy() || picker.search(k.code) { return Ok(true); }
         match k.code {
             K::Esc => { a.page = Page::Home; a.note.clear(); }
@@ -1031,6 +1064,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             K::Enter if picker.section == Section::Resume && picker.len() != 0 => {
                 picker.resume(&a.state, a.launch_size)?;
             }
+            K::Char('v'|'V') if picker.section == Section::External => picker.view(&a.state)?,
             K::Enter if picker.section == Section::External => {
                 if let Some(mut row) = picker.external_row() {
                     let project = picker.project.clone();
@@ -1468,9 +1502,11 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         };
         let rows=saved.into_iter().map(|mut r|{
             if r.source=="herdr" {
-                external::update_link(&mut r,inventory.get_or_init(||external::inventory(&xstate)).as_deref());
+                let changed=external::update_link(&mut r,inventory.get_or_init(||external::inventory(&xstate)).as_deref());
                 if r.status=="unavailable" {
-                    let message=if inventory.get().is_some_and(Option::is_none) {
+                    let message=if changed {
+                        "Herdr reports a different conversation in this terminal. Click View pane for a read-only snapshot. Original binding preserved."
+                    } else if inventory.get().is_some_and(Option::is_none) {
                         "Cannot read Herdr inventory. Retrying automatically; no need to unbind."
                     } else {
                         "Original window closed or changed. A: resume saved chat. Tab: check live windows."

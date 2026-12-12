@@ -14,6 +14,8 @@ pub(super) struct Picker {
     pub(super) section: Section,
     pub(super) selected: usize,
     pub(super) origin: Option<external::Row>,
+    pub(super) snapshot: Option<(String,usize,usize)>,
+    reading: Option<Receiver<Result<String>>>,
     query:String,
     searching:bool,
     history: Option<Result<Catalog>>,
@@ -37,7 +39,7 @@ fn source_hint(row: &history::Row, windows: &[external::Row]) -> &'static str {
 impl Picker {
     pub(super) fn scan(project: PathBuf, state: PathBuf, clients: Vec<String>, demo: bool) -> Result<Self> {
         let inbox = Self::discover(project.clone(), state, clients, demo)?;
-        Ok(Self { project, section: Section::Resume, selected: 0, origin:None, query:String::new(), searching:false, history: None, external: None, inbox, scanning: true, launch: None, error: None })
+        Ok(Self { project, section: Section::Resume, selected: 0, origin:None, snapshot:None, reading:None, query:String::new(), searching:false, history: None, external: None, inbox, scanning: true, launch: None, error: None })
     }
 
     fn discover(project: PathBuf, state: PathBuf, clients: Vec<String>, demo: bool) -> Result<Receiver<Discovery>> {
@@ -62,8 +64,39 @@ impl Picker {
         Ok(())
     }
 
+    pub(super) fn view(&mut self,state:&Path)->Result<()> {
+        let row=self.external_row().context("Select a live window")?;
+        anyhow::ensure!(row.source=="herdr" && !matches!(row.status.as_str(),"unavailable"|"exited"),"Select a live Herdr window");
+        self.read_snapshot(state,row,false)
+    }
+
+    pub(super) fn read_snapshot(&mut self,state:&Path,row:external::Row,resolve:bool)->Result<()> {
+        let state=state.to_owned();
+        let (tx,rx)=mpsc::channel();
+        thread::Builder::new().name("maid-view-only".into()).spawn(move||{
+            let _=tx.send(if resolve {external::current_preview(&state,&row)}else{external::preview(&state,&row)});
+        })?;
+        self.snapshot=Some(("Reading window...".into(),0,0));
+        self.reading=Some(rx);
+        Ok(())
+    }
+
+    pub(super) fn close_view(&mut self){ self.snapshot=None; self.reading=None; }
+
     pub(super) fn poll(&mut self) -> (bool, Option<Result<Info>>) {
         let mut updated = false;
+        if let Some(rx)=&self.reading {
+            let text=match rx.try_recv(){
+                Ok(Ok(s)) if !s.trim().is_empty()=>Some(s),
+                Ok(Ok(_))=>Some("No visible output.".into()),
+                Ok(Err(e))=>Some(format!("Cannot read window: {e}")),
+                Err(TryRecvError::Empty)=>None,
+                Err(_)=>Some("Preview interrupted.".into()),
+            };
+            if let Some(body)=text {
+                self.snapshot=Some((body,0,0));self.reading=None;updated=true;
+            }
+        }
         while let Ok(message) = self.inbox.try_recv() {
             match message {
                 Discovery::History(result) => {
@@ -174,7 +207,7 @@ impl Picker {
         let mut y = r.y + 1;
         let description = match self.section {
             Section::Resume => "Enter: open in MAID. Busy? Close the original first, then R. / Search.",
-            Section::External => "Link a window. Reply to idle Herdr agents; other windows are read only.",
+            Section::External => "V: view without linking. Enter: link window.",
         };
         let mut paragraph = |msg: &str, color_value: Color, y: &mut u16| {
             let text = Paragraph::new(msg).wrap(Wrap { trim: true }).style(themed(color, color_value));
