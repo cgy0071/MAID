@@ -39,7 +39,7 @@ pub(super) fn panes(scope:&Path,data:&[u8])->Result<Vec<Record>>{
 pub(super) fn checked_read<F>(r:&Row,mut run:F)->Result<String> where F:FnMut(&[&str])->Result<Vec<u8>>{
  let verify=|bytes:Vec<u8>|->Result<()>{ensure!(panes(&r.project,&bytes)?.iter().any(|v|v.row.id==r.id && v.row.instance==r.instance),"Window identity changed. Select it again.");Ok(())};
  verify(run(&["pane","list"])?)?;
- let bytes=run(&["pane","read",&r.id,"--lines","150","--raw"])?;
+ let bytes=run(&["pane","read",&r.id,"--lines","1000","--raw"])?;
  verify(run(&["pane","list"])?)?;
  Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

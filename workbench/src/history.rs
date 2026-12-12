@@ -457,6 +457,58 @@ fn scan(roots: &Roots, project: &Path, clients: &[String]) -> Result<Catalog> {
     Ok(catalog)
 }
 
+pub fn messages(key:&Key,project:&Path)->Result<String>{
+    messages_in(&Roots::current()?,key,&project.canonicalize()?)
+}
+
+fn messages_in(roots:&Roots,key:&Key,project:&Path)->Result<String>{
+    ensure!(key.client==Client::Codex,"Saved message reading is available for Codex only.");
+    verify_identity_in(roots,key,project)?;
+    let root=roots.log_root(key.client).context("History unavailable")?;
+    let file=safe_log(&root,key.log.as_deref().context("Missing log")?).context("History moved")?;
+    let mut valid=false;
+    let mut result=std::collections::VecDeque::new();
+    let mut bytes=0;
+    let size=file.metadata()?.len();
+    ensure!(size<=128*1024*1024,"Large history. Use native Resume when available.");
+    records(&file,size,|v|{
+        let m=&v["payload"];
+        if v["type"]=="session_meta"{
+            valid=m["id"].as_str().is_some_and(|id|id.eq_ignore_ascii_case(&key.id))
+                && m["cwd"].as_str().is_some_and(|dir|same_project(Path::new(dir),project))
+                && m["parent_thread_id"].as_str().is_none() && m["source"].get("subagent").is_none();
+            return valid
+        }
+        if !valid{return true}
+        let (speaker,body)=if v["type"]=="response_item" && m["type"]=="message" {
+            let (speaker,kind)=match m["role"].as_str(){
+                Some("user")=>("You","input_text"),Some("assistant")=>("Codex","output_text"),_=>return true
+            };
+            let text=m["content"].as_array().into_iter().flatten().filter(|part|part["type"]==kind)
+                .filter_map(|part|part["text"].as_str())
+                .filter(|t|!["<environment_context>","<permissions instructions>","# AGENTS.md instructions"]
+                    .iter().any(|prefix|t.trim_start().starts_with(*prefix)))
+                .collect::<Vec<_>>().join("\n");
+            (speaker,text)
+        }else if v["type"]=="event_msg" {
+            let speaker=match m["type"].as_str(){Some("user_message")=>"You",Some("agent_message")=>"Codex",_=>return true};
+            (speaker,m["message"].as_str().unwrap_or("").to_owned())
+        }else{return true};
+        if !body.trim().is_empty(){
+            let msg=body.as_str();
+            let clean:String=msg.chars().filter(|c|!c.is_control() || matches!(c,'\n'|'\t')).collect();
+            let line=format!("{speaker}: {clean}\n");
+            if result.back()==Some(&line){return true}
+            bytes+=line.len();
+            result.push_back(line);
+            while bytes>1048576 && result.len()>1 {bytes-=result.pop_front().unwrap().len();}
+        }
+        true
+    })?;
+    ensure!(valid && !result.is_empty(),"No verified messages for this project.");
+    Ok(result.into_iter().collect::<Vec<_>>().join("\n"))
+}
+
 pub fn validate(key: &Key, project: &Path) -> Result<()> {
     validate_in(&Roots::current()?, key, &project.canonicalize()?)
 }
@@ -500,6 +552,22 @@ mod tests {
     const NEW: &str = "10000000-0000-0000-0000-000000000002";
     const OTHER: &str = "10000000-0000-0000-0000-000000000003";
     const AGY: &str = "10000000-0000-0000-0000-000000000004";
+
+    #[test]
+    fn readable_history_is_project_scoped_and_excludes_tool_events()->Result<()>{
+        let f=Fixture::new()?;
+        let key=f.log(Client::Codex,OLD,&f.project,100,"question")?;
+        let path=f.roots.log_root(Client::Codex).unwrap().join(key.log.as_ref().unwrap());
+        let mut data=fs::read_to_string(&path)?;
+        data.push_str(&format!("\n{}\n{}\n",json!({"type":"event_msg","payload":{"type":"agent_message","message":"answer"}}),
+            json!({"type":"event_msg","payload":{"type":"tool","message":"hidden"}})));
+        data.push_str(&format!("{}\n",json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"modern"}]}})));
+        fs::write(path,data)?;
+        let body=messages_in(&f.roots,&key,&f.project.canonicalize()?)?;
+        assert!(body.contains("question") && body.contains("answer") && body.contains("modern") && !body.contains("hidden"));
+        assert!(messages_in(&f.roots,&key,&f.other.canonicalize()?).is_err());
+        Ok(())
+    }
 
     struct Fixture { base: PathBuf, roots: Roots, project: PathBuf, other: PathBuf }
 

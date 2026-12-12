@@ -65,6 +65,18 @@ impl Picker {
     }
 
     pub(super) fn view(&mut self,state:&Path)->Result<()> {
+        if self.section==Section::Resume {
+            let key=self.history.as_ref().and_then(|r|r.as_ref().ok()).and_then(|c|self.filtered(c).nth(self.selected))
+                .context("Select a saved conversation")?.key.clone();
+            let project=self.project.clone();
+            let (tx,rx)=mpsc::channel();
+            thread::Builder::new().name("maid-saved-messages".into()).spawn(move||{
+                let _=tx.send(history::messages(&key,&project));
+            })?;
+            self.snapshot=Some(("Reading saved messages...".into(),0,0));
+            self.reading=Some(rx);
+            return Ok(())
+        }
         let row=self.external_row().context("Select a live window")?;
         anyhow::ensure!(row.source=="herdr" && !matches!(row.status.as_str(),"unavailable"|"exited"),"Select a live Herdr window");
         let state=state.to_owned();
@@ -202,7 +214,7 @@ impl Picker {
         }
         let mut y = r.y + 1;
         let description = match self.section {
-            Section::Resume => "Enter: open in MAID. Busy? Close the original first, then R. / Search.",
+            Section::Resume => "V: read Codex history. Enter: resume. R: recheck. / Search.",
             Section::External => "V: view without linking. Enter: link window.",
         };
         let mut paragraph = |msg: &str, color_value: Color, y: &mut u16| {

@@ -41,7 +41,7 @@ impl Perform for Transcript {
             38|48=>{let c=match args.next(){Some(5)=>args.next().and_then(|x|u8::try_from(x).ok()).map(Color::Indexed),Some(2)=>match(args.next(),args.next(),args.next()){(Some(r),Some(g),Some(b)) if r.max(g).max(b)<256=>Some(Color::Rgb(r as u8,g as u8,b as u8)),_=>None},_=>None};if let Some(c)=c{self.style=if n==38{self.style.fg(c)}else{self.style.bg(c)}}},_=>() }}
     }
 }
-pub fn render(raw:&str,color:bool)->Text<'static>{let mut out=Transcript{lines:vec![Line::default()],color,..Default::default()};let mut parser=vte::Parser::new();for b in raw.bytes(){parser.advance(&mut out,b)}out.flush();Text::from(out.lines.into_iter().rev().take(240).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>())}
+pub fn render(raw:&str,color:bool)->Text<'static>{let mut out=Transcript{lines:vec![Line::default()],color,..Default::default()};let mut parser=vte::Parser::new();for b in raw.bytes(){parser.advance(&mut out,b)}out.flush();Text::from(out.lines)}
 // Keep source backgrounds when a row fits. Trim only padding that would force reflow.
 fn viewport_for_width(raw: &str, color: bool, width: u16) -> Text<'static> {
     let mut text = render(raw, color);
@@ -89,7 +89,7 @@ pub fn draw_cached(f: &mut ratatui::Frame, area: ratatui::layout::Rect, raw: &st
         }
         let rows = &cache.as_ref().unwrap().3;
         let limit = rows.last().map_or(0, |(y,h,_)| y+h).saturating_sub(usize::from(area.height));
-        let scroll = scroll.min(limit);
+        let scroll = limit.saturating_sub(scroll);
         let end = scroll.saturating_add(usize::from(area.height));
         for (top,height,p) in &rows[rows.partition_point(|(y,h,_)| y+h<=scroll)..] {
             if *top >= end { break; }

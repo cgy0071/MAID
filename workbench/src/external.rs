@@ -284,7 +284,7 @@ fn reply_only_submits_once_to_matching_idle_agent()->Result<()>{
  let row=live::panes(&scope,&reply("old")?)?.remove(0).row;
  let mut calls=vec![];
  let stale=live::checked_read(&row,|args|{calls.push(args.join(" "));Ok(match calls.len(){1=>reply("old")?,2=>b"must not return".to_vec(),_=>reply("new")?})});
- assert!(stale.is_err());assert_eq!(calls,["pane list","pane read slot --lines 150 --raw","pane list"]);
+ assert!(stale.is_err());assert_eq!(calls,["pane list","pane read slot --lines 1000 --raw","pane list"]);
  let ok=live::checked_read(&row,|args|Ok(if args[1]=="list"{reply("old")?}else{b"expected".to_vec()}))?;
  assert_eq!(ok,"expected");
  fs::write(state.join("external-sources.json"),r#"{"herdr":"relative.exe"}"#)?;

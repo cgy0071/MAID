@@ -169,7 +169,7 @@ impl App {
         // Start from a reachable position in either direction. Extra wheel
         // ticks at a boundary must not accumulate behind the visible edge.
         let current=self.scroll.min(limit);
-        self.scroll=if down==self.top_scroll(){current.saturating_add(n).min(limit)}else{current.saturating_sub(n)};
+        self.scroll=if down==matches!(self.selected,Node::Project(_)){current.saturating_add(n).min(limit)}else{current.saturating_sub(n)};
     }
     fn navigate(&mut self,n:Node){self.selected=n;self.typing=false;self.scroll=0;self.pan=ViewportPan::default();self.note.clear();}
     fn release_input(&mut self)->Result<()>{
@@ -651,12 +651,12 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     if let Page::Reopen(picker) = &mut a.page {
         if let Some((body,offset,limit))=&mut picker.snapshot {
             a.picker_area=inside;
-            f.render_widget(Paragraph::new("Herdr snapshot | Read only").style(themed(a.color,Color::Yellow)),inside);
+            f.render_widget(Paragraph::new(if picker.section==Section::Resume{"Codex messages | Read only"}else{"Herdr snapshot | Read only"}).style(themed(a.color,Color::Yellow)),inside);
             let mut area=inside;
             area.y+=1;area.height=area.height.saturating_sub(1);
             *limit=crate::transcript::draw_cached(f,area,body,a.color,*offset);
             *offset=(*offset).min(*limit);
-            footer(f,foot,&[("Up/Down","Scroll"),("Esc","Back")],a.color);
+            footer(f,foot,&[("Up/Down","Scroll"),("R","Reload"),("Esc","Back")],a.color);
             return (inner,shown)
         }
         a.picker_area=inside;picker.draw(f, inside, a.color, &mut a.buttons);
@@ -852,7 +852,11 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let writable=live && !external && !output_unavailable;
     if let Some(k)=&a.keyboard{footer(f,foot,&[("Ctrl+]","Release"),("",k.status())],a.color);}
-    else if full && w.is_some_and(|i|a.wins[i].external.as_ref().is_some_and(external::can_reply)) && notice.is_none(){footer(f,foot,&[("A","Resume"),("Enter","Reply"),("Esc","Projects"),("PgUp/Dn","Scroll")],a.color);}
+    else if external && matches!(a.page,Page::Conversation|Page::Home) && notice.is_none(){
+        let mode=if a.scroll>0 && a.scroll==a.wins[w.unwrap()].max_scroll {"Oldest"}else if a.scroll>0{"Paused"}else{"Latest"};
+        let enter=if !full{"Open"}else if a.wins[w.unwrap()].external.as_ref().is_some_and(external::can_reply){"Reply"}else{"View only"};
+        footer(f,foot,&[("R","Recheck"),("PgUp/Dn",mode),("A","History"),("Enter",enter),("Esc","Back")],a.color);
+    }
     else if full { conversation_footer(f,foot,a.typing,writable,notice,a.color); }
     else if matches!(a.page,Page::Home) { footer(f,foot,tree_actions(a),a.color); }
     else { footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,writable),a.color); }
@@ -883,7 +887,7 @@ fn wheel(a:&mut App,sidebar:Rect,m:event::MouseEvent)->Result<()>{
     }else if let Page::Reopen(picker)=&mut a.page{
         if a.picker_area.contains(pos){
             if let Some((_,offset,limit))=&mut picker.snapshot {
-                *offset=if down{offset.saturating_add(3).min(*limit)}else{offset.saturating_sub(3)};
+                *offset=if down{offset.saturating_sub(3)}else{offset.saturating_add(3).min(*limit)};
                 return Ok(())
             }
             let next=if down{(picker.selected+3).min(picker.len().saturating_sub(1))}else{picker.selected.saturating_sub(3)};
@@ -1051,8 +1055,10 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         if let Some((_,offset,limit))=&mut picker.snapshot {
             match k.code {
                 K::Esc=>picker.close_view(),
-                K::Up|K::PageUp=>*offset=offset.saturating_sub(if k.code==K::Up{1}else{page}),
-                K::Down|K::PageDown=>*offset=offset.saturating_add(if k.code==K::Down{1}else{page}).min(*limit),
+                K::Char('r'|'R')=>picker.view(&a.state)?,
+                K::Up|K::PageUp=>*offset=offset.saturating_add(if k.code==K::Up{1}else{page}).min(*limit),
+                K::Down|K::PageDown=>*offset=offset.saturating_sub(if k.code==K::Down{1}else{page}),
+                K::Home=>*offset=*limit,K::End=>*offset=0,
                 _=>{}
             }
             return Ok(true)
@@ -1067,7 +1073,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             K::Enter if picker.section == Section::Resume && picker.len() != 0 => {
                 picker.resume(&a.state, a.launch_size)?;
             }
-            K::Char('v'|'V') if picker.section == Section::External => picker.view(&a.state)?,
+            K::Char('v'|'V') => picker.view(&a.state)?,
             K::Enter if picker.section == Section::External => {
                 if let Some(mut row) = picker.external_row() {
                     let project = picker.project.clone();
@@ -1277,6 +1283,9 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         Page::Conversation=>{
             let Some(i)=w else{return Ok(true)};
             let external=a.wins[i].external.is_some();
+            if external && matches!(k.code,K::Home|K::End) {
+                a.scroll=if k.code==K::Home{a.wins[i].max_scroll}else{0};return Ok(true)
+            }
             if external && !a.typing && k.modifiers.is_empty() && matches!(k.code,K::Char('a'|'A')) {
                 open_native_history(a)?;
                 return Ok(true)
@@ -1336,7 +1345,12 @@ impl Drop for Guard{fn drop(&mut self){let _=execute!(io::stdout(),DisableMouseC
 fn upsert_external(a:&mut App,db:&Path,p:usize,r:external::Row)->Result<usize>{let body=external::preview(&a.state,&r)?;apply_external(a,db,p,r,Some(body))}
 fn apply_external(a:&mut App,db:&Path,p:usize,r:external::Row,body:Option<String>)->Result<usize>{let id=format!("external:{}",serde_json::to_string(&(&r.project,&r.source,&r.id,&r.instance))?);
     if let Some(i)=a.wins.iter().position(|w|w.id==id){a.wins[i].visible=true;
-        if let Some(body)=body {a.wins[i].body=body;}
+        let reading=a.window()==Some(i) && a.scroll>0 && r.source=="herdr"
+            && a.wins[i].external.as_ref().is_some_and(|old|old.status==r.status || external::can_reply(old) && external::can_reply(&r))
+            && r.status!="unavailable";
+        if let Some(body)=body {
+            if !reading || body.starts_with("Cannot read") {a.wins[i].body=body;}
+        }
         else if r.status=="pane-only" || a.wins[i].external.as_ref().is_some_and(|old|old.status=="pane-only" || old.status=="unavailable") {
             a.wins[i].body="Reading current window...".into();
         }a.wins[i].alive=matches!(r.status.as_str(),"running"|"working"|"idle"|"done");a.wins[i].external=Some(r);return Ok(i)}
@@ -1496,7 +1510,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         });
     }
     let watch=Arc::new(Mutex::new(None::<String>));let fast=Arc::new(std::sync::atomic::AtomicBool::new(false));let rapid=fast.clone();let reader_watch=watch.clone();let xroots=Arc::new(Mutex::new(projects.iter().map(|(_,p)|p.clone()).collect::<Vec<_>>()));let xread=xroots.clone();let xtx=tx.clone();let xstate=state.to_owned();
-    std::thread::spawn(move||loop{let roots=xread.lock().unwrap().clone();
+    let external_reader=std::thread::spawn(move||loop{let roots=xread.lock().unwrap().clone();
         let inventory=std::cell::OnceCell::new();
         for p in roots{
         let selected=reader_watch.lock().unwrap().clone();
@@ -1526,7 +1540,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 Err(e)=>format!("Cannot read this window: {e}")});(r,body)
         }).collect();
         if xtx.send(Update::External(p,rows)).is_err(){return}
-    }std::thread::sleep(Duration::from_millis(if rapid.load(std::sync::atomic::Ordering::Relaxed){55}else{800}));});
+    }std::thread::park_timeout(Duration::from_millis(if rapid.load(std::sync::atomic::Ordering::Relaxed){55}else{800}));});
     let pinned=Arc::new(Mutex::new(None::<(String,usize)>));
     let peer=pinned.clone();
     let host_state=state.to_owned();
@@ -1673,7 +1687,8 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         *pinned.lock().unwrap()=a.layout.pinned.clone().filter(|_|!a.layout.area.is_empty()).map(|id|(id,a.layout.offset));
         dirty=false;
         fast.store(a.keyboard.is_some(),std::sync::atomic::Ordering::Relaxed);
-        *watch.lock().unwrap()=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
+        let selection=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
+        {let mut watched=watch.lock().unwrap();if *watched!=selection{*watched=selection;external_reader.thread().unpark();}}
         {let next=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));
             let mut demand=want.lock().unwrap();
             if demand.1!=next{
@@ -1706,6 +1721,10 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         }
         if linked_keys::intercept(&mut a,&input){continue}
         if reply_panel::intercept(&mut a,&input){continue}
+        if matches!(&input,Event::Key(k) if k.kind==KeyEventKind::Press && k.modifiers.is_empty() && matches!(k.code,K::Char('r'|'R')))
+            && matches!(a.page,Page::Conversation|Page::Home) && !a.typing && a.window().is_some_and(|i|a.wins[i].external.is_some()){
+            a.scroll_to_live();a.note.clear();external_reader.thread().unpark();continue
+        }
         match input{
             Event::Paste(value) if a.layout.find.is_some()=>a.layout.find.as_mut().unwrap().paste(&value),
             Event::Mouse(m) if a.layout.find.is_some() && !matches!(m.kind,MouseEventKind::ScrollUp|MouseEventKind::ScrollDown)=>{},
@@ -2148,6 +2167,31 @@ mod tests{
         assert_eq!(std::fs::read_to_string(root.join("calls"))?,"1");
         std::fs::remove_dir_all(root)?;
         Ok(())
+    }
+    #[test]
+    fn linked_history_starts_at_tail_and_holds_position_until_end(){
+        let mut a=test_app();
+        let db=Path::new("unused");
+        let row=external::Row{project:a.projects[0].1.clone(),source:"herdr".into(),id:"test".into(),
+            instance:r#"["term","codex","chat"]"#.into(),name:"Example".into(),status:"idle".into(),claimed:true};
+        let raw=(0..500).map(|n|format!("line-{n:03}")).collect::<Vec<_>>().join("\n");
+        let i=apply_external(&mut a,db,0,row.clone(),Some(raw)).unwrap();
+        a.open_conversation(i);
+        let mut t=Terminal::new(TestBackend::new(100,24)).unwrap();
+        let mut show=|a:&mut App|{
+            t.draw(|f|{draw(f,a);}).unwrap();
+            t.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>()
+        };
+        assert!(show(&mut a).contains("line-499"));
+        a.slide(false,9999);
+        assert!(show(&mut a).contains("line-000"));
+        apply_external(&mut a,db,0,row.clone(),Some("new output".into())).unwrap();
+        assert!(show(&mut a).contains("line-000"));
+        a.slide(true,1);
+        assert!(!show(&mut a).contains("line-000"));
+        key(&mut a,KeyEvent::new(K::End,Mod::NONE),db,10).unwrap();
+        apply_external(&mut a,db,0,row,Some("new output".into())).unwrap();
+        assert!(show(&mut a).contains("new output"));
     }
     #[test]
     fn different_chat_preview_is_visible_without_inheriting_input() {
