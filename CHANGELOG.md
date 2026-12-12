@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.0 - Multi-project workbench
+
+- Press / from Home or a read-only conversation to switch projects. Alt+I opens the inbox and Alt+J opens recent tasks. Esc restores the previous conversation.
+- Pin a conversation with Alt+V, open another and use Tab to swap panes. Ctrl+F searches retained terminal history.
+- Use Alt+D to inspect tracked changes. W creates a worktree from HEAD. V queues a review with another AI session in the same project. Reviewers see the live workspace, which may change after submission.
+- Run maid --clients to check client capabilities and maid --diagnose to inspect the active installation.
+- Claude Code folder trust prompts now block task delivery until the user makes a choice.
+
 ## v0.5.10 - Clearer workbench navigation
 
 - Resume and External read-only are the two conversation lists. Press R to refresh both or click Refresh at the right of the footer.
