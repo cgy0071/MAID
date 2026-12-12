@@ -67,14 +67,10 @@ impl Picker {
     pub(super) fn view(&mut self,state:&Path)->Result<()> {
         let row=self.external_row().context("Select a live window")?;
         anyhow::ensure!(row.source=="herdr" && !matches!(row.status.as_str(),"unavailable"|"exited"),"Select a live Herdr window");
-        self.read_snapshot(state,row,false)
-    }
-
-    pub(super) fn read_snapshot(&mut self,state:&Path,row:external::Row,resolve:bool)->Result<()> {
         let state=state.to_owned();
         let (tx,rx)=mpsc::channel();
         thread::Builder::new().name("maid-view-only".into()).spawn(move||{
-            let _=tx.send(if resolve {external::current_preview(&state,&row)}else{external::preview(&state,&row)});
+            let _=tx.send(external::preview(&state,&row));
         })?;
         self.snapshot=Some(("Reading window...".into(),0,0));
         self.reading=Some(rx);

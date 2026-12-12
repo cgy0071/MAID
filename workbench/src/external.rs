@@ -4,7 +4,7 @@
 mod live;
 
 pub fn can_reply(r:&Row)->bool{
-    r.claimed && !matches!(r.status.as_str(),"unavailable"|"exited") && r.source=="herdr" &&
+    r.claimed && !matches!(r.status.as_str(),"unavailable"|"exited"|"pane-only") && r.source=="herdr" &&
         serde_json::from_str::<(String,String,Option<String>)>(&r.instance)
             .is_ok_and(|(terminal,agent,_)| text_ok(&terminal) && text_ok(&agent) && !agent.eq_ignore_ascii_case("shell"))
 }
@@ -134,15 +134,21 @@ pub fn inventory(state:&Path)->Option<Vec<u8>>{
     let exe=live::sources(state).ok()?.herdr?;
     live::command(&exe,&["pane","list"]).ok()
 }
-pub fn update_link(r:&mut Row,inventory:Option<&[u8]>) -> bool {
-    if r.source!="herdr"{return false}
+// A different chat may be viewed only as a separate, unclaimed pane.
+pub fn update_link(r:&mut Row,inventory:Option<&[u8]>) -> Option<Row> {
+    if r.source!="herdr"{return None}
     r.status="unavailable".into();
-    let Some(items)=inventory.and_then(|bytes|live::panes(&r.project,bytes).ok()) else{return false};
-    let Some(current)=items.into_iter().find(|v|v.row.id==r.id).map(|v|v.row) else{return false};
-    if current.instance==r.instance {r.status=current.status;return false}
+    let items=live::panes(&r.project,inventory?).ok()?;
+    let current=items.into_iter().find(|v|v.row.id==r.id)?.row;
+    if current.instance==r.instance {r.status=current.status;return None}
     let parse=|v:&str|serde_json::from_str::<(String,String,Option<String>)>(v).ok();
-    matches!((parse(&r.instance),parse(&current.instance)),
+    if matches!((parse(&r.instance),parse(&current.instance)),
         (Some((t,a,Some(old))),Some((u,b,Some(new)))) if t==u && a==b && old!=new)
+        && matches!(current.status.as_str(),"running"|"working"|"idle"|"done") {
+        r.status="pane-only".into();
+        return Some(current)
+    }
+    None
 }
 pub fn saved(state:&Path,project:&Path)->Result<Vec<Row>>{
     let path=state.join("external-bindings.sqlite3");
@@ -174,18 +180,6 @@ pub fn unbind(state:&Path,r:&Row)->Result<()>{
     let n=db.execute("DELETE FROM external_claims WHERE project=? AND source=? AND window=? AND instance=?",params![r.project.to_string_lossy(),r.source,r.id,r.instance])?;
     ensure!(n==1,"Binding changed or was already removed");Ok(())
 }
-pub fn current_preview(state:&Path,old:&Row)->Result<String>{
-    ensure!(old.source=="herdr","Select a Herdr window");
-    let bytes=inventory(state).context("Cannot read Herdr inventory")?;
-    let row=live::panes(&old.project,&bytes)?.into_iter().map(|v|v.row)
-        .find(|r|r.id==old.id && r.status!="exited").context("Original pane closed or moved")?;
-    let identity=|r:&Row|serde_json::from_str::<(String,String,Option<String>)>(&r.instance);
-    let (terminal,agent,_)=identity(old)?;
-    let (current,client,_)=identity(&row)?;
-    ensure!(terminal==current && agent==client,"Terminal or client changed. Select a live window in External.");
-    preview(state,&row)
-}
-
 pub fn preview(state:&Path,r:&Row)->Result<String>{
     if r.source=="herdr"{let exe=live::sources(state)?.herdr.context("External source disabled")?;return live::checked_read(r,|args|live::command(&exe,args));}
     let rec=resolve(state,r)?;
@@ -204,7 +198,7 @@ pub fn active_history(state: &Path, project: &Path, key: &crate::history::Key) -
 
 // Both callers pass project-scoped inventory. Never infer ownership from cwd alone.
 pub fn matches_history(row: &Row, key: &crate::history::Key) -> bool {
-    if row.source != "herdr" || matches!(row.status.as_str(), "exited" | "unavailable") {
+    if row.source != "herdr" || matches!(row.status.as_str(), "exited" | "unavailable" | "pane-only") {
         return false;
     }
     let Ok((_, agent, Some(id))) = serde_json::from_str::<(String, String, Option<String>)>(&row.instance) else { return false; };
@@ -309,10 +303,13 @@ fn changed_chat_is_distinct_from_reused_terminal() -> Result<()> {
     let mut row=live::panes(&root,&list("first"))?.remove(0).row;
     row.claimed=true;
     let saved=row.instance.clone();
-    assert!(update_link(&mut row,Some(&list("second"))));
+    let view=update_link(&mut row,Some(&list("second"))).unwrap();
+    assert_ne!(view.instance,saved);
+    assert!(!view.claimed && !can_reply(&view));
+    assert_eq!(row.status,"pane-only");
     assert_eq!(row.instance,saved);
     assert!(!can_reply(&row));
-    assert!(!update_link(&mut row,Some(&list("first"))));
+    assert!(update_link(&mut row,Some(&list("first"))).is_none());
     assert!(can_reply(&row));
     Ok(())
 }

@@ -45,7 +45,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{CenterRow(usize),SwitchPane,Field(usize),NewTarget,ViewCurrent,NativeResume,Keyboard,Reply,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Keyboard,Reply,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -620,7 +620,8 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let external=w.is_some_and(|i|a.wins[i].external.is_some());
     let output_unavailable=w.is_some_and(|i|a.wins[i].output_unavailable);
     let editing=(live && a.typing) || a.keyboard.is_some();
-    let badge=if a.keyboard.as_ref().is_some_and(|k|!k.ready){"HERDR | CHECKING..."}else if a.keyboard.is_some(){"HERDR | KEYBOARD | Ctrl+] Release"}else if w.is_some_and(|i|a.wins[i].external.as_ref().is_some_and(external::can_reply)){"HERDR | Enter: Reply"}else if external{"EXTERNAL · VIEW ONLY"}else if output_unavailable{"OUTPUT UNAVAILABLE"}else if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
+    let pane_only=w.is_some_and(|i|a.wins[i].external.as_ref().is_some_and(|r|r.status=="pane-only"));
+    let badge=if pane_only{"HERDR | DIFFERENT CHAT | READ ONLY"}else if a.keyboard.as_ref().is_some_and(|k|!k.ready){"HERDR | CHECKING..."}else if a.keyboard.is_some(){"HERDR | KEYBOARD | Ctrl+] Release"}else if w.is_some_and(|i|a.wins[i].external.as_ref().is_some_and(external::can_reply)){"HERDR | Enter: Reply"}else if external{"EXTERNAL · VIEW ONLY"}else if output_unavailable{"OUTPUT UNAVAILABLE"}else if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
     let heading=format!(" {badge} |{}",title);
     let accent=themed(a.color,if editing && !output_unavailable{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
     let b=if full{
@@ -703,6 +704,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                 }
                 if rows.len()>cap { conversations.push(Line::from(format!("{}-{}/{}",off+1,(off+cap).min(rows.len()),rows.len()))); }
             },
+            Node::Window(_) if pane_only=>{text.push("Herdr | Different chat | Read only".into());screen=true;},
             Node::Window(i)=>{let win=&a.wins[i];text.push(format!("{} | {}",if win.external.as_ref().is_some_and(|r|r.status=="unavailable"){"Link not verified"}else if win.external.as_ref().is_some_and(external::can_reply){"Herdr | Open to reply"}else if win.external.is_some(){"External (view only)"}else{center::status(a,win)},if win.role.is_empty(){"unassigned"}else{win.role.as_str()}));screen=true;}
         }
     }
@@ -787,8 +789,9 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         let external=a.wins[i].external.is_some();
         let receive_left=a.wins[i].receive_left;
         for (label,action,rect) in toolbar(inside,external,a.wins[i].alive,receive_left!=0,a.waiting_receipt().is_some()){
-            let (label,action)=if action==Click::SendTask && a.wins[i].external.as_ref().is_some_and(|r|r.source=="herdr" && r.status=="unavailable"){
-                ("[View pane]",Click::ViewCurrent)
+            let (label,action)=if pane_only && action==Click::SendTask {
+                ("[Resume]",Click::NativeResume)
+            }else if pane_only && matches!(action,Click::Role|Click::Transfer){continue
             }else if action==Click::SendTask && full && a.wins[i].external.as_ref().is_some_and(external::can_reply){
                 if a.keyboard.is_some(){("[Release]",Click::Keyboard)}else{("[Resume]",Click::NativeResume)}
             }else if action==Click::Open && full && a.wins[i].external.as_ref().is_some_and(external::can_reply){("[Chat]",Click::Reply)}else{(label,action)};
@@ -958,14 +961,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         match action {Click::Confirm=>*yes=true,Click::Cancel=>*yes=false,_=>return Ok(())}
         key(a,KeyEvent::new(K::Enter,Mod::NONE),db,1)?;return Ok(())
     }
-    if action==Click::ViewCurrent {
-        let row=a.window().and_then(|i|a.wins[i].external.clone()).context("No linked window")?;
-        let mut picker=Picker::scan(row.project.clone(),a.state.clone(),a.clients.clone(),a.demo)?;
-        picker.select_section(Section::External);
-        picker.read_snapshot(&a.state,row,true)?;
-        a.page=Page::Reopen(picker);
-        return Ok(())
-    }
+    if action==Click::NativeResume{return open_native_history(a)}
     if action==Click::SwitchPane{
         if !a.compact{return Ok(())}
         if matches!(a.page,Page::Conversation) || (matches!(a.page,Page::Home) && a.folded){
@@ -1011,7 +1007,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         if *j<2{return Ok(())}
     }else if action==Click::Submit{a.save_focus=form_field(&a.page).is_some();}
     else if action!=Click::SendTask && matches!(a.page,Page::Conversation){
-        if action==Click::NativeResume{return open_native_history(a)}
+
         if action==Click::Keyboard{return linked_keys::start(a)}
         if action==Click::Reply{
             key(a,KeyEvent::new(K::Enter,Mod::NONE),db,1)?;
@@ -1039,6 +1035,13 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     if matches!(a.page,Page::Home|Page::Setup(..)|Page::Folder(..)|Page::SecBrowse(..)|Page::Conversation){a.carets=[usize::MAX;5];}
     if matches!(a.page,Page::Conversation) && k.modifiers==Mod::ALT && matches!(k.code,K::Char('k'|'K')) && a.window().is_some_and(|i|a.wins[i].external.is_some()){
         linked_keys::start(a)?;return Ok(true)
+    }
+    if matches!(a.page,Page::Home|Page::Conversation) && !a.typing &&
+        a.window().is_some_and(|i|a.wins[i].external.as_ref().is_some_and(|r|r.status=="pane-only")) &&
+        ((k.modifiers==Mod::ALT && matches!(k.code,K::Char('e'|'E'|'t'|'T'|'k'|'K'))) ||
+         (k.modifiers==Mod::CONTROL && k.code==K::Char('k'))) {
+        a.note="Different chat. Read only; original role preserved.".into();
+        return Ok(true)
     }
     if workspace::handle(a,k,page)?{return Ok(true)}
     if changes::handle(a,k,page)?{return Ok(true)}
@@ -1332,7 +1335,11 @@ struct Guard;
 impl Drop for Guard{fn drop(&mut self){let _=execute!(io::stdout(),DisableMouseCapture,event::DisableFocusChange,event::DisableBracketedPaste,crossterm::cursor::Show,LeaveAlternateScreen);let _=disable_raw_mode();}}
 fn upsert_external(a:&mut App,db:&Path,p:usize,r:external::Row)->Result<usize>{let body=external::preview(&a.state,&r)?;apply_external(a,db,p,r,Some(body))}
 fn apply_external(a:&mut App,db:&Path,p:usize,r:external::Row,body:Option<String>)->Result<usize>{let id=format!("external:{}",serde_json::to_string(&(&r.project,&r.source,&r.id,&r.instance))?);
-    if let Some(i)=a.wins.iter().position(|w|w.id==id){a.wins[i].visible=true;if let Some(body)=body{a.wins[i].body=body;}a.wins[i].alive=matches!(r.status.as_str(),"running"|"working"|"idle"|"done");a.wins[i].external=Some(r);return Ok(i)}
+    if let Some(i)=a.wins.iter().position(|w|w.id==id){a.wins[i].visible=true;
+        if let Some(body)=body {a.wins[i].body=body;}
+        else if r.status=="pane-only" || a.wins[i].external.as_ref().is_some_and(|old|old.status=="pane-only" || old.status=="unavailable") {
+            a.wins[i].body="Reading current window...".into();
+        }a.wins[i].alive=matches!(r.status.as_str(),"running"|"working"|"idle"|"done");a.wins[i].external=Some(r);return Ok(i)}
     let role=ledger::role(db,&id)?;a.wins.push(Win{p,name:r.name.clone(),id,kind:String::new(),role,alive:matches!(r.status.as_str(),"running"|"working"|"idle"|"done"),receive_left:0,secretary:false,external:Some(r),body:body.unwrap_or_else(||"External window selected; waiting for output...".into()),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(24,80)});Ok(a.wins.len()-1)}
 fn paths_same(a:&Path,b:&Path)->bool{a==b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a,b)|a==b)}
 fn folder(path:PathBuf)->Result<Page>{let mut rows=std::fs::read_dir(&path)?.filter_map(|e|e.ok()).filter(|e|e.file_type().is_ok_and(|t|t.is_dir())).map(|e|e.path()).collect::<Vec<_>>();rows.sort();Ok(Page::Folder(path,0,rows))}
@@ -1501,12 +1508,11 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             }
         };
         let rows=saved.into_iter().map(|mut r|{
+            let mut pane=None;
             if r.source=="herdr" {
-                let changed=external::update_link(&mut r,inventory.get_or_init(||external::inventory(&xstate)).as_deref());
+                pane=external::update_link(&mut r,inventory.get_or_init(||external::inventory(&xstate)).as_deref());
                 if r.status=="unavailable" {
-                    let message=if changed {
-                        "Herdr reports a different conversation in this terminal. Click View pane for a read-only snapshot. Original binding preserved."
-                    } else if inventory.get().is_some_and(Option::is_none) {
+                    let message=if inventory.get().is_some_and(Option::is_none) {
                         "Cannot read Herdr inventory. Retrying automatically; no need to unbind."
                     } else {
                         "Original window closed or changed. A: resume saved chat. Tab: check live windows."
@@ -1515,7 +1521,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 }
             }
             let id=format!("external:{}",serde_json::to_string(&(&r.project,&r.source,&r.id,&r.instance)).unwrap_or_default());
-            let body=(Some(&id)==selected.as_ref()).then(||match external::preview(&xstate,&r){
+            let body=(Some(&id)==selected.as_ref()).then(||match external::preview(&xstate,pane.as_ref().unwrap_or(&r)){
                 Ok(v) if !v.trim().is_empty()=>v, Ok(_)=>"This window has no readable output yet.".into(),
                 Err(e)=>format!("Cannot read this window: {e}")});(r,body)
         }).collect();
@@ -2142,6 +2148,29 @@ mod tests{
         assert_eq!(std::fs::read_to_string(root.join("calls"))?,"1");
         std::fs::remove_dir_all(root)?;
         Ok(())
+    }
+    #[test]
+    fn different_chat_preview_is_visible_without_inheriting_input() {
+        let mut a=test_app();
+        let db=Path::new("unused");
+        let path=a.projects[0].1.clone();
+        let row=external::Row{project:path.clone(),source:"herdr".into(),id:"pane".into(),
+            instance:r#"["term","codex","saved"]"#.into(),name:"Example".into(),status:"pane-only".into(),claimed:true};
+        let i=apply_external(&mut a,db,0,row.clone(),Some("current pane output".into())).unwrap();
+        a.navigate(Node::Window(i));
+        let mut t=Terminal::new(TestBackend::new(120,30)).unwrap();
+        for _ in 0..2 {
+            t.draw(|f|{draw(f,&mut a);}).unwrap();
+            let text=t.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
+            assert!(text.contains("current pane output") && text.to_lowercase().contains("different chat"));
+            assert!(!a.buttons.iter().any(|(_,c)|matches!(c,Click::Reply|Click::Keyboard|Click::Transfer|Click::SendTask)));
+            key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),db,10).unwrap();
+            assert!(!a.typing && a.reply.is_none());
+        }
+        let mut restored=row;
+        restored.status="idle".into();
+        apply_external(&mut a,db,0,restored,None).unwrap();
+        assert!(!a.wins[i].body.contains("current pane output"));
     }
     #[test]fn external_enter_survives_inventory_refresh_and_revocation(){
         let mut a=test_app();let path=a.projects[0].1.clone();let db=Path::new("unused-fixture.sqlite");
