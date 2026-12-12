@@ -59,3 +59,9 @@ From a source checkout, run `python tools/observe_receipt.py <window-tasks.sqlit
 If the sender says the target client is asking for approval, open the target conversation and check whether it is requesting the receipt tool. To submit this summary, allow that one call in the client, then check the original task in the sender. Do not resend while waiting. The task changes to done only when a matching receipt arrives.
 
 If a task has no receipt and you have checked the target, select **Review receipt** in that target conversation (or Alt+R in read-only mode). **Keep waiting** is the default. **Stop waiting** records no verified completion, keeps the conversation open and sends no input. Review the target prompt and choose **Allow next task** again before sending any queued work.
+
+## Review project changes
+
+Select a repository root or its conversation and press Alt+D. R refreshes the tracked diff. Untracked files appear by name only. W and Enter create a new branch and worktree at HEAD next to the project index. Existing edits stay in the original folder.
+
+From a live project conversation, press V, choose another managed AI session in the same project and confirm. MAID checks the preview again before queuing instructions. The reviewer sees a live workspace that may change while queued. This does not freeze files or grant approval.
