@@ -119,6 +119,10 @@ impl Grid {
         self.origin_mode = self.saved_origin_mode;
     }
 
+    pub fn retained_rows(&self) -> impl DoubleEndedIterator<Item = &crate::row::Row> {
+        self.scrollback.iter().chain(self.rows.iter())
+    }
+
     pub fn visible_rows(&self) -> impl Iterator<Item = &crate::row::Row> {
         let scrollback_len = self.scrollback.len();
         let rows_len = self.rows.len();

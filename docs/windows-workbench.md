@@ -1,5 +1,11 @@
 # MAID for Windows x64
 
+## Compare and search conversations (candidate)
+
+On a managed conversation in preview or read-only mode, press Alt+V to pin it. Select another conversation to see both. Tab or a click on the lower pane swaps them. The lower pane cannot type or resize its client. Scroll each pane independently. Alt+V removes the pin. Below 72 columns or 17 rows the second pane hides automatically.
+
+Ctrl+F searches a snapshot of the active terminal buffer, newest first, up to 1 MiB. Select a result and press Ctrl+C to copy the complete line. Esc returns to live output. While typing, these keys belong to the client. Normal exit saves the sidebar width and managed window identities locally; reopening never restores input rights or relaunches a missing client.
+
 ## Install or update from PowerShell
 
 ```powershell

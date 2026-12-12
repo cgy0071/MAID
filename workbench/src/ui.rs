@@ -1,3 +1,4 @@
+#[path="workspace.rs"] mod workspace;
 #[path="center.rs"] mod center;
 use unicode_segmentation::UnicodeSegmentation;
 #[path="forms.rs"] mod forms;
@@ -114,7 +115,7 @@ impl ViewportPan {
         }
     }
 }
-struct App { hub:center::Hub, upgrade_blockers:std::collections::BTreeMap<String, UpgradeBlocker>, available:Option<String>, sidebar_width:Option<u16>, carets:[usize;5], picker_area:Rect, viewport:Rect, project_area:Rect, compact:bool, launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, cancel_focus:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, pan:ViewportPan, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
+struct App { layout:workspace::Layout, hub:center::Hub, upgrade_blockers:std::collections::BTreeMap<String, UpgradeBlocker>, available:Option<String>, sidebar_width:Option<u16>, carets:[usize;5], picker_area:Rect, viewport:Rect, project_area:Rect, compact:bool, launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, cancel_focus:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, pan:ViewportPan, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
 impl App {
     fn tree(&self)->Vec<Node> {
         let mut v=vec![Node::Secretary];
@@ -533,7 +534,14 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     a.buttons.clear();let full=matches!(a.page,Page::Conversation);
     let tree_only=a.compact && matches!(a.page,Page::Home) && !a.folded;
     let hidden=if a.compact{!tree_only}else{full && a.folded};
-    let (mut left,right,foot)=panes(f.area(),hidden,a.sidebar_width);
+    let (mut left,mut right,foot)=panes(f.area(),hidden,a.sidebar_width);
+    if let Some(find)=&a.layout.find {
+        a.layout.area=Rect::default();
+        find.draw(f,Rect::new(f.area().x,f.area().y,f.area().width,left.height),a.color);
+        footer(f,foot,&[("Up/Down","Move"),("Ctrl+C","Copy"),("Esc","Back")],a.color);
+        return (Rect::default(),vec![])
+    }
+    workspace::split(f,a,&mut right);
     if tree_only{left.width=f.area().width;}
     let inner=panel("",a.color).inner(left);
     let mut shown=vec![];
@@ -649,7 +657,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let mut text=Vec::new(); let mut conversations=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Help(_)=>{text.push("Quick guide".into());text.push("Home: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume a saved chat or link an external window for viewing. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Esc returns focus to Projects. Q quits from home."].map(String::from));},
+        Page::Help(_)=>{text.push("Quick guide".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume a saved chat or link an external window for viewing. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Esc returns focus to Projects. Q quits from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -822,6 +830,8 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
 }
 fn wheel(a:&mut App,sidebar:Rect,m:event::MouseEvent)->Result<()>{
     let down=m.kind==MouseEventKind::ScrollDown;
+    if let Some(find)=&mut a.layout.find{find.shift(down,3);return Ok(())}
+    if a.layout.area.contains((m.column,m.row).into()){a.layout.wheel(down);return Ok(())}
     if let Page::Center(v)=&mut a.page {v.shift(down);return Ok(())}
     let pos=(m.column,m.row).into();
     if sidebar.contains(pos) {
@@ -970,6 +980,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
 fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     if k.kind==KeyEventKind::Release || (k.kind==KeyEventKind::Repeat && matches!(k.code,K::Enter|K::Delete)){return Ok(true)}
     if matches!(a.page,Page::Home|Page::Setup(..)|Page::Folder(..)|Page::SecBrowse(..)|Page::Conversation){a.carets=[usize::MAX;5];}
+    if workspace::handle(a,k,page)?{return Ok(true)}
     if center::handle(a,k)? {return Ok(true)}
     if draft_key(a,k){return Ok(true)}
     if let Page::Reopen(picker) = &mut a.page {
@@ -1273,8 +1284,8 @@ fn valid_dir(p:&Path)->Result<PathBuf>{ensure!(p.is_absolute() && p.is_dir(),"En
 fn sec_browse(dir:PathBuf,original:PathBuf,c:usize)->Result<Page>{let dir=valid_dir(&dir)?;let Page::Folder(_,_,rows)=folder(dir.clone())? else{unreachable!()};Ok(Page::SecBrowse(dir,0,rows,original,c))}
 fn drive_picker(original:PathBuf,c:usize)->Page{let roots=(b'A'..=b'Z').map(|v|PathBuf::from(format!("{}:/",v as char))).filter(|p|p.is_dir()).collect();Page::SecBrowse(PathBuf::new(),0,roots,original,c)}
 fn load_secretary(state:&Path,index:&Path,clients:&[String])->(PathBuf,usize){let data=std::fs::read(state.join("secretary.json")).ok().and_then(|v|serde_json::from_slice::<serde_json::Value>(&v).ok()).unwrap_or_default();let dir=data["cwd"].as_str().map(Path::new).map(Path::to_path_buf).unwrap_or_else(||recommended_dir(index));(dir,clients.iter().position(|c|Some(c.as_str())==data["client"].as_str()).unwrap_or(0))}
-enum Update{ConnectionPending,HostOffline,HostRecovered(Host,Vec<Info>),HostUpgraded(Host),UpgradeBlockers(std::collections::BTreeMap<String, UpgradeBlocker>),Roster(Vec<Info>),Available(String),Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),ScreenUnavailable(String),Error(String)}
-fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::HostUpgraded(host)=>{
+enum Update{Pinned(String,usize,crate::host::Snapshot),ConnectionPending,HostOffline,HostRecovered(Host,Vec<Info>),HostUpgraded(Host),UpgradeBlockers(std::collections::BTreeMap<String, UpgradeBlocker>),Roster(Vec<Info>),Available(String),Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),ScreenUnavailable(String),Error(String)}
+fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Pinned(id,request,s)=>a.layout.snapshot(id,request,s),Update::HostUpgraded(host)=>{
     a.host=host;
     a.upgrade_blockers.clear();
     a.typing=false;
@@ -1310,7 +1321,7 @@ fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::HostUpgraded(
                 a.note="Conversation closed.".into();
             }
         }
-        apply(a,db,Update::List(items))?;center::refresh(a);
+        apply(a,db,Update::List(items))?;workspace::roster(a);center::refresh(a);
     },Update::Available(version)=>a.available=Some(version),Update::Tasks(v)=>{a.envelopes=v;center::refresh(a)},Update::External(path,items)=>{if let Some(p)=a.projects.iter().position(|(_,root)|root==&path){for w in &mut a.wins{if w.p==p && w.external.is_some(){w.visible=false;}}for(r,body)in items{apply_external(a,db,p,r,body)?;}for w in &mut a.wins{if w.p==p && w.external.is_some() && !w.visible{w.body.clear();}}if let Some(i)=a.window(){if !a.wins[i].visible{a.navigate(Node::Project(p));a.page=Page::Home;a.note="External binding changed. Refresh with A.".into();}}}},Update::Error(e)=>a.note=e,Update::List(items)=>{let previous=if a.selected==Node::Secretary{a.window()}else{None};for row in items{
     a.hub.activity.insert(row.id.clone(),row.activity.clone());
     if let Some(w)=a.wins.iter_mut().find(|w|w.id==row.id){w.alive=row.alive;w.receive_left=row.receive_left;continue}
@@ -1413,6 +1424,8 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         }).collect();
         if xtx.send(Update::External(p,rows)).is_err(){return}
     }std::thread::sleep(Duration::from_millis(800));});
+    let pinned=Arc::new(Mutex::new(None::<(String,usize)>));
+    let peer=pinned.clone();
     let host_state=state.to_owned();
     let mut writer_live=host.connection_monitor();
     let snapshots=std::thread::spawn(move||{let mut last=Instant::now()-Duration::from_secs(5);let mut prev=None;
@@ -1421,6 +1434,8 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         let mut bounds=LegacyScrollBounds::default();
         let mut recovery_notified=false;
         let mut reconnecting=false;
+        let mut peer_stamp=None;
+        let mut peer_since=Instant::now();
         loop{
         if !reader.connected() || !writer_live.load(std::sync::atomic::Ordering::Acquire){
             if !reconnecting {
@@ -1493,6 +1508,19 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             }
             last=Instant::now();
         }
+        if peer_since.elapsed()>=Duration::from_millis(150){
+            let request=peer.lock().unwrap().clone();
+            if let Some((id,offset))=request {
+                if let Ok(s)=reader.snapshot(&id,offset){
+                    let stamp=(id.clone(),offset,s.generation,s.rows,s.cols,s.scroll);
+                    if peer_stamp.as_ref()!=Some(&stamp){
+                        peer_stamp=Some(stamp);
+                        if tx.send(Update::Pinned(id,offset,s)).is_err(){break}
+                    }
+                }
+            }else{peer_stamp=None}
+            peer_since=Instant::now();
+        }
         let (revision,selected)=demand.lock().unwrap().clone();
         if let Some((id,scroll))=selected{
             match bounds.snapshot(&id,scroll,|offset|reader.snapshot(&id,offset)){
@@ -1515,9 +1543,10 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             }
         }else{prev=None}
         std::thread::park_timeout(Duration::from_millis(75));}});
-    let mut retry_resize=Instant::now();let mut view_owner:Option<String>=None;let mut observed_geometry=None;let mut settled_since=Instant::now();let mut a=App{hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
+    let mut retry_resize=Instant::now();let mut view_owner:Option<String>=None;let mut observed_geometry:Option<(String,(u16,u16))>=None;let mut settled_since=Instant::now();let mut a=App{layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
 
     if a.hub.load(&a.state).is_err(){a.note="Read markers unavailable. Tasks are unchanged.".into()}
+    a.sidebar_width=a.layout.load(&a.state).unwrap_or(None);
     let mut dragging_divider=false;
     let mut pending=None; let mut dirty=true; let mut hit=(Rect::default(),Vec::new());
     let mut drawn=ratatui::layout::Size::default();
@@ -1533,7 +1562,9 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 None => {},
             }
         }
+        if let Some(find)=&mut a.layout.find{dirty|=find.poll();}
         refresh_layout(&mut term,&mut a,&mut drawn,&mut hit,dirty)?;
+        *pinned.lock().unwrap()=a.layout.pinned.clone().filter(|_|!a.layout.area.is_empty()).map(|id|(id,a.layout.offset));
         dirty=false;
         *watch.lock().unwrap()=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
         {let next=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));
@@ -1547,7 +1578,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         }
         // Follow the focused viewport, not the input toggle. While looking at
         // history, keep rendering the cached grid and do not resize the PTY.
-        let desired=a.child_geometry();
+        let desired=if a.layout.find.is_some(){observed_geometry.clone()}else{a.child_geometry()};
         if view_owner.as_ref()!=desired.as_ref().map(|(id,_)|id){
             if let Some(id)=view_owner.take(){let _=a.host.release_view(&id);}
         }
@@ -1564,8 +1595,14 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         if matches!(&input,Event::Mouse(m) if m.kind==MouseEventKind::Moved){continue}
         dirty=true;
         match input{
+            Event::Paste(value) if a.layout.find.is_some()=>a.layout.find.as_mut().unwrap().paste(&value),
+            Event::Mouse(m) if a.layout.find.is_some() && !matches!(m.kind,MouseEventKind::ScrollUp|MouseEventKind::ScrollDown)=>{},
             Event::Paste(value)=>if matches!(a.page,Page::Conversation) && a.typing{if let Some(i)=a.window().filter(|&i|!a.wins[i].output_unavailable){match a.host.input(&a.wins[i].id,value.as_bytes()){Ok(())=>a.scroll_to_live(),Err(e)=>a.note=e.to_string()}}}else{paste_draft(&mut a,&value)},
             Event::Key(k)=>{let step=term.size()?.height.saturating_sub(6).max(1) as usize;match key(&mut a,k,db,step){Ok(false)=>break,Err(e)=>a.note=format!("Action failed: {e}"),_=>{}}},
+            Event::Mouse(m) if m.kind==MouseEventKind::Down(event::MouseButton::Left) && a.layout.area.contains((m.column,m.row).into())=>{
+                if a.typing{a.note="Release input before switching panes.".into()}
+                else if let Err(e)=workspace::handle(&mut a,KeyEvent::new(K::Tab,Mod::NONE),1){a.note=e.to_string()}
+            }
             Event::Mouse(m) if dragging_divider && matches!(m.kind,MouseEventKind::Drag(event::MouseButton::Left)|MouseEventKind::Up(event::MouseButton::Left))=>{
                 let width=term.size()?.width;
                 if width>=72 { a.sidebar_width=Some(m.column.max(16).min(width-32)); }
@@ -1607,7 +1644,8 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 },_=>{}
             },_=>{}
         }
-    }Ok(())
+    }
+    workspace::save(&a)
 }
 #[cfg(test)]
 mod tests{
@@ -1734,7 +1772,48 @@ mod tests{
         assert!(matches!(a.page,Page::Conversation) && !a.typing);
         Ok(())
     }
-    fn test_app()->App{App{hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
+    #[test]
+    fn split_routes_wheel_swaps_read_only_and_restores_by_id() -> Result<()> {
+        let mut a=test_app();
+        let db=Path::new("unused");
+        let mut other=test_app().wins.remove(0);
+        other.id="other".into();other.name="Second".into();
+        a.wins.push(other);
+        key(&mut a,KeyEvent::new(K::Char('v'),Mod::ALT),db,1)?;
+        a.navigate(Node::Window(1));
+        a.open_conversation(1);
+        let mut term=Terminal::new(TestBackend::new(120,36))?;
+        term.draw(|f|{draw(f,&mut a);})?;
+        let pane=a.layout.area;
+        assert!(pane.height>0 && a.viewport.bottom()<=pane.y);
+        a.layout.limit=30;
+        wheel(&mut a,Rect::default(),event::MouseEvent{kind:MouseEventKind::ScrollUp,column:pane.x+1,row:pane.y+1,modifiers:Mod::NONE})?;
+        assert_eq!((a.layout.offset,a.scroll),(3,0));
+        key(&mut a,KeyEvent::new(K::Tab,Mod::NONE),db,1)?;
+        assert_eq!(a.selected,Node::Window(0));assert!(!a.typing);
+        assert_eq!(a.layout.pinned.as_deref(),Some("other"));
+        let mut narrow=Terminal::new(TestBackend::new(48,24))?;
+        narrow.draw(|f|{draw(f,&mut a);})?;
+        assert!(a.layout.area.is_empty());
+        a.state=std::env::temp_dir().join(format!("layout-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+        std::fs::create_dir(&a.state)?;
+        a.sidebar_width=Some(27);
+        workspace::save(&a)?;
+        a.layout=Default::default();a.selected=Node::Secretary;a.page=Page::Home;
+        a.wins.reverse();
+        assert_eq!(a.layout.load(&a.state)?,Some(27));
+        workspace::roster(&mut a);
+        assert_eq!(a.selected,Node::Window(1));
+        assert_eq!(a.layout.pinned.as_deref(),Some("other"));
+        assert!(!a.typing);
+        a.wins[0].visible=false;
+        workspace::roster(&mut a);
+        assert!(a.layout.pinned.is_none());
+        std::fs::remove_file(a.state.join("layout.sqlite3"))?;
+        std::fs::remove_dir(a.state)?;
+        Ok(())
+    }
+    fn test_app()->App{App{layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
     #[test]
     fn wheel_coordinates_route_tree_content_and_ignore_forms() {
         let mut a=test_app();

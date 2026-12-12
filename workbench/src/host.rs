@@ -1046,6 +1046,11 @@ impl Hub{
  self.entries.insert(id,entry);Ok(json!(info))}
  _=>{let e=self.entries.get_mut(v["id"].as_str().unwrap_or("")).context("Conversation no longer available")?;
  match op{
+ "retained-lines"=>{
+    let lines=e.session.parser.lock().map_err(|_|anyhow!(TERMINAL_UNAVAILABLE))?
+        .screen().retained_lines(1024*1024);
+    Ok(json!(lines))
+ }
  "snapshot"=>{let mut p=e.session.parser.lock().map_err(|_|anyhow!(TERMINAL_UNAVAILABLE))?;
  let s=snapshot_at(&mut p,v["scroll"].as_u64().unwrap_or(0).min(4000) as usize,e.session.generation.load(Ordering::Relaxed));Ok(json!(s))}
  "wheel"=>{
@@ -1301,6 +1306,9 @@ impl Host{
  pub fn resize(&self,id:&str,rows:u16,cols:u16)->Result<()>{self.rpc(json!({"op":"resize","id":id,"rows":rows,"cols":cols}))?;Ok(())}
  pub fn fit_view(&self,id:&str,rows:u16,cols:u16)->Result<bool>{Ok(self.rpc(json!({"op":"fit-view","id":id,"rows":rows,"cols":cols}))?==true)}
  pub fn release_view(&self,id:&str)->Result<()>{self.rpc(json!({"op":"release-view","id":id}))?;Ok(())}
+ pub fn retained_lines(&self,id:&str)->Result<(Vec<String>,bool)>{
+    Ok(serde_json::from_value(self.rpc(json!({"op":"retained-lines","id":id}))?)?)
+ }
  pub fn snapshot(&self,id:&str,scroll:usize)->Result<Snapshot>{Ok(serde_json::from_value(self.rpc(json!({"op":"snapshot","id":id,"scroll":scroll}))?)?)}
  pub fn close(&self,id:&str)->Result<()>{self.rpc(json!({"op":"close","id":id}))?;Ok(())}
  pub fn stop_if_idle(&self)->Result<()>{self.rpc(json!({"op":"stop-if-idle"}))?;Ok(())}

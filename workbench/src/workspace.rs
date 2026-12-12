@@ -1,0 +1,272 @@
+//! Local presentation state. Only the main viewport owns an input lease.
+use super::*;
+use rusqlite::Connection;
+
+#[derive(Default)]
+pub(super) struct Layout {
+    pub pinned: Option<String>,
+    pub area: Rect,
+    pub pane: Option<vt100::Parser>,
+    pub offset: usize,
+    pub limit: usize,
+    pan: ViewportPan,
+    restore: Option<String>,
+    pub find: Option<Find>,
+}
+
+impl Layout {
+    fn pin(&mut self, id: Option<String>) {
+        self.pinned = id;
+        self.pane = None;
+        self.offset = 0;
+        self.limit = 0;
+        self.pan = ViewportPan::default();
+    }
+
+    pub fn load(&mut self, state: &Path) -> Result<Option<u16>> {
+        let path = state.join("layout.sqlite3");
+        if !path.is_file() { return Ok(None); }
+        let db = Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let (width, pinned, selected) = db.query_row(
+            "SELECT width,pinned,selected FROM layout WHERE slot=1", [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        self.pin(pinned);
+        self.restore = selected;
+        Ok(width)
+    }
+
+    pub fn snapshot(&mut self,id:String,requested:usize,s:crate::host::Snapshot) {
+        if self.pinned.as_ref()!=Some(&id) || requested!=self.offset { return }
+        let mut p=vt100::Parser::new(s.rows.max(1),s.cols.max(1),0);
+        p.process(&s.data);
+        self.limit=s.max_scroll.unwrap_or(s.scroll);
+        self.offset=s.scroll;
+        self.pane=Some(p);
+    }
+
+    pub fn wheel(&mut self,down:bool){
+        self.pan.slide(&mut self.offset,self.limit,down,3);
+    }
+}
+
+pub(super) fn save(a:&App)->Result<()> {
+    let db=Connection::open(a.state.join("layout.sqlite3"))?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS layout(slot INTEGER PRIMARY KEY,width INTEGER,pinned TEXT,selected TEXT)")?;
+    let selected=a.window().map(|i|&a.wins[i]).filter(|w|w.external.is_none() && w.visible).map(|w|&w.id);
+    db.execute("INSERT OR REPLACE INTO layout VALUES (1,?,?,?)",rusqlite::params![a.sidebar_width,a.layout.pinned,selected])?;
+    Ok(())
+}
+
+fn native(a:&App,id:&str)->Option<usize>{
+    a.wins.iter().position(|w|w.visible && w.external.is_none() && w.id==id && (!w.secretary || w.alive))
+}
+
+pub(super) fn roster(a:&mut App) {
+    if let Some(id)=a.layout.restore.take(){
+        if let Some(i)=native(a,&id){
+            if matches!(a.page,Page::Home) && !a.typing && a.selected==Node::Secretary{
+                a.navigate(if a.wins[i].secretary{Node::Secretary}else{Node::Window(i)});
+            }
+        }
+    }
+    if a.layout.pinned.as_ref().is_some_and(|id|native(a,id).is_none()){
+        a.layout.pin(None);
+    }
+}
+
+pub(super) fn split(f:&mut Frame,a:&mut App,right:&mut Rect){
+    a.layout.area=Rect::default();
+    if a.compact || right.height<16 || !matches!(a.page,Page::Home|Page::Conversation) {return}
+    let Some(i)=a.layout.pinned.as_ref().and_then(|id|native(a,id)) else{return};
+    if a.window()==Some(i) || a.window().is_none(){return}
+    let h=right.height/2;
+    right.height-=h;
+    let r=Rect::new(right.x,right.bottom(),right.width,h);
+    a.layout.area=r;
+    let w=&a.wins[i];
+    let label=if w.secretary{"Secretary"}else{&a.projects[w.p].0};
+    let title=format!(" Pinned | {label} / {} {} | Read only ",w.name,w.role);
+    let block=panel(&title,a.color);
+    let area=block.inner(r);
+    f.render_widget(block,r);
+    if let Some(p)=&a.layout.pane{
+        grid_window(f,area,p.screen(),a.color,true,&mut a.layout.pan,a.layout.offset>0);
+    }else{f.render_widget(Paragraph::new("Loading pinned conversation..."),area);}
+}
+
+type Captured = Result<(Vec<String>,bool)>;
+pub(super) struct Find {
+    rx: mpsc::Receiver<Captured>,
+    loading: bool,
+    lines:Vec<String>,
+    hits:Vec<usize>,
+    selected:usize,
+    query:String,
+    notice:String,
+    truncated:bool,
+}
+
+// Locate the match in original graphemes. Lowercasing can change byte length.
+fn excerpt(text:&str,query:&str,width:usize)->String{
+    if query.is_empty() || Span::raw(text).width()<=width{return fit_label(text,width)}
+    let Some(hit)=text.to_lowercase().find(&query.to_lowercase()) else{return fit_label(text,width)};
+    let mut lowered=0;
+    let mut at=0;
+    for (idx,g) in text.grapheme_indices(true){
+        lowered+=g.to_lowercase().len();
+        if lowered>hit{at=idx;break}
+    }
+    let mut available=width.saturating_sub(Span::raw(query).width()+4).min(width/3);
+    for (idx,g) in text[..at].grapheme_indices(true).rev(){
+        let w=Span::raw(g).width();
+        if w>available{break}
+        available-=w;
+        at=idx;
+    }
+    if at==0{return fit_label(text,width)}
+    fit_label(&format!("..{}",&text[at..]),width)
+}
+
+impl Find {
+    fn start(state:PathBuf,id:String)->Result<Self>{
+        let (tx,rx)=mpsc::channel();
+        std::thread::Builder::new().name("maid-find".into()).spawn(move||{
+            let _=tx.send(Host::negotiated_existing(&state).and_then(|h|h.retained_lines(&id)));
+        })?;
+        Ok(Self{rx,loading:true,lines:vec![],hits:vec![],selected:0,query:String::new(),notice:String::new(),truncated:false})
+    }
+
+    pub fn poll(&mut self)->bool{
+        if !self.loading{return false}
+        match self.rx.try_recv(){
+            Err(mpsc::TryRecvError::Empty)=>return false,
+            Ok(Ok((lines,cut)))=>{self.lines=lines;self.truncated=cut;self.filter();}
+            _=>self.notice="History unavailable. Check the background host.".into()
+        }
+        self.loading=false;
+        true
+    }
+
+    fn filter(&mut self){
+        let q=self.query.to_lowercase();
+        self.hits=self.lines.iter().enumerate().filter_map(|(i,line)|
+            (!line.trim().is_empty() && (q.is_empty()||line.to_lowercase().contains(&q))).then_some(i)).collect();
+        self.selected=0;
+    }
+    pub fn shift(&mut self,down:bool,n:usize){
+        self.selected=if down{self.selected.saturating_add(n).min(self.hits.len().saturating_sub(1))}
+            else{self.selected.saturating_sub(n)};
+    }
+    pub fn paste(&mut self,s:&str){
+        self.query.extend(s.chars().filter(|c|!c.is_control()).take(256usize.saturating_sub(self.query.chars().count())));
+        self.filter();
+    }
+    pub fn draw(&self,f:&mut Frame,r:Rect,color:bool){
+        let block=panel(" Find in terminal | Snapshot ",color);
+        let inner=block.inner(r);
+        f.render_widget(block,r);
+        if inner.is_empty(){return}
+        let line=|y|Rect::new(inner.x,y,inner.width,1);
+        let n=if self.hits.is_empty(){0}else{self.selected+1};
+        let head=format!("{n}/{}{} > {}",self.hits.len(),if self.truncated{" (recent only)"}else{""},self.query);
+        f.render_widget(Paragraph::new(head).style(themed(color,Color::Cyan)),line(inner.y));
+        if inner.height<2{return}
+        let cap=usize::from(inner.height.saturating_sub(2));
+        let start=(self.selected+1).saturating_sub(cap);
+        for (pos,&idx) in self.hits.iter().enumerate().skip(start).take(cap){
+            let st=if pos==self.selected{themed(color,Color::Cyan).add_modifier(Modifier::REVERSED)}else{Style::default()};
+            let label=excerpt(&self.lines[idx],&self.query,inner.width as usize);
+            f.render_widget(Paragraph::new(label).style(st),line(inner.y+1+(pos-start) as u16));
+        }
+        let msg=if self.loading{"Reading terminal history..."}else if !self.notice.is_empty(){&self.notice}
+            else if self.hits.is_empty(){"No matches"}else{"Newest first | Copy includes the complete logical line"};
+        f.render_widget(Paragraph::new(msg).style(themed(color,Color::Gray)),line(inner.bottom()-1));
+    }
+}
+
+#[cfg(windows)]
+fn copy(text:&str)->Result<()>{
+    use std::{io::Write,os::windows::process::CommandExt,process::{Command,Stdio}};
+    let path=PathBuf::from(std::env::var_os("SystemRoot").context("Windows directory unavailable")?).join("System32/clip.exe");
+    let mut child=Command::new(path).creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let bytes=text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+    let result=child.stdin.take().context("Clipboard unavailable")?.write_all(&bytes);
+    let status=child.wait()?;
+    result?;
+    ensure!(status.success(),"Clipboard unavailable");
+    Ok(())
+}
+#[cfg(not(windows))]
+fn copy(_text:&str)->Result<()>{anyhow::bail!("Clipboard requires Windows")}
+
+pub(super) fn handle(a:&mut App,k:KeyEvent,page:usize)->Result<bool>{
+    if let Some(v)=&mut a.layout.find{
+        match k.code{
+            K::Esc=>a.layout.find=None,
+            K::Down|K::Up=>v.shift(k.code==K::Down,1),
+            K::PageUp|K::PageDown=>v.shift(k.code==K::PageDown,page.max(1)),
+            K::Char('c') if k.modifiers==Mod::CONTROL=>{
+                if let Some(&i)=v.hits.get(v.selected){
+                    v.notice=if copy(&v.lines[i]).is_ok(){"Line copied"}else{"Clipboard unavailable"}.into();
+                }
+            }
+            K::Char(c) if !k.modifiers.intersects(Mod::CONTROL|Mod::ALT)=>v.paste(&c.to_string()),
+            K::Backspace=>{let end=v.query.grapheme_indices(true).next_back().map_or(0,|(i,_)|i);v.query.truncate(end);v.filter();}
+            _=>{}
+        }
+        return Ok(true)
+    }
+    if a.typing || !matches!(a.page,Page::Home|Page::Conversation){return Ok(false)}
+    let Some(i)=a.window() else{return Ok(false)};
+    if k.code==K::Char('f') && k.modifiers==Mod::CONTROL {
+        if a.wins[i].external.is_some(){a.note="History search requires a managed conversation.".into();}
+        else{a.layout.find=Some(Find::start(a.state.clone(),a.wins[i].id.clone())?);}
+        return Ok(true)
+    }
+    if k.code==K::Char('v') && k.modifiers==Mod::ALT{
+        if k.kind!=KeyEventKind::Press{return Ok(true)}
+        if a.layout.pinned.is_some(){
+            a.layout.pin(None);a.note="Split closed.".into();
+        }else if a.wins[i].external.is_none(){
+            a.layout.pin(Some(a.wins[i].id.clone()));
+            a.note="Pinned. Select another conversation to compare.".into();
+        }else{a.note="Pin a managed conversation.".into();}
+        return Ok(true)
+    }
+    if k.code==K::Tab && a.layout.area.height>0{
+        if let Some(other)=a.layout.pinned.as_ref().and_then(|id|native(a,id)){
+            if a.wins[i].external.is_none(){
+                a.layout.pin(Some(a.wins[i].id.clone()));
+                a.navigate(if a.wins[other].secretary{Node::Secretary}else{Node::Window(other)});
+            }
+        }
+        return Ok(true)
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn long_search_result_shows_the_matching_text(){
+        let text=format!("{} \u{4e2d}\u{6587}Test trailing context","x".repeat(160));
+        let shown=excerpt(&text,"\u{4e2d}\u{6587}test",18);
+        assert!(shown.contains("\u{4e2d}\u{6587}Test"));
+        assert!(Span::raw(shown).width()<=18);
+    }
+    #[test]
+    fn retained_search_joins_wrapped_unicode_and_keeps_hidden_screen_private(){
+        let mut p=vt100::Parser::new(3,8,40);
+        p.process("123456\u{4e2d}abc\r\nsecond\r\nthird\r\nfourth".as_bytes());
+        let (lines,cut)=p.screen().retained_lines(1024);
+        assert!(!cut);
+        assert_eq!(lines,["fourth","third","second","123456\u{4e2d}abc"]);
+        assert!(p.screen().retained_lines(10).1);
+        assert_eq!(p.screen().scrollback(),0);
+        p.process(b"\x1b[?1049h\x1b[Halt");
+        assert!(!p.screen().retained_lines(1024).0.join("").contains("second"));
+        p.process(b"\x1b[?1049l");
+        assert_eq!(p.screen().retained_lines(1024).0,lines);
+    }
+}

@@ -172,6 +172,33 @@ impl Screen {
         })
     }
 
+    /// Plain logical lines in the active buffer, newest first. This never
+    /// changes the viewport or exposes the hidden primary screen.
+    pub fn retained_lines(&self, budget: usize) -> (Vec<String>, bool) {
+        let mut remaining = budget;
+        let mut lines = Vec::new();
+        let mut parts = Vec::new();
+        for row in self.grid().retained_rows().rev() {
+            if !row.wrapped() && !parts.is_empty() {
+                parts.reverse();
+                lines.push(parts.concat());
+                parts.clear();
+            }
+            let mut text = String::new();
+            row.write_contents(&mut text, 0, self.size().1, false);
+            if text.len() + 1 > remaining {
+                return (lines, true);
+            }
+            remaining -= text.len() + 1;
+            parts.push(text);
+        }
+        if !parts.is_empty() {
+            parts.reverse();
+            lines.push(parts.concat());
+        }
+        (lines, false)
+    }
+
     /// Returns the text contents of the terminal logically between two cells.
     /// This will include the remainder of the starting row after `start_col`,
     /// followed by the entire contents of the rows between `start_row` and

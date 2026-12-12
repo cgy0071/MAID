@@ -63,6 +63,23 @@ pub fn lifecycle()->Result<()> {
     crate::projects::add(&idx,"Alpha",&a)?;crate::projects::add(&idx,"Beta",&b)?;
     let host=Host::connect(&root)?;let s=host.create(&a,"shell",false,20,80)?;
     let d=host.create(&b,"shell",false,20,80)?;
+    let observer=Host::negotiated_existing(&root)?;
+    host.acquire(&s.id)?;
+    host.input(&s.id,b"echo FIRST-PANE-MARKER\rfor /L %i in (1,1,40) do @echo line-%i\r")?;
+    let until=Instant::now()+Duration::from_secs(5);
+    loop{
+        let (lines,_)=observer.retained_lines(&s.id)?;
+        if lines.iter().any(|s|s.trim()=="line-40"){
+            ensure!(lines.iter().any(|s|s.trim()=="FIRST-PANE-MARKER"),"Missing scrollback marker");
+            break;
+        }
+        ensure!(Instant::now()<until,"No shell history");
+        thread::sleep(Duration::from_millis(50));
+    }
+    ensure!(!observer.retained_lines(&d.id)?.0.iter().any(|s|s.contains("FIRST-PANE-MARKER")),"Mixed project output");
+    ensure!(observer.acquire(&s.id).is_err(),"Observer stole writer lease");
+    host.release(&s.id)?;
+    drop(observer);
     let blank=crate::ledger::snapshot(&db,&s.id)?;
     let fields=["Reviewer".to_owned(),"Review cache".to_owned(),"Check results".to_owned()];
     crate::ledger::edit_fields(&db,&s.id,&blank,&fields)?;
