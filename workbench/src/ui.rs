@@ -41,7 +41,7 @@ impl ConfirmTarget {
         }
     }
 }
-enum Page { Send(String,String,String,usize), Home, Conversation, Help, Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
+enum Page { Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
 #[derive(Clone,Copy,Debug,PartialEq)]enum Click{SwitchPane,Field(usize),NewTarget,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
@@ -358,13 +358,18 @@ fn actions(page:&Page, node:Node, save:bool, typing:bool, can_enter:bool)->&'sta
         Page::Conversation if can_enter=>&[("Esc","Projects"),("Enter","Type"),("↑↓","Scroll"),("Ctrl+B","Sidebar")],
         Page::Conversation=>&[("Esc","Projects"),("↑↓","Scroll"),("Ctrl+B","Sidebar")],
         Page::Send(_,_,_,5)=>&[("←→","Button"),("Enter","Select"),("Esc","Cancel")],
-        Page::Send(..)=>&[("↑↓","Field"),("←→","Target"),("Enter","Select"),("Esc","Cancel")],
-        Page::Help=>&[("Esc","Back")],
+        Page::Send(_,_,_,0)=>&[("←→","Target"),("Enter","Message"),("Esc","Cancel"),("↑↓","Field")],
+        Page::Send(_,_,_,1)=>&[("Enter","Review"),("Esc","Cancel"),("↑↓","Field"),("←→","Cursor")],
+        Page::Send(_,_,_,4)=>&[("Enter","Toggle"),("Esc","Cancel"),("↑↓","Field")],
+        Page::Send(..)=>&[("Enter","Fill message"),("Esc","Cancel"),("↑↓","Field")],
+        Page::Help(_)=>&[("Esc","Back"),("↑↓","Scroll"),("PgUp/Dn","Page")],
         Page::Folder(..)|Page::SecBrowse(..)=>&[("↑↓","Move"),("←","Parent"),("Enter","Open"),("Ctrl+L","Path"),("Esc","Back")],
         Page::SecPath(..)=>&[("Enter","Use path"),("Esc","Cancel")],
         Page::ConfirmX(..)=>&[("Enter","Confirm"),("Esc","Cancel")],
-        Page::Reopen(picker) if picker.section == Section::Resume=>&[("R","Refresh"),("Tab","Section"),("↑↓","Move"),("Enter","Resume"),("Esc","Back")],
-        Page::Reopen(..)=>&[("R","Refresh"),("Tab","Section"),("↑↓","Move"),("Enter","Link"),("Esc","Back")],
+        Page::Reopen(picker) if picker.busy()=>&[],
+        Page::Reopen(picker) if picker.len()==0=>&[("Tab","Section"),("Esc","Back")],
+        Page::Reopen(picker) if picker.section == Section::Resume=>&[("Enter","Resume"),("Esc","Back"),("Tab","Section"),("↑↓","Move")],
+        Page::Reopen(..)=>&[("Enter","Link"),("Esc","Back"),("Tab","Section"),("↑↓","Move")],
         _ if save=>&[("←→","Button"),("Enter","Select"),("Esc","Cancel")],
         Page::Setup(_,_,false)=>&[("Enter","Browse"),("↑↓","Field"),("←→","Project"),("Esc","Back")],
         Page::Transfer(_)=>&[("←→","Target"),("↑↓","Field"),("N","New target"),("Esc","Back")],
@@ -616,12 +621,24 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     if let Page::Reopen(picker) = &a.page {
         a.picker_area=inside;picker.draw(f, inside, a.color, &mut a.buttons);
-        footer(f, foot, actions(&a.page, a.selected, false, false, false), a.color);
+        let mut primary = foot;
+        if !picker.busy() && foot.width >= 36 && foot.height > 0 {
+            let label = "R Refresh";
+            let hit = Rect::new(foot.right()-10, foot.y, 9, 1);
+            primary.width -= 11;
+            let style = themed(a.color, Color::Rgb(152,171,183));
+            f.render_widget(Paragraph::new(label).style(style), hit);
+            a.buttons.push((hit, Click::ReopenRefresh));
+        }
+        let hints = if primary.width < 41 && !picker.busy() && picker.len()>0 {
+            &[("Enter","Open"),("Esc","Back"),("Tab","List")][..]
+        } else { actions(&a.page, a.selected, false, false, false) };
+        footer(f, primary, hints, a.color);
         return (inner, shown);
     }
     let mut text=Vec::new(); let mut conversations=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Help=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume a saved chat or link an external window for viewing. Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Esc returns focus to Projects. Q quits from home."].map(String::from));},
+        Page::Help(_)=>{text.push("Quick guide".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume a saved chat or link an external window for viewing. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Esc returns focus to Projects. Q quits from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -650,8 +667,17 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             Node::Window(i)=>{let win=&a.wins[i];text.push(format!("{} | {}",if win.external.is_some(){"External (view only)"}else if win.alive{"Running"}else{"Exited"},if win.role.is_empty(){"unassigned"}else{win.role.as_str()}));screen=true;}
         }
     }
-    if matches!(a.page,Page::Help) && a.host.receipt_review{
+    if matches!(a.page,Page::Help(_)) && a.host.receipt_review{
         text.insert(1,"Alt+R or Review receipt: inspect a missing receipt in its target conversation.".into());
+    }
+    if let Page::Help(row)=&mut a.page {
+        let guide=Paragraph::new(text.join("\n")).wrap(Wrap{trim:true}).style(themed(a.color,Color::White));
+        let last=guide.line_count(inside.width.max(1)).saturating_sub(inside.height as usize);
+        *row=(*row).min(last as u16);
+        a.picker_area=inside;
+        f.render_widget(guide.scroll((*row,0)),inside);
+        footer(f,foot,actions(&a.page,a.selected,false,false,false),a.color);
+        return (inner,shown);
     }
     if matches!(a.page,Page::Home|Page::Conversation){
         if let Some(i)=w{
@@ -797,6 +823,10 @@ fn wheel(a:&mut App,sidebar:Rect,m:event::MouseEvent)->Result<()>{
             a.navigate(nodes[next]);
             a.page=if conversation && a.window().is_some(){Page::Conversation}else{Page::Home};
         }
+    }else if let Page::Help(row)=&mut a.page{
+        if a.picker_area.contains(pos){
+            *row=if down{row.saturating_add(3)}else{row.saturating_sub(3)};
+        }
     }else if let Page::Reopen(picker)=&mut a.page{
         if a.picker_area.contains(pos){
             let next=if down{(picker.selected+3).min(picker.len().saturating_sub(1))}else{picker.selected.saturating_sub(3)};
@@ -830,7 +860,7 @@ fn step(i:usize,n:usize,k:K)->usize {
 }
 fn choices(values:&[String],i:usize)->String{values.iter().enumerate().map(|(j,v)|if i==j{format!("[{v}]")}else{v.clone()}).collect::<Vec<_>>().join("  ")}
 fn field(active:bool)->&'static str{if active{">"}else{" "}}
-fn form_field(p:&Page)->Option<(usize,usize)>{match p{Page::Setup(_,_,b)|Page::TransferNew(_,_,b)=>Some((*b as usize,2)),Page::New(_)|Page::Transfer(_)=>Some((0,1)),Page::Edit(_,i)=>Some((*i,3)),_=>None}}
+fn form_field(p:&Page)->Option<(usize,usize)>{match p{Page::Setup(_,_,b)|Page::TransferNew(_,_,b,_)=>Some((*b as usize,2)),Page::New(_)|Page::Transfer(_)=>Some((0,1)),Page::Edit(_,i)=>Some((*i,3)),_=>None}}
 #[derive(Debug,PartialEq)]
 enum Browse { Stay, Move(usize), Open(PathBuf), Drives, Use }
 fn browse_key(dir:&Path,i:usize,rows:&[PathBuf],key:K)->Browse{
@@ -887,7 +917,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
     if action==Click::Cancel {key(a,KeyEvent::new(K::Esc,Mod::NONE),db,1)?;return Ok(())}
     if let Click::Field(i)=action{
         a.save_focus=false;
-        match &mut a.page{Page::Setup(_,_,b)|Page::TransferNew(_,_,b)=>*b=i==1,Page::Edit(_,j)=>*j=i,_=>{}}
+        match &mut a.page{Page::Setup(_,_,b)|Page::TransferNew(_,_,b,_)=>*b=i==1,Page::Edit(_,j)=>*j=i,_=>{}}
         return Ok(())
     }
     if action==Click::NewTarget{a.save_focus=false;key(a,KeyEvent::new(K::Char('n'),Mod::NONE),db,1)?;return Ok(())}
@@ -932,7 +962,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         if picker.busy() { return Ok(true); }
         match k.code {
             K::Esc => { a.page = Page::Home; a.note.clear(); }
-            K::Char('r' | 'R') => picker.refresh(&a.state, &a.clients, a.demo)?,
+            K::Char('r' | 'R') if !k.modifiers.intersects(Mod::ALT | Mod::CONTROL) && k.kind==KeyEventKind::Press => picker.refresh(&a.state, &a.clients, a.demo)?,
             K::Tab | K::BackTab | K::Left | K::Right => picker.select_section(
                 if picker.section == Section::Resume { Section::External } else { Section::Resume }),
             K::Up | K::Down => picker.select_row(step(picker.selected, picker.len(), k.code)),
@@ -1077,12 +1107,19 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         let here=if a.save_focus{count}else{pos};
         if matches!(k.code,K::Up|K::Down|K::Tab|K::BackTab){
             let next=step(here,count+1,k.code);a.save_focus=next==count;
-            if !a.save_focus{match &mut a.page{Page::Setup(_,_,b)|Page::TransferNew(_,_,b)=>*b=next==1,Page::Edit(_,i)=>*i=next,_=>{}}}
+            if !a.save_focus{match &mut a.page{Page::Setup(_,_,b)|Page::TransferNew(_,_,b,_)=>*b=next==1,Page::Edit(_,i)=>*i=next,_=>{}}}
             return Ok(true)
         }
         if a.save_focus && k.code!=K::Enter && k.code!=K::Esc{return Ok(true)}
         if !a.save_focus && k.code==K::Enter && !matches!(a.page,Page::Setup(_,_,false)){a.save_focus=true;return Ok(true)}
         if a.save_focus && k.code==K::Enter{a.save_focus=false;if let Page::Setup(_,_,b)=&mut a.page{*b=true;}}
+    }
+    if k.code==K::Esc {
+        if let Page::TransferNew(_,_,_,previous)=a.page {
+            a.page=Page::Transfer(previous);
+            a.note.clear();
+            return Ok(true)
+        }
     }
     if k.code==K::Esc{if let Page::SecBrowse(_,_,_,d,c)|Page::SecPath(_,d,c)=&a.page{a.page=Page::Setup(d.clone(),*c,false);a.note.clear();return Ok(true)}a.page=Page::Home;a.note.clear();a.release_input()?;return Ok(true)}
     let w=a.window();
@@ -1125,9 +1162,18 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
                     a.wins[i].alive=false;
                     a.wins[i].visible=false;
                     a.navigate(parent);a.note="Conversation closed.".into();}}}a.page=Page::Home;}}
-        Page::TransferNew(p,c,client)=>{let(np,nc,b)=(*p,*c,*client);match k.code{K::Tab|K::BackTab|K::Up|K::Down=>*client=!b,K::Left|K::Right|K::Char(' ')=>{if b{*c=step(*c,a.clients.len(),k.code)}else{*p=step(*p,a.projects.len(),k.code)}},K::Enter=>{let i=w.unwrap();ensure!(ledger::snapshot(db,&a.wins[i].id)?==a.original,"Source changed. Reopen the transfer.");let info=a.host.create(&a.projects[np].1,&a.clients[nc],false,a.launch_size.0,a.launch_size.1)?;a.page=Page::Home;if let Err(e)=ledger::transfer_checked(db,&a.wins[i].id,&info.id,&a.original){if a.host.close(&info.id).is_err(){anyhow::bail!("Transfer failed: {e}. New destination still visible; close it with X.")}anyhow::bail!("Transfer failed: {e}. New destination closed.")};a.wins[i].role=String::new();a.awaiting=Some(info.id);a.note="Transferred to new conversation".into();},_=>{}}}
-        Page::Transfer(j)=>{let src=w.unwrap();let j=*j;let targets=a.targets(src);match k.code{K::Char('n'|'N') if !a.projects.is_empty()=>a.page=Page::TransferNew(if a.wins[src].secretary{0}else{a.wins[src].p},0,false),K::Left|K::Right|K::Char(' ')=>a.page=Page::Transfer(step(j,targets.len(),k.code)),K::Enter=>{if let Some(&t)=targets.get(j){ledger::transfer_checked(db,&a.wins[src].id,&a.wins[t].id,&a.original)?;a.wins[src].role=ledger::role(db,&a.wins[src].id)?;a.wins[t].role=ledger::role(db,&a.wins[t].id)?;a.navigate(Node::Window(t));a.page=Page::Home;a.note="Role transferred".into();}},_=>{}}}
-        Page::Help=>if k.code==K::Char('?'){a.page=Page::Home},
+        Page::TransferNew(p,c,client,_)=>{let(np,nc,b)=(*p,*c,*client);match k.code{K::Tab|K::BackTab|K::Up|K::Down=>*client=!b,K::Left|K::Right|K::Char(' ')=>{if b{*c=step(*c,a.clients.len(),k.code)}else{*p=step(*p,a.projects.len(),k.code)}},K::Enter=>{let i=w.context("Source conversation is no longer available")?;ensure!(ledger::snapshot(db,&a.wins[i].id)?==a.original,"Source changed. Reopen the transfer.");let info=a.host.create(&a.projects[np].1,&a.clients[nc],false,a.launch_size.0,a.launch_size.1)?;a.page=Page::Home;if let Err(e)=ledger::transfer_checked(db,&a.wins[i].id,&info.id,&a.original){if a.host.close(&info.id).is_err(){anyhow::bail!("Transfer failed: {e}. New destination still visible; close it with X.")}anyhow::bail!("Transfer failed: {e}. New destination closed.")};a.wins[i].role=String::new();a.awaiting=Some(info.id);a.note="Transferred to new conversation".into();},_=>{}}}
+        Page::Transfer(j)=>{let src=w.context("Source conversation is no longer available")?;let j=*j;let targets=a.targets(src);match k.code{K::Char('n'|'N') if !a.projects.is_empty()=>a.page=Page::TransferNew(if a.wins[src].secretary{0}else{a.wins[src].p},0,false,j),K::Left|K::Right|K::Char(' ')=>a.page=Page::Transfer(step(j,targets.len(),k.code)),K::Enter=>{let &t=targets.get(j).context("Choose an existing target or create a new one")?;{ledger::transfer_checked(db,&a.wins[src].id,&a.wins[t].id,&a.original)?;a.wins[src].role=ledger::role(db,&a.wins[src].id)?;a.wins[t].role=ledger::role(db,&a.wins[t].id)?;a.navigate(Node::Window(t));a.page=Page::Home;a.note="Role transferred".into();}},_=>{}}}
+        Page::Help(row)=>match k.code {
+            K::Char('?')=>a.page=Page::Home,
+            K::Home=>*row=0,
+            K::End=>*row=u16::MAX,
+            K::Down=>*row=row.saturating_add(1),
+            K::Up=>*row=row.saturating_sub(1),
+            K::PageDown=>*row=row.saturating_add(page as u16),
+            K::PageUp=>*row=row.saturating_sub(page as u16),
+            _=>{}
+        },
         Page::Conversation=>{
             let Some(i)=w else{return Ok(true)};
             let external=a.wins[i].external.is_some();
@@ -1161,7 +1207,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             _=>a.note=if a.wins[i].alive{"Read only. Enter enables input."}else{"Conversation ended. Read only."}.into(),
         }}
         Page::Home=>{a.note.clear();match k.code{
-            K::Char('q'|'Q')=>return Ok(false),K::Char('?')=>a.page=Page::Help,
+            K::Char('q'|'Q')=>return Ok(false),K::Char('?')=>a.page=Page::Help(0),
             K::Up|K::Down=>{let nodes=a.tree();let i=nodes.iter().position(|n|n==&a.selected).unwrap_or(0);a.navigate(nodes[if k.code==K::Up{i.saturating_sub(1)}else{(i+1).min(nodes.len()-1)}])},
             k if k==K::Char('p') || k==K::Char('P') || (k==K::Enter && a.selected==Node::AddProject)=>a.page=folder(a.project().map(|p|a.projects[p].1.clone()).unwrap_or(std::env::current_dir()?))?,
             K::Enter=>if let Some(i)=w{a.open_conversation(i)}else if let Some(p)=a.project(){if let Some(i)=a.wins.iter().position(|v|v.p==p && v.visible && !v.secretary){a.open_conversation(i)}else{a.note="Press N to create the first conversation.".into()}}else{a.secretary_setup()},
@@ -1559,7 +1605,7 @@ mod tests{
     }
     #[test]
     fn resume_and_external_link_are_distinct_at_narrow_widths() {
-        for width in [48, 64] {
+        for width in [48, 64, 80, 120] {
             let mut a = test_app();
             let db = Path::new("unused");
             let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
@@ -1568,7 +1614,11 @@ mod tests{
             terminal.draw(|f| { draw(f, &mut a); }).unwrap();
             let text = terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>();
             assert!(text.contains("[Resume]") && text.contains("[External read-only]"));
-            assert!(text.contains("[R Refresh]"));
+            assert_eq!(text.matches("R Refresh").count(), 1);
+            let refresh = a.buttons.iter().find(|(_,c)|*c==Click::ReopenRefresh).unwrap().0;
+            assert_eq!((refresh.y,refresh.right()),(23,width-1));
+            assert!(a.buttons.iter().filter(|(_,c)|matches!(c,Click::ReopenSection(_))).all(|(r,_)|r.y<refresh.y));
+            assert!(text.contains("Esc") && text.contains("Back"));
             click(&mut a, db, Click::ReopenSection(Section::External)).unwrap();
             for code in [K::Char('r'), K::Char('R')] {
                 key(&mut a, KeyEvent::new(code, Mod::NONE), db, 1).unwrap();
@@ -1638,7 +1688,7 @@ mod tests{
         wheel(&mut a,left,up(6,5)).unwrap();
         assert_eq!((a.selected,a.scroll),(Node::Project(0),0));
         a.navigate(Node::Window(0));
-        for page in [Page::Help,Page::Edit(Default::default(),0)] {
+        for page in [Page::Help(0),Page::Edit(Default::default(),0)] {
             a.page=page;
             wheel(&mut a,left,up(50,8)).unwrap();
             assert_eq!(a.scroll,0);
@@ -2171,6 +2221,36 @@ mod tests{
         dir=PathBuf::from("Custom");cycle_folder(&mut opts,&mut dir,K::Char(' '));assert_eq!(dir,first);
         cycle_folder(&mut opts,&mut dir,K::Left);assert_eq!(dir,PathBuf::from("Custom"));assert_eq!(opts.len(),4);
     }
+    #[test]
+    fn short_help_reaches_last_line_without_scrolling_the_conversation() {
+        let mut a=test_app();
+        let db=Path::new("unused");
+        let mut t=Terminal::new(TestBackend::new(48,12)).unwrap();
+        a.scroll=7;
+        for code in [K::Char('?'),K::End] {
+            key(&mut a,KeyEvent::new(code,Mod::NONE),db,6).unwrap();
+            t.draw(|f|{draw(f,&mut a);}).unwrap();
+        }
+        let body=t.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
+        assert!(body.contains("home.") && body.contains("Scroll"));
+        assert!(matches!(a.page,Page::Help(n) if n>0 && n<u16::MAX));
+        key(&mut a,KeyEvent::new(K::Esc,Mod::NONE),db,6).unwrap();
+        assert!(matches!(a.page,Page::Home));
+        assert_eq!(a.scroll,7);
+    }
+    #[test]
+    fn new_transfer_target_returns_to_previous_choice() {
+        let mut a=test_app();
+        let db=Path::new("unused");
+        a.navigate(Node::Window(0));
+        a.page=Page::Transfer(2);
+        click(&mut a,db,Click::NewTarget).unwrap();
+        assert!(matches!(a.page,Page::TransferNew(..)));
+        click(&mut a,db,Click::Cancel).unwrap();
+        assert!(matches!(a.page,Page::Transfer(2)));
+        key(&mut a,KeyEvent::new(K::Esc,Mod::NONE),db,1).unwrap();
+        assert!(matches!(a.page,Page::Home));
+    }
     #[test]fn footer_is_one_styled_row_at_every_width(){
         for width in [24,36,80,120]{let mut t=Terminal::new(TestBackend::new(width,12)).unwrap();
             t.draw(|f|footer(f,panes(f.area(),false,None).2,actions(&Page::Setup(PathBuf::new(),0,false),Node::Secretary,false,false,false),true)).unwrap();
@@ -2219,7 +2299,7 @@ mod tests{
                 for (page,verb) in [(Page::Send("a".into(),"b".into(),"long ".repeat(2000),1),"Send"),
                     (Page::Setup("docs".into(),0,false),"Save"),(Page::New(0),"Start"),
                     (Page::Edit(["role".into(),"task".repeat(100),"note".into()],1),"Save"),
-                    (Page::Transfer(0),"Transfer"),(Page::TransferNew(0,0,true),"Transfer"),(Page::SecPath("docs".into(),Default::default(),0),"Use path")] {
+                    (Page::Transfer(0),"Transfer"),(Page::TransferNew(0,0,true,0),"Transfer"),(Page::SecPath("docs".into(),Default::default(),0),"Use path")] {
                     a.page=page;let mut t=Terminal::new(TestBackend::new(width,height)).unwrap();
                     t.draw(|f|{draw(f,&mut a);}).unwrap();
                     let buttons=&a.buttons;

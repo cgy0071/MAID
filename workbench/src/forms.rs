@@ -117,7 +117,7 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
                 let to=targets.get(*j).map(|&i|a.wins[i].id.as_str());
                 b.target(a,to,"No existing target",editing,Click::Field(0));b.chips(&[("[New target]",Click::NewTarget,false)]);
                 ("Transfer role","Transfer",a.save_focus)
-            }else if let Page::TransferNew(p,c,client)=&a.page{
+            }else if let Page::TransferNew(p,c,client,_)=&a.page{
                 b.value("Project",&a.projects[*p].0,editing && !client,Some(Click::Field(0)));b.gap();
                 b.value("Client",&choices(&a.clients,*c),editing && *client,Some(Click::Field(1)));
                 ("Transfer to new conversation","Transfer",a.save_focus)

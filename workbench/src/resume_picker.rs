@@ -134,12 +134,6 @@ impl Picker {
             buttons.push((hit, Click::ReopenSection(section)));
             x += width + 1;
         }
-        let label = "[R Refresh]";
-        if r.right().saturating_sub(x) >= label.len() as u16 {
-            let hit = Rect::new(x, r.y, label.len() as u16, 1);
-            f.render_widget(Paragraph::new(label).style(themed(color, Color::Cyan)), hit);
-            buttons.push((hit, Click::ReopenRefresh));
-        }
         let mut y = r.y + 1;
         let description = match self.section {
             Section::Resume => "Continue a saved chat. Enter rechecks whether it is available.",
