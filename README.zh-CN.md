@@ -25,7 +25,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 2. 新建对话选择 **Local Shell** 即可零门槛体验；本机已安装 Codex CLI、Claude Code 或 Antigravity CLI 时可直接选用。
 3. 详细说明见 [Windows 入门指南](docs/windows-workbench.zh-CN.md)，也可从本仓库 [Rust 源码](workbench/) 自行构建。
 
-在 0.6.0 候选版中，用 `maid --diagnose` 查看当前程序、项目索引和宿主。首页按 `/` 搜索项目、客户端或角色，`Alt+I` 查看待办，`Alt+J` 查看近期任务，Tab 切换视图。在 Resume 页按 `/` 搜索当前项目的历史对话标题。
+用 `maid --diagnose` 查看当前程序、项目索引和宿主。首页按 `/` 搜索项目、客户端或角色，`Alt+I` 查看待办，`Alt+J` 查看近期任务，Tab 切换视图。在 Resume 页按 `/` 搜索当前项目的历史对话标题。
 
 ### 界面与视觉分层
 
@@ -57,9 +57,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 - **后台宿主保活、跨进程续接与版本热升级**：关闭工作台后后台活会话继续运行，重开或多前端并排连接均可无缝续接，单写入者租约防止并发抢写；新版前端启动时若检测到空闲旧版宿主会自动热替换，空闲宿主超时自动回收。
 - **真彩继承与自适应窗格**：子客户端自动继承终端真彩偏好并按右侧对话窗格实际宽高动态缩放，滚动流畅不截断。
 - **秘书目录自由选择**：按 `S` 配置全局秘书，可用 `←/→` 在推荐目录与已登记项目间往返，或按 `Enter` 自由浏览任意目录（含 `[✓] Use this folder`、`.. (Parent folder)`、`.. (Drives)` 与 `Ctrl+L` 地址栏）。
-- **新建、续聊与旁观**：按 `N` 开一段新对话。按 `A` 打开当前项目的会话列表，**Resume** 继续 Codex、Claude Code 或 Antigravity CLI 的历史对话，**External read-only** 将外部窗口加入 MAID 供查看，输入仍在原窗口。按 `Delete` 会先确认，按 `?` 可查快捷键和项目索引位置。
+- **新建或续聊**：按 `N` 新建对话，按 `A` 查找当前项目的历史对话。遇到 `Busy` 时，Codex 按 `Enter` 恢复；Claude Code 和 Antigravity CLI 按 `Shift+Enter` 尝试原生恢复。避免在两个窗口同时发送消息。
+- **阅读或关联**：按 `V` 阅读 Codex 或 Claude 保存的消息。按 `L` 将对话固定到侧栏，或关联到选中的旧条目。External 用于识别已打开的窗口，MAID 不读取 Herdr 终端画面。
 
-![MAID 项目会话列表，分开展示恢复旧对话与外部只读窗口](docs/images/workbench-resume.png)
+![Claude Code 对话已被占用：Enter 只读查看，Shift+Enter 尝试原生恢复](docs/images/workbench-resume.png)
 
 ### 常用快捷键
 
@@ -68,7 +69,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 | `↑ / ↓`、`← / →` | 移动导航与表单字段 / 切换选项；目录浏览器中 `←` 返回上一级（根目录退回盘符列表） |
 | `Enter` / `Esc` | 进入对话、解锁只读输入、确认操作 / 全页面统一返回上一级 |
 | `Ctrl+]` / `Ctrl+B` / `Ctrl+L` | 退回只读 / 折叠或展开左侧边栏 / 目录浏览器地址栏输入 |
-| `N` / `S` / `P` / `A` | 开新对话 / 秘书设置 / 添加项目目录 / 恢复历史对话或关联外部只读窗口 |
+| `N` / `S` / `P` / `A` | 开新对话 / 秘书设置 / 添加项目目录 / 查找历史对话 |
 | `Alt+E` / `Alt+T` / `Delete` | 编辑角色与任务 / 跨项目交接 / 关闭会话或移除项目索引（含二次确认） |
 | `PgUp / PgDn` / 鼠标滚轮 | 滚动右侧对话与预览内容（不抢占左侧导航栏） |
 | `?` / `Q` | 打开快速指南与索引来源 / 在首页退出工作台（后台会话继续存活） |

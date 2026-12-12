@@ -25,7 +25,7 @@ Open a new terminal and run `maid`. Prefer a portable copy? Download `MAID-<vers
 2. Choose **Local Shell** to try multi-window orchestration immediately without Python, AWO, Herdr, or a model account, or launch installed Codex CLI, Claude Code, or Antigravity CLI clients directly.
 3. See the [Windows guide](docs/windows-workbench.md) for details, or build from the [Rust source](workbench/).
 
-In the 0.6.0 candidate, run `maid --diagnose` to identify the executable, project index and host. On Home, press `/` to find a project, client or role, `Alt+I` for the inbox or `Alt+J` for recent tasks. Switch views with Tab. In Resume, `/` searches saved titles in this project.
+Run `maid --diagnose` to identify the executable, project index and host. On Home, press `/` to find a project, client or role, `Alt+I` for the inbox or `Alt+J` for recent tasks. Switch views with Tab. In Resume, `/` searches saved titles in this project.
 
 ### Interface and visual hierarchy
 
@@ -57,9 +57,10 @@ Three border styles distinguish MAID controls from live terminal output:
 - **Persistent background host with version auto-upgrade**: live sessions keep running after you close the workbench; reopening or connecting a second frontend reattaches seamlessly with single-writer lease protection. Newer frontends automatically replace idle older hosts on launch, and idle background hosts exit automatically.
 - **Truecolor inheritance and responsive pane sizing**: child clients inherit frontend truecolor preference and resize cleanly to the live conversation pane with smooth scrolling.
 - **Free secretary folder selection**: press `S` to configure the secretary; cycle between the recommended folder and registered projects with `Left/Right`, or press `Enter` to browse any folder (`[Use this folder]`, `.. (Parent folder)`, `.. (Drives)`, and `Ctrl+L` address input).
-- **New, resume, or view**: `N` starts a fresh chat. `A` opens a project picker with **Resume** for saved Codex, Claude Code, and Antigravity CLI chats, and **External read-only** for windows you want to watch in MAID. The source window keeps its own input. `Delete` shows an explicit confirmation; `?` shows shortcuts and the active project index.
+- **New or resume**: `N` starts a fresh chat. Press `A` to find saved conversations in this project. For an occupied Codex chat, press `Enter` to resume. For occupied Claude Code or Antigravity CLI chats, press `Shift+Enter` to request native resume. Avoid sending messages from both windows at once.
+- **Read or link**: `V` reads saved Codex or Claude messages. `L` pins a chat or links it to the selected sidebar entry. External helps identify open windows; MAID does not capture Herdr screens.
 
-![MAID project conversation picker with Resume and External read-only tabs](docs/images/workbench-resume.png)
+![Claude Code conversation in use: Enter reads saved messages, Shift+Enter requests native resume](docs/images/workbench-resume.png)
 
 ### Shortcuts
 
@@ -68,7 +69,7 @@ Three border styles distinguish MAID controls from live terminal output:
 | `Up/Down`, `Left/Right` | Move across tree and form fields / cycle choices; in folder browser, `Left` opens parent (drives at root) |
 | `Enter` / `Esc` | Enter conversation, unlock typing, confirm choice / return to previous view |
 | `Ctrl+]` / `Ctrl+B` / `Ctrl+L` | Return to read-only / toggle left sidebar / edit folder address |
-| `N` / `S` / `P` / `A` | Start a fresh chat / Secretary setup / Add project folder / Resume a saved chat or link a view-only window |
+| `N` / `S` / `P` / `A` | Start a fresh chat / Secretary setup / Add project folder / Find saved conversations |
 | `Alt+E` / `Alt+T` / `Delete` | Edit role & task / Transfer across projects / Close session or remove project index (with confirm) |
 | `PgUp/PgDn` / Mouse wheel | Scroll the right conversation and preview pane without hijacking the sidebar |
 | `?` / `Q` | Open quick guide and index path / Detach and quit from home (sessions stay alive) |
