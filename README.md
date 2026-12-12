@@ -25,13 +25,13 @@ Open a new terminal and run `maid`. Prefer a portable copy? Download `MAID-<vers
 2. Choose **Local Shell** to try multi-window orchestration immediately without Python, AWO, Herdr, or a model account, or launch installed Codex CLI, Claude Code, or Antigravity CLI clients directly.
 3. See the [Windows guide](docs/windows-workbench.md) for details, or build from the [Rust source](workbench/).
 
-Run `maid --diagnose` to identify the executable, project index and host. On Home, press `/` to find a project, client or role, `Alt+I` for the inbox or `Alt+J` for recent tasks. Switch views with Tab. In Resume, `/` searches saved titles in this project.
+Run `maid --diagnose` to identify the executable, project index and host, or `maid --clients` to check client capabilities. On Home, press `/` to find a project, client or role, `Alt+I` for the inbox or `Alt+J` for recent tasks. Switch views with Tab. In Resume, `/` searches saved titles in this project.
 
 ### Interface and visual hierarchy
 
 The workbench uses a minimal **3-object split layout** (pinned Secretary, Projects, and Conversations). Main panels show only data and controls, while contextual key hints live in a dedicated 1-line footer that updates with focus:
 
-![MAID v0.5.0 Windows Native Terminal Workbench live screenshot](docs/images/workbench-overview.png)
+![MAID v0.6.0 Windows Native Terminal Workbench live screenshot](docs/images/workbench-overview.png)
 
 The screenshots show MAID running in Windows with sample projects and conversations.
 
@@ -46,16 +46,17 @@ Three border styles distinguish MAID controls from live terminal output:
 
 ### Key capabilities
 
-- **Click-to-dispatch tasks with automatic reply return**: click `[Send task]`, click any writable target in the left sidebar, and send messages with `{task_id}` auto-substitution and busy-window queueing. When the target runs `maid reply <task_id> <summary>`, the summary returns to the source window (`Reply: ...`) and highlights `!1` without injecting text into the source prompt.
+- **Click-to-dispatch tasks with automatic reply return and bounded auto-allow**: click `[Send task]`, click any writable target in the left sidebar, and send messages with `{task_id}` auto-substitution and busy-window queueing. Use `[Allow next task]` to grant delivery by task count, time window, or continuously until `[Stop receiving]` (startup dialogs pause delivery safely; `Review receipt` resolves unconfirmed tasks without closing the window). When the target runs `maid reply <task_id> <summary>`, the summary returns to the source window (`Reply: ...`) and highlights `!1` without injecting text into the source prompt.
 
 ![Cross-window Send task 3-section form with click-to-select target and Auto-return](docs/images/workbench-send-task.png)
 
-- **Roles and cross-project handoff**: press `Alt+E` to edit `Role`, `Task`, and `Handoff note` in a clean 3-section form with concrete example placeholders; press `Alt+T` to transfer them across projects to an existing or newly created window (refusing silent overwrites).
+- **Roles and cross-project handoff**: press `Alt+E` to edit `Role`, `Task`, and `Handoff note` in a clean 3-section form with concrete example placeholders; assigned roles appear directly as badges in the sidebar and target pickers, and `Alt+T` transfers them across projects to an existing or newly created window (refusing silent overwrites).
 
 ![Edit role and task 3-section form with distinct input wells and example placeholders](docs/images/workbench-edit-role.png)
 
 - **Persistent background host with version auto-upgrade**: live sessions keep running after you close the workbench; reopening or connecting a second frontend reattaches seamlessly with single-writer lease protection. Newer frontends automatically replace idle older hosts on launch, and idle background hosts exit automatically.
-- **Truecolor inheritance and responsive pane sizing**: child clients inherit frontend truecolor preference and resize cleanly to the live conversation pane with smooth scrolling.
+- **Truecolor inheritance, draggable divider, and responsive pane sizing**: child clients inherit frontend truecolor preference, drag the divider to resize the sidebar, and read-only views redraw automatically on maximize/fullscreen and keep scrollback intact when narrowed.
+- **Split panes, terminal search, and git change review**: pin a conversation with `Alt+V` and swap panes with `Tab`, search retained terminal history with `Ctrl+F`, and press `Alt+D` to inspect tracked git changes (`W` creates a worktree from `HEAD`, `V` queues a review with another AI session).
 - **Free secretary folder selection**: press `S` to configure the secretary; cycle between the recommended folder and registered projects with `Left/Right`, or press `Enter` to browse any folder (`[Use this folder]`, `.. (Parent folder)`, `.. (Drives)`, and `Ctrl+L` address input).
 - **New or resume**: `N` starts a fresh chat. Press `A` to find saved conversations in this project. For an occupied Codex chat, press `Enter` to resume. For occupied Claude Code or Antigravity CLI chats, press `Shift+Enter` to request native resume. Avoid sending messages from both windows at once.
 - **Read or link**: `V` reads saved Codex or Claude messages. `L` pins a chat or links it to the selected sidebar entry. External helps identify open windows; MAID does not capture Herdr screens.
@@ -71,7 +72,10 @@ Three border styles distinguish MAID controls from live terminal output:
 | `Ctrl+]` / `Ctrl+B` / `Ctrl+L` | Return to read-only / toggle left sidebar / edit folder address |
 | `N` / `S` / `P` / `A` | Start a fresh chat / Secretary setup / Add project folder / Find saved conversations |
 | `Alt+E` / `Alt+T` / `Delete` | Edit role & task / Transfer across projects / Close session or remove project index (with confirm) |
-| `PgUp/PgDn` / Mouse wheel | Scroll the right conversation and preview pane without hijacking the sidebar |
+| `/` / `Alt+I` / `Alt+J` | Search projects, clients, or roles (or saved titles in Resume) / Open inbox / Recent tasks |
+| `Alt+V` + `Tab` / `Ctrl+F` / `Alt+D` | Pin & swap split panes / Search terminal history / Inspect git changes (`W` worktree, `V` review) |
+| `V` / `L` / `Shift+Enter` / `R` (in `A`) | Read saved messages / Pin or link history / Request native resume on occupied chats / Refresh |
+| `PgUp/PgDn` / Mouse wheel | Scroll the pane under the cursor without hijacking the sidebar |
 | `?` / `Q` | Open quick guide and index path / Detach and quit from home (sessions stay alive) |
 
 ---

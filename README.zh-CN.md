@@ -25,13 +25,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 2. 新建对话选择 **Local Shell** 即可零门槛体验；本机已安装 Codex CLI、Claude Code 或 Antigravity CLI 时可直接选用。
 3. 详细说明见 [Windows 入门指南](docs/windows-workbench.zh-CN.md)，也可从本仓库 [Rust 源码](workbench/) 自行构建。
 
-用 `maid --diagnose` 查看当前程序、项目索引和宿主。首页按 `/` 搜索项目、客户端或角色，`Alt+I` 查看待办，`Alt+J` 查看近期任务，Tab 切换视图。在 Resume 页按 `/` 搜索当前项目的历史对话标题。
+用 `maid --diagnose` 查看当前程序、项目索引和宿主，或用 `maid --clients` 检查客户端能力。首页按 `/` 搜索项目、客户端或角色，`Alt+I` 查看待办，`Alt+J` 查看近期任务，Tab 切换视图。在 Resume 页按 `/` 搜索当前项目的历史对话标题。
 
 ### 界面与视觉分层
 
 工作台采用极简的 **3 对象左树右视口**（置顶秘书 / 项目 / 对话窗口），正文只展示数据与控件，快捷键提示统一收口在最底部 1 行随焦点动态切换：
 
-![MAID v0.5.0 Windows 原生终端工作台实机截图](docs/images/workbench-overview.png)
+![MAID v0.6.0 Windows 原生终端工作台实机截图](docs/images/workbench-overview.png)
 
 截图来自 Windows 下实际运行的 MAID，使用示例项目和对话。
 
@@ -46,16 +46,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 ### 核心能力
 
-- **鼠标直点派发与自动回传**：点击 `[Send task]` 后直接点选左栏目标窗口，支持 `{task_id}` 自动替换与忙时安全排队；目标执行 `maid reply <task_id> <摘要>` 后，结果自动回到源窗口摘要区并在左栏点亮 `!1` 提醒（不污染命令行）。
+- **鼠标直点派发、自动回传与受控批量放行**：点击 `[Send task]` 后直接点选左栏目标窗口，支持 `{task_id}` 自动替换与忙时安全排队；通过 `[Allow next task]` 可按任务数、时长或持续模式自动放行（随时点 `[Stop receiving]` 停止，启动弹窗自动拦截防误触，未回执任务可用 `Review receipt` 安全处理）。目标执行 `maid reply <task_id> <摘要>` 后，结果自动回到源窗口摘要区并在左栏点亮 `!1` 提醒（不污染命令行）。
 
 ![跨窗口任务派发：三段式 Send task 表单、直接点选左栏目标窗口与 Auto-return 自动回传](docs/images/workbench-send-task.png)
 
-- **角色台账与跨项目交接**：按 `Alt+E` 打开三段式角色表单编辑 `Role / Task / Handoff note`（含直观示例占位提示），按 `Alt+T` 跨项目交接给已有或新建会话（拒绝静默覆盖已有资料）。
+- **角色台账与跨项目交接**：按 `Alt+E` 打开三段式角色表单编辑 `Role / Task / Handoff note`（含直观示例占位提示），已分配角色会直接以标签显示在左侧边栏和目标选择器中；按 `Alt+T` 跨项目交接给已有或新建会话（拒绝静默覆盖已有资料）。
 
 ![角色与交接台账：三段式独立输入框与示例占位提示](docs/images/workbench-edit-role.png)
 
 - **后台宿主保活、跨进程续接与版本热升级**：关闭工作台后后台活会话继续运行，重开或多前端并排连接均可无缝续接，单写入者租约防止并发抢写；新版前端启动时若检测到空闲旧版宿主会自动热替换，空闲宿主超时自动回收。
-- **真彩继承与自适应窗格**：子客户端自动继承终端真彩偏好并按右侧对话窗格实际宽高动态缩放，滚动流畅不截断。
+- **真彩继承、可拖拽分隔线与自适应窗格**：子客户端自动继承终端真彩偏好，可拖拽中线调整边栏宽度；只读视图在最大化/全屏时自动重绘并同步扩展，缩窄时本地重排保留历史滚动缓冲。
+- **分屏固定、终端搜索与 Git 变更审查**：按 `Alt+V` 固定对照会话并用 `Tab` 切换分屏，`Ctrl+F` 搜索终端历史输出，`Alt+D` 查看当前项目 Git 改动（`W` 从 `HEAD` 新建 worktree，`V` 派发给同项目另一 AI 会话审核）。
 - **秘书目录自由选择**：按 `S` 配置全局秘书，可用 `←/→` 在推荐目录与已登记项目间往返，或按 `Enter` 自由浏览任意目录（含 `[✓] Use this folder`、`.. (Parent folder)`、`.. (Drives)` 与 `Ctrl+L` 地址栏）。
 - **新建或续聊**：按 `N` 新建对话，按 `A` 查找当前项目的历史对话。遇到 `Busy` 时，Codex 按 `Enter` 恢复；Claude Code 和 Antigravity CLI 按 `Shift+Enter` 尝试原生恢复。避免在两个窗口同时发送消息。
 - **阅读或关联**：按 `V` 阅读 Codex 或 Claude 保存的消息。按 `L` 将对话固定到侧栏，或关联到选中的旧条目。External 用于识别已打开的窗口，MAID 不读取 Herdr 终端画面。
@@ -71,7 +72,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 | `Ctrl+]` / `Ctrl+B` / `Ctrl+L` | 退回只读 / 折叠或展开左侧边栏 / 目录浏览器地址栏输入 |
 | `N` / `S` / `P` / `A` | 开新对话 / 秘书设置 / 添加项目目录 / 查找历史对话 |
 | `Alt+E` / `Alt+T` / `Delete` | 编辑角色与任务 / 跨项目交接 / 关闭会话或移除项目索引（含二次确认） |
-| `PgUp / PgDn` / 鼠标滚轮 | 滚动右侧对话与预览内容（不抢占左侧导航栏） |
+| `/` / `Alt+I` / `Alt+J` | 搜索项目、客户端或角色（Resume 页搜索历史标题） / 打开待办 / 近期任务 |
+| `Alt+V` + `Tab` / `Ctrl+F` / `Alt+D` | 固定并切换分屏 / 搜索终端历史 / 查看 Git 改动（`W` 建 worktree、`V` 发起审核） |
+| `V` / `L` / `Shift+Enter` / `R`（`A` 页） | 阅读保存的消息 / 固定或关联历史 / 占用态尝试原生恢复 / 刷新列表 |
+| `PgUp / PgDn` / 鼠标滚轮 | 滚动鼠标所在区域（不抢占左侧导航栏） |
 | `?` / `Q` | 打开快速指南与索引来源 / 在首页退出工作台（后台会话继续存活） |
 
 ---
