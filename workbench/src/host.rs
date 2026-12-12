@@ -2220,7 +2220,18 @@ mod tests {
         ensure!(Instant::now()<end,"normal exit did not release the reservation");
         thread::sleep(Duration::from_millis(25));
     }
-    let next=loser.resume(&project,&key,16,68)?;
+    // A native client outside MAID still holds the writer lock. Only a
+    // deliberate native resume can defer that decision to the client.
+    let locks=home.join("thread-writer-locks");
+    std::fs::create_dir_all(&locks)?;
+    let lock=std::fs::File::create(locks.join(format!("{}.lock",key.id)))?;
+    lock.try_lock()?;
+    assert!(loser.resume(&project,&key,16,68).unwrap_err().to_string().contains("in use"));
+    assert!(loser.resume_selected(&base,&key,16,68,true).is_err());
+    let next=loser.resume_selected(&project,&key,16,68,true)?;
+    assert_eq!(loser.resume_selected(&project,&key,16,68,true)?.id,next.id);
+    assert!(winner.resume_selected(&project,&key,16,68,true).is_err());
+    drop(lock);
     assert_ne!(next.id,session.id);
     loser.close(&next.id)?;
     assert!(!resume_is_managed(&key,&root)?);

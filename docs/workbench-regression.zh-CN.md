@@ -1,0 +1,23 @@
+# MAID 工作台发版回归清单
+
+每次发布记录提交、版本、Windows 和客户端版本、包 SHA-256、结果及失败步骤。仅用隔离项目与合成会话。未测标为未测。
+
+## 自动回归
+
+在 workbench 运行 cargo test --locked；本机发版前追加 -- --include-ignored。在仓库根目录运行 Python unittest discover 和 tools/package_windows.py。解压后验证版本、帮助、客户端、诊断、PTY、多会话和队列冒烟。CI 只运行工作流中列出的子集。
+
+| 场景 | 验收要求 | Rust 测试定位 |
+|---|---|---|
+| 外部客户端持锁 | 常规恢复拒绝，手动恢复仍核对项目、同宿主复用、跨宿主互斥 | two_hosts_cannot_start_the_same_saved_conversation |
+| 旧窗格复用或缺 ID | 不读取终端画面，不猜会话，不串到新对话 | changed_chat_is_distinct_from_reused_terminal、herdr_without_id_never_reads_a_screen |
+| 本地消息 | 仅匹配客户端、项目及会话 ID，排除工具输出 | readable_history_is_project_scoped_and_excludes_tool_events、claude_messages_skip_other_sessions_and_tools |
+| 滚动 | 默认最新，阅读时不跳底，触顶反滚立即响应 | linked_history_starts_at_tail_and_holds_position_until_end、reversing_from_the_top_does_not_have_to_consume_extra_wheel_ticks |
+| 窄屏、全屏、焦点 | 切单栏仍能滚动；最大化解绑弹窗可见；输入切换不清屏 | narrowing_a_scrolled_preview_keeps_wheel_on_the_same_conversation、unbind_after_maximize_stays_visible_through_resize、focused_terminal_keeps_cells_and_geometry_through_mode_and_status_changes |
+
+## Windows 实机必测
+
+1. 用短路径隔离配置启动原生 Codex，恢复带唯一标记的合成历史。保持原窗口打开，MAID 按 A 选择 Busy 项，Enter 进入 LIVE READ ONLY。两边显示相同标记，原进程存活。V 只读且不新开进程。双开不代表可并发写入。
+2. 分别验证占用的 Claude 和 AGY：Claude Enter 只读；Shift+Enter 请求原生恢复。分开记录请求是否到达、客户端是否接受双开。
+3. 无 Herdr 时从缺 ID 的旧条目按 A，搜索后用 V 核对，Esc 返回、L 关联。条目数不增加，名称和角色不变，重启可读；解绑不关闭外部窗口。标题无问号乱码，按钮无空档。
+4. 在 120x32、64x24、48x24 间往返，最大化并还原。核对中英文换行、真彩、固定底栏、输入法光标、预览与输入焦点。滚轮、翻页、Home、End、R 刷新均可用，表单不误滚。
+5. 双前端验证租约、队列防重、审批弹窗拦截、回执及升级恢复。检查旧宿主有任务时保留、空闲时退出，安装前后索引校验值一致。
