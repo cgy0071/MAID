@@ -36,7 +36,7 @@ pub(super) fn status<'a>(a:&'a App,w:&Win)->&'a str{
 }
 #[derive(Clone)]
 struct Row{key:String,node:Option<Node>,label:String,receipt:Option<String>}
-pub(super) struct View{tab:usize,query:String,rows:Vec<Row>,pub selected:usize}
+pub(super) struct View{origin:Option<String>,tab:usize,query:String,rows:Vec<Row>,pub selected:usize}
 impl View{
     fn new(a:&App,tab:usize)->Self{
         let mut rows=vec![];
@@ -72,7 +72,12 @@ impl View{
                 rows.push(Row{key:t["task_id"].as_str().unwrap_or_default().to_owned(),node,label,receipt:if unread(a,t){t["task_id"].as_str().map(str::to_owned)}else{None}});
             }
         }
-        Self{tab,query:String::new(),rows,selected:0}
+        let origin=match &a.page {
+            Page::Conversation=>a.window().map(|i|a.wins[i].id.clone()),
+            Page::Center(v)=>v.origin.clone(),
+            _=>None,
+        };
+        Self{origin,tab,query:String::new(),rows,selected:0}
     }
     fn matches(&self)->Vec<&Row>{
         let q=self.query.to_lowercase();
@@ -94,13 +99,18 @@ pub(super) fn refresh(a:&mut App){
     a.page=Page::Center(next);
 }
 pub(super) fn handle(a:&mut App,k:KeyEvent)->Result<bool>{
-    if matches!(a.page,Page::Home) && !a.typing{
-        let tab=match k.code{K::Char('/')=>0,K::Char('i') if k.modifiers==Mod::ALT=>1,K::Char('j') if k.modifiers==Mod::ALT=>2,_=>return Ok(false)};
+    if matches!(a.page,Page::Home|Page::Conversation) && !a.typing{
+        let tab=match k.code{K::Char('/') if !k.modifiers.intersects(Mod::CONTROL|Mod::ALT)=>0,K::Char('i') if k.modifiers==Mod::ALT=>1,K::Char('j') if k.modifiers==Mod::ALT=>2,_=>return Ok(false)};
         a.page=Page::Center(View::new(a,tab));a.note.clear();return Ok(true)
     }
     let Page::Center(v)=&mut a.page else{return Ok(false)};
     match k.code{
-        K::Esc=>{a.page=Page::Home;a.note.clear()},
+        K::Esc=>{
+            let origin=v.origin.clone();
+            let restore=a.window().is_some_and(|i|a.wins[i].visible && origin.as_ref()==Some(&a.wins[i].id));
+            a.page=if restore{Page::Conversation}else{Page::Home};
+            a.note.clear();
+        },
         K::Tab|K::BackTab=>{let tab=(v.tab+if k.code==K::Tab{1}else{2})%3;a.page=Page::Center(View::new(a,tab));a.note.clear()},
         K::Up|K::Down=>v.shift(k.code==K::Down),
         K::Backspace=>{v.query.pop();v.selected=0},

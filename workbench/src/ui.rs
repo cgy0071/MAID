@@ -358,8 +358,8 @@ fn actions(page:&Page, node:Node, save:bool, typing:bool, can_enter:bool)->&'sta
         },
         Page::Conversation if typing && !can_enter=>&[("Esc","Projects"),("Ctrl+]","Release")],
         Page::Conversation if typing=>&[("Esc","Projects"),("Ctrl+]","Read only"),("↑↓","Client"),("Ctrl+B","Sidebar")],
-        Page::Conversation if can_enter=>&[("Esc","Projects"),("Enter","Type"),("↑↓","Scroll"),("Ctrl+B","Sidebar")],
-        Page::Conversation=>&[("Esc","Projects"),("↑↓","Scroll"),("Ctrl+B","Sidebar")],
+        Page::Conversation if can_enter=>&[("Esc","Projects"),("Enter","Type"),("↑↓","Scroll"),("/","Search"),("Ctrl+B","Sidebar")],
+        Page::Conversation=>&[("Esc","Projects"),("↑↓","Scroll"),("/","Search"),("Ctrl+B","Sidebar")],
         Page::Send(_,_,_,5)=>&[("←→","Button"),("Enter","Select"),("Esc","Cancel")],
         Page::Send(_,_,_,0)=>&[("←→","Target"),("Enter","Message"),("Esc","Cancel"),("↑↓","Field")],
         Page::Send(_,_,_,1)=>&[("Enter","Review"),("Esc","Cancel"),("↑↓","Field"),("←→","Cursor")],
@@ -660,7 +660,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let mut text=Vec::new(); let mut conversations=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume a saved chat or link an external window for viewing. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Esc returns focus to Projects. Q quits from home."].map(String::from));},
+        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume a saved chat or link an external window for viewing. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Esc returns focus to Projects. Q quits from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -1818,6 +1818,26 @@ mod tests{
         assert!(a.layout.pinned.is_none());
         std::fs::remove_file(a.state.join("layout.sqlite3"))?;
         std::fs::remove_dir(a.state)?;
+        Ok(())
+    }
+    #[test]
+    fn search_preserves_read_only_origin_and_never_intercepts_typing()->Result<()>{
+        let mut a=test_app();
+        a.open_conversation(0);
+        a.scroll=7;
+        let press=|a:&mut App,code|center::handle(a,KeyEvent::new(code,Mod::NONE));
+        assert!(press(&mut a,K::Char('/'))?);
+        press(&mut a,K::Tab)?;
+        center::refresh(&mut a);
+        press(&mut a,K::Esc)?;
+        assert!(matches!(a.page,Page::Conversation) && !a.typing && a.scroll==7);
+        a.typing=true;
+        assert!(!press(&mut a,K::Char('/'))?);
+        a.typing=false;
+        press(&mut a,K::Char('/'))?;
+        a.wins[0].id="replacement".into();
+        press(&mut a,K::Esc)?;
+        assert!(matches!(a.page,Page::Home));
         Ok(())
     }
     fn test_app()->App{App{layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
