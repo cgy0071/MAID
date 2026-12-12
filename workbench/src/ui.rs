@@ -45,7 +45,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{CenterRow(usize),SwitchPane,Field(usize),NewTarget,Reply,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{CenterRow(usize),SwitchPane,Field(usize),NewTarget,Keyboard,Reply,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -117,7 +117,8 @@ impl ViewportPan {
     }
 }
 #[path="reply_panel.rs"] mod reply_panel;
-struct App { reply:Option<reply_panel::Panel>, layout:workspace::Layout, hub:center::Hub, upgrade_blockers:std::collections::BTreeMap<String, UpgradeBlocker>, available:Option<String>, sidebar_width:Option<u16>, carets:[usize;5], picker_area:Rect, viewport:Rect, project_area:Rect, compact:bool, launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, cancel_focus:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, pan:ViewportPan, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
+#[path="linked_keys.rs"] mod linked_keys;
+struct App { keyboard:Option<linked_keys::Control>, reply:Option<reply_panel::Panel>, layout:workspace::Layout, hub:center::Hub, upgrade_blockers:std::collections::BTreeMap<String, UpgradeBlocker>, available:Option<String>, sidebar_width:Option<u16>, carets:[usize;5], picker_area:Rect, viewport:Rect, project_area:Rect, compact:bool, launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, cancel_focus:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, pan:ViewportPan, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
 impl App {
     fn tree(&self)->Vec<Node> {
         let mut v=vec![Node::Secretary];
@@ -614,8 +615,8 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let live=w.is_some_and(|i|a.wins[i].alive);
     let external=w.is_some_and(|i|a.wins[i].external.is_some());
     let output_unavailable=w.is_some_and(|i|a.wins[i].output_unavailable);
-    let editing=live && a.typing;
-    let badge=if w.is_some_and(|i|a.wins[i].external.as_ref().is_some_and(external::can_reply)){"HERDR | Enter: Reply"}else if external{"EXTERNAL · VIEW ONLY"}else if output_unavailable{"OUTPUT UNAVAILABLE"}else if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
+    let editing=(live && a.typing) || a.keyboard.is_some();
+    let badge=if a.keyboard.as_ref().is_some_and(|k|!k.ready){"HERDR | CHECKING..."}else if a.keyboard.is_some(){"HERDR | KEYBOARD | Ctrl+] Release"}else if w.is_some_and(|i|a.wins[i].external.as_ref().is_some_and(external::can_reply)){"HERDR | Enter: Reply"}else if external{"EXTERNAL · VIEW ONLY"}else if output_unavailable{"OUTPUT UNAVAILABLE"}else if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
     let heading=format!(" {badge} |{}",title);
     let accent=themed(a.color,if editing && !output_unavailable{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
     let b=if full{
@@ -661,7 +662,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let mut text=Vec::new(); let mut conversations=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. Herdr agents: Enter opens Reply; Alt+S sends. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","Herdr: replies use command arguments. Do not send secrets. No raw keys or approvals.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Esc returns focus to Projects. Q quits from home."].map(String::from));},
+        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. Herdr agents: Enter opens Reply; Alt+S sends. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","Alt+K: share Herdr keyboard. Ctrl+] releases. Esc goes to the client. Do not type secrets: input uses command arguments.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Esc returns focus to Projects. Q quits from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -771,7 +772,9 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         let external=a.wins[i].external.is_some();
         let receive_left=a.wins[i].receive_left;
         for (label,action,rect) in toolbar(inside,external,a.wins[i].alive,receive_left!=0,a.waiting_receipt().is_some()){
-            let (label,action)=if action==Click::Open && full && a.wins[i].external.as_ref().is_some_and(external::can_reply){("[Chat]",Click::Reply)}else{(label,action)};
+            let (label,action)=if action==Click::SendTask && full && a.wins[i].external.as_ref().is_some_and(external::can_reply){
+                (if a.keyboard.is_some(){"[Release]"}else{"[Keyboard]"},Click::Keyboard)
+            }else if action==Click::Open && full && a.wins[i].external.as_ref().is_some_and(external::can_reply){("[Chat]",Click::Reply)}else{(label,action)};
             f.render_widget(Paragraph::new(label).style(themed(a.color,Color::Cyan)),rect);
             offset=rect.bottom()-inside.y;a.buttons.push((rect,action));
         }
@@ -828,7 +831,8 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         }
     }
     let writable=live && !external && !output_unavailable;
-    if full && w.is_some_and(|i|a.wins[i].external.as_ref().is_some_and(external::can_reply)) && notice.is_none(){footer(f,foot,&[("Enter","Reply"),("Esc","Projects"),("PgUp/Dn","Scroll")],a.color);}
+    if let Some(k)=&a.keyboard{footer(f,foot,&[("Ctrl+]","Release"),("",k.status())],a.color);}
+    else if full && w.is_some_and(|i|a.wins[i].external.as_ref().is_some_and(external::can_reply)) && notice.is_none(){footer(f,foot,&[("Alt+K","Keyboard"),("Enter","Reply"),("Esc","Projects"),("PgUp/Dn","Scroll")],a.color);}
     else if full { conversation_footer(f,foot,a.typing,writable,notice,a.color); }
     else if matches!(a.page,Page::Home) { footer(f,foot,tree_actions(a),a.color); }
     else { footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,writable),a.color); }
@@ -978,6 +982,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         if *j<2{return Ok(())}
     }else if action==Click::Submit{a.save_focus=form_field(&a.page).is_some();}
     else if action!=Click::SendTask && matches!(a.page,Page::Conversation){
+        if action==Click::Keyboard{return linked_keys::start(a)}
         if action==Click::Reply{
             key(a,KeyEvent::new(K::Enter,Mod::NONE),db,1)?;
             return Ok(())
@@ -992,6 +997,9 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
 fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     if k.kind==KeyEventKind::Release || (k.kind==KeyEventKind::Repeat && matches!(k.code,K::Enter|K::Delete)){return Ok(true)}
     if matches!(a.page,Page::Home|Page::Setup(..)|Page::Folder(..)|Page::SecBrowse(..)|Page::Conversation){a.carets=[usize::MAX;5];}
+    if matches!(a.page,Page::Conversation) && k.modifiers==Mod::ALT && matches!(k.code,K::Char('k'|'K')) && a.window().is_some_and(|i|a.wins[i].external.is_some()){
+        linked_keys::start(a)?;return Ok(true)
+    }
     if workspace::handle(a,k,page)?{return Ok(true)}
     if changes::handle(a,k,page)?{return Ok(true)}
     if center::handle(a,k)? {return Ok(true)}
@@ -1270,7 +1278,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     Ok(true)
 }
 struct Guard;
-impl Drop for Guard{fn drop(&mut self){let _=execute!(io::stdout(),DisableMouseCapture,event::DisableBracketedPaste,crossterm::cursor::Show,LeaveAlternateScreen);let _=disable_raw_mode();}}
+impl Drop for Guard{fn drop(&mut self){let _=execute!(io::stdout(),DisableMouseCapture,event::DisableFocusChange,event::DisableBracketedPaste,crossterm::cursor::Show,LeaveAlternateScreen);let _=disable_raw_mode();}}
 fn upsert_external(a:&mut App,db:&Path,p:usize,r:external::Row)->Result<usize>{let body=external::preview(&a.state,&r)?;apply_external(a,db,p,r,Some(body))}
 fn apply_external(a:&mut App,db:&Path,p:usize,r:external::Row,body:Option<String>)->Result<usize>{let id=format!("external:{}",serde_json::to_string(&(&r.project,&r.source,&r.id,&r.instance))?);
     if let Some(i)=a.wins.iter().position(|w|w.id==id){a.wins[i].visible=true;if let Some(body)=body{a.wins[i].body=body;}a.wins[i].alive=matches!(r.status.as_str(),"running"|"working"|"idle");a.wins[i].external=Some(r);return Ok(i)}
@@ -1409,7 +1417,7 @@ fn refresh_layout<B: ratatui::backend::Backend>(
 
 pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:bool)->Result<()>{
     ensure!(io::stdin().is_terminal() && io::stdout().is_terminal(),"Interactive terminal required. Try --help.");
-    enable_raw_mode()?;let _guard=Guard;execute!(io::stdout(),EnterAlternateScreen,event::EnableBracketedPaste,EnableMouseCapture)?;
+    enable_raw_mode()?;let _guard=Guard;execute!(io::stdout(),EnterAlternateScreen,event::EnableBracketedPaste,event::EnableFocusChange,EnableMouseCapture)?;
     // Batch the cell diff before flushing to the console, including on a
     // border recolor. Avoid sending a succession of partial drawing writes.
     let output=io::BufWriter::with_capacity(256*1024,io::stdout());
@@ -1429,7 +1437,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             }
         });
     }
-    let watch=Arc::new(Mutex::new(None::<String>));let reader_watch=watch.clone();let xroots=Arc::new(Mutex::new(projects.iter().map(|(_,p)|p.clone()).collect::<Vec<_>>()));let xread=xroots.clone();let xtx=tx.clone();let xstate=state.to_owned();
+    let watch=Arc::new(Mutex::new(None::<String>));let fast=Arc::new(std::sync::atomic::AtomicBool::new(false));let rapid=fast.clone();let reader_watch=watch.clone();let xroots=Arc::new(Mutex::new(projects.iter().map(|(_,p)|p.clone()).collect::<Vec<_>>()));let xread=xroots.clone();let xtx=tx.clone();let xstate=state.to_owned();
     std::thread::spawn(move||loop{let roots=xread.lock().unwrap().clone();for p in roots{
         let selected=reader_watch.lock().unwrap().clone();
         let rows=external::saved(&xstate,&p).unwrap_or_default().into_iter().map(|r|{
@@ -1439,7 +1447,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 Err(e)=>format!("Cannot read this window: {e}")});(r,body)
         }).collect();
         if xtx.send(Update::External(p,rows)).is_err(){return}
-    }std::thread::sleep(Duration::from_millis(800));});
+    }std::thread::sleep(Duration::from_millis(if rapid.load(std::sync::atomic::Ordering::Relaxed){55}else{800}));});
     let pinned=Arc::new(Mutex::new(None::<(String,usize)>));
     let peer=pinned.clone();
     let host_state=state.to_owned();
@@ -1559,7 +1567,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             }
         }else{prev=None}
         std::thread::park_timeout(Duration::from_millis(75));}});
-    let mut retry_resize=Instant::now();let mut view_owner:Option<String>=None;let mut observed_geometry:Option<(String,(u16,u16))>=None;let mut settled_since=Instant::now();let mut a=App{reply:None,layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
+    let mut retry_resize=Instant::now();let mut view_owner:Option<String>=None;let mut observed_geometry:Option<(String,(u16,u16))>=None;let mut settled_since=Instant::now();let mut a=App{keyboard:None,reply:None,layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
 
     if a.hub.load(&a.state).is_err(){a.note="Read markers unavailable. Tasks are unchanged.".into()}
     a.sidebar_width=a.layout.load(&a.state).unwrap_or(None);
@@ -1578,12 +1586,14 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 None => {},
             }
         }
+        dirty|=linked_keys::poll(&mut a);
         dirty|=reply_panel::poll(&mut a);
         dirty|=changes::poll(&mut a);
         if let Some(find)=&mut a.layout.find{dirty|=find.poll();}
         refresh_layout(&mut term,&mut a,&mut drawn,&mut hit,dirty)?;
         *pinned.lock().unwrap()=a.layout.pinned.clone().filter(|_|!a.layout.area.is_empty()).map(|id|(id,a.layout.offset));
         dirty=false;
+        fast.store(a.keyboard.is_some(),std::sync::atomic::Ordering::Relaxed);
         *watch.lock().unwrap()=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
         {let next=a.window().filter(|&i|a.wins[i].external.is_none()).map(|i|(a.wins[i].id.clone(),a.scroll));
             let mut demand=want.lock().unwrap();
@@ -1612,6 +1622,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         let input=if let Some(e)=pending.take(){e}else{if !event::poll(Duration::from_millis(12))?{continue}event::read()?};
         if matches!(&input,Event::Mouse(m) if m.kind==MouseEventKind::Moved){continue}
         dirty=true;
+        if linked_keys::intercept(&mut a,&input){continue}
         if reply_panel::intercept(&mut a,&input){continue}
         match input{
             Event::Paste(value) if a.layout.find.is_some()=>a.layout.find.as_mut().unwrap().paste(&value),
@@ -1852,7 +1863,7 @@ mod tests{
         assert!(matches!(a.page,Page::Home));
         Ok(())
     }
-    fn test_app()->App{App{reply:None,layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
+    fn test_app()->App{App{keyboard:None,reply:None,layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
     #[test]
     fn wheel_coordinates_route_tree_content_and_ignore_forms() {
         let mut a=test_app();
@@ -2019,6 +2030,36 @@ mod tests{
         assert!(a.reply.is_none());
         assert_eq!(external::preview(&root,&row)?,format!("received: {message}"));
         assert!(external::reply(&root,&row,"late","ready").is_err());
+        a.wins[i].body=external::preview(&root,&row)?;
+        click(&mut a,&db,Click::Keyboard)?;
+        let until=Instant::now()+Duration::from_secs(10);
+        while !linked_keys::poll(&mut a){
+            ensure!(Instant::now()<until,"keyboard timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(a.keyboard.is_some(), "{}",a.note);
+        let input=|code,m|Event::Key(KeyEvent::new(code,m));
+        for event in [Event::Paste("a \u{4e2d}".into()),input(K::Left,Mod::NONE),
+            input(K::Tab,Mod::NONE),input(K::Esc,Mod::NONE),input(K::Char('c'),Mod::CONTROL),
+            input(K::Enter,Mod::NONE)]{
+            assert!(linked_keys::intercept(&mut a,&event));
+        }
+        let log=root.join("keys");
+        loop{
+            let keys=std::fs::read_to_string(&log).unwrap_or_default();
+            if keys.ends_with("enter\n"){
+                assert_eq!(keys,"a\nspace\n\u{4e2d}\nleft\ntab\nesc\nctrl+c\nenter\n");
+                break
+            }
+            ensure!(Instant::now()<until,"key log incomplete");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(linked_keys::intercept(&mut a,&input(K::Char(']'),Mod::CONTROL)));
+        assert!(a.keyboard.is_none());
+        assert!(!linked_keys::intercept(&mut a,&input(K::Enter,Mod::NONE)));
+        write("list.json",serde_json::json!({"result":{"panes":[{"cwd":root,"pane_id":"mock","agent":"codex","terminal_id":"two","agent_status":"idle"}]}}))?;
+        assert!(external::keyboard(&root,&row,&["enter".into()],&std::sync::atomic::AtomicBool::new(false)).is_err());
+        assert_eq!(std::fs::read_to_string(log)?.lines().count(),8);
         external::unbind(&root,&row)?;
         assert!(external::reply(&root,&row,"late",&format!("received: {message}")).is_err());
         assert_eq!(std::fs::read_to_string(root.join("calls"))?,"1");

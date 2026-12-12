@@ -1,4 +1,4 @@
-//! External windows default to snapshots. Only explicit Herdr agent replies allow writes; no raw keys
+//! External windows default to snapshots. Herdr input requires an explicit user action.
 //! or arbitrary transcript paths. A live adapter exports an atomically replaced project-scoped
 //! snapshot. Historical Python host sessions supply metadata only.
 mod live;
@@ -8,6 +8,22 @@ pub fn can_reply(r:&Row)->bool{
         serde_json::from_str::<(String,String,Option<String>)>(&r.instance)
             .is_ok_and(|(terminal,agent,_)| text_ok(&terminal) && text_ok(&agent) && !agent.eq_ignore_ascii_case("shell"))
 }
+pub fn keyboard(state:&Path,r:&Row,keys:&[String],cancel:&std::sync::atomic::AtomicBool)->Result<()> {
+    ensure!(can_reply(r) && !r.id.starts_with('-'),"Not a linked AI window");
+    let exe=live::sources(state)?.herdr.context("Herdr disabled")?;
+    let mut db=Connection::open_with_flags(state.join("external-bindings.sqlite3"),OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    ensure!(stored(&tx,r)?.as_ref()==Some(&r.instance),"Binding changed");
+    let list=live::command(&exe,&["pane","list"])?;
+    let rows=live::panes(&r.project,&list)?;
+    ensure!(rows.iter().any(|v|v.row.id==r.id && v.row.instance==r.instance && v.row.status!="exited"),"Agent changed or exited");
+    if keys.is_empty() || cancel.load(std::sync::atomic::Ordering::Acquire){return Ok(())}
+    let mut args=vec!["agent","send-keys",&r.id];
+    args.extend(keys.iter().map(String::as_str));
+    live::command(&exe,&args).map_err(|_|anyhow::anyhow!("Key delivery uncertain. Check Herdr."))?;
+    Ok(())
+}
+
 pub fn reply(state:&Path,r:&Row,message:&str,expected:&str)->Result<()> {
     let exe=live::sources(state)?.herdr.context("Herdr disabled")?;
     let mut db=Connection::open_with_flags(state.join("external-bindings.sqlite3"),OpenFlags::SQLITE_OPEN_READ_WRITE)?;

@@ -16,6 +16,11 @@ fn main() {
             fs::write(root.join("output"), format!("received: {}", args[3])).unwrap();
             println!("{{\"result\":{{}}}}");
         }
+        ("agent","send-keys") if args[2]=="mock" => {
+            let mut log=fs::OpenOptions::new().create(true).append(true)
+                .open(root.join("keys")).unwrap();
+            for key in &args[3..] { writeln!(log,"{key}").unwrap(); }
+        }
         _ => std::process::exit(2),
     }
 }
