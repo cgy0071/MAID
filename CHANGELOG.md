@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.10 - Clearer workbench navigation
+
+- Resume and External read-only are the two conversation lists. Press R to refresh both or click Refresh at the right of the footer.
+- Send task shows shortcuts for the focused field. Canceling a new transfer target returns to the previous selection.
+- Scroll the quick guide with the wheel, arrows or page keys without moving the conversation.
+
 ## v0.5.9 - Refresh idle conversations on resize
 
 - Project previews and read-only conversations now redraw when you maximize, restore, or toggle full screen, even if Windows Terminal delays or drops the resize event. No keypress or scrolling is required.
