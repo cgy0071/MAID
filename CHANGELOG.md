@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.5.9 - Refresh idle conversations on resize
+
+- Project previews and read-only conversations now redraw when you maximize, restore, or toggle full screen, even if Windows Terminal delays or drops the resize event. No keypress or scrolling is required.
+
 ## v0.5.8 - Workbench delivery safeguards
 
 - Check the current Codex update or AGY/Pi folder trust menu before delivery. Older menu text above a fresh input prompt no longer blocks the queue.
