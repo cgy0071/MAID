@@ -126,19 +126,48 @@ pub fn pin(state:&Path,project:&Path,key:&crate::history::Key)->Result<Row>{
     tx.commit()?;
     saved(state,&project)?.into_iter().find(|r|r.source=="history" && r.id==id).context("Saved chat no longer available")
 }
+fn linked_key(state:&Path,r:&Row)->Result<Option<crate::history::Key>>{
+    let path=state.join("external-bindings.sqlite3");
+    if !path.try_exists()?{return Ok(None)}
+    let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='saved_links')",[],|v|v.get::<_,bool>(0))?{return Ok(None)}
+    let raw:Option<String>=db.query_row("SELECT locator FROM saved_links WHERE project=? AND window=? AND instance=?",
+        params![r.project.to_string_lossy(),r.id,r.instance],|v|v.get(0)).optional()?;
+    Ok(raw.map(|v|serde_json::from_str(&v)).transpose()?)
+}
+
+pub fn link(state:&Path,r:&Row,key:&crate::history::Key)->Result<Row>{
+    let (_,client,_)=serde_json::from_str::<(String,String,Option<String>)>(&r.instance)?;
+    ensure!(r.source=="herdr" && client.eq_ignore_ascii_case(key.client.kind()),"Choose a chat from the same client.");
+    crate::history::verify_saved_identity(key,&r.project)?;
+    let mut db=Connection::open_with_flags(state.join("external-bindings.sqlite3"),OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    ensure!(stored(&tx,r)?.as_ref()==Some(&r.instance),"Binding changed. Select it again.");
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS saved_links(project TEXT,window TEXT,instance TEXT,locator TEXT NOT NULL,PRIMARY KEY(project,window,instance))")?;
+    tx.execute("INSERT OR REPLACE INTO saved_links VALUES(?,?,?,?)",
+        params![r.project.to_string_lossy(),r.id,r.instance,serde_json::to_string(key)?])?;
+    tx.commit()?;
+    Ok(r.clone())
+}
+
 pub fn unbind(state:&Path,r:&Row)->Result<()>{
     let path=state.join("external-bindings.sqlite3");
-    let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let mut conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let db=conn.transaction()?;
+    if r.source=="herdr" && db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='saved_links')",[],|v|v.get::<_,bool>(0))?{
+        db.execute("DELETE FROM saved_links WHERE project=? AND window=? AND instance=?",params![r.project.to_string_lossy(),r.id,r.instance])?;
+    }
     let n=db.execute("DELETE FROM external_claims WHERE project=? AND source=? AND window=? AND instance=?",params![r.project.to_string_lossy(),r.source,r.id,r.instance])?;
-    ensure!(n==1,"Binding changed or was already removed");Ok(())
+    ensure!(n==1,"Binding changed or was already removed");db.commit()?;Ok(())
 }
 pub fn preview(state:&Path,r:&Row)->Result<String>{
     if r.source=="history" {
         return crate::history::messages(&serde_json::from_str(&r.instance)?,&r.project)
     }
     if r.source=="herdr" {
+        if let Some(key)=linked_key(state,r)?{return crate::history::messages(&key,&r.project)}
         let (_,client,id)=serde_json::from_str::<(String,String,Option<String>)>(&r.instance)?;
-        let Some(id)=id else{return Ok("No saved chat ID. Open History (A) and choose a conversation.".into())};
+        let Some(id)=id else{return Ok("Choose History (A), select the original chat and press L to link it here.".into())};
         return crate::history::by_id(&client,&id,&r.project)
     }
     let rec=resolve(state,r)?;

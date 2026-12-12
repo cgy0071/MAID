@@ -434,6 +434,8 @@ fn panes(area:Rect,full:bool,preferred:Option<u16>)->(Rect,Rect,Rect){
 fn toolbar(area:Rect,external:bool,live:bool,receiving:bool,review:bool)->Vec<(&'static str,Click,Rect)>{
     let mut cells=Vec::new();let(mut x,mut y)=(0,0);
     for (label,action) in [("[Send task]",Click::SendTask),("[Open]",Click::Open),("[Role]",Click::Role),("[Transfer]",Click::Transfer),(if external{"[Unbind]"}else{"[Close]"},Click::Close),(if review{("[Review receipt]",Click::ReviewReceipt)}else{("[Allow next task]",Click::Ready)}),("[Stop receiving]",Click::StopReceiving)]{
+        if external && action==Click::Transfer{continue}
+        let (label,action)=if external && action==Click::SendTask{("[History]",Click::NativeResume)}else{(label,action)};
         if matches!(action,Click::Ready|Click::ReviewReceipt) && (external||!live){continue}
         if action==Click::StopReceiving && (external||!live||!receiving){continue}
         let n=label.len() as u16;if n>area.width{continue}
@@ -617,7 +619,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let live=w.is_some_and(|i|a.wins[i].alive);
     let external=w.is_some_and(|i|a.wins[i].external.is_some());
     let output_unavailable=w.is_some_and(|i|a.wins[i].output_unavailable);
-    let editing=(live && a.typing);
+    let editing=live && a.typing;
     let badge=if external{"SAVED MESSAGES | READ ONLY"}else if output_unavailable{"OUTPUT UNAVAILABLE"}else if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
     let heading=format!(" {badge} |{}",title);
     let accent=themed(a.color,if editing && !output_unavailable{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
@@ -785,7 +787,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         let external=a.wins[i].external.is_some();
         let receive_left=a.wins[i].receive_left;
         for (label,action,rect) in toolbar(inside,external,a.wins[i].alive,receive_left!=0,a.waiting_receipt().is_some()){
-            let (label,action)=if external && action==Click::SendTask{("[History]",Click::NativeResume)}else if external && (action==Click::Transfer || (full && action==Click::Open)){continue}else{(label,action)};
+            if external && full && action==Click::Open{continue}
             f.render_widget(Paragraph::new(label).style(themed(a.color,Color::Cyan)),rect);
             offset=rect.bottom()-inside.y;a.buttons.push((rect,action));
         }
@@ -820,7 +822,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     if screen {
         if !full && inside.height.saturating_sub(offset)>=2{
             let width=usize::from(inside.width);
-            let label=if external && width>=20{"?? Saved messages "}else if width>=20{"── Terminal preview "}else if width>=8{"Preview "}else{"─"};
+            let label=if external && width>=20{"\u{2500}\u{2500} Saved messages "}else if width>=20{"── Terminal preview "}else if width>=8{"Preview "}else{"─"};
             let line=format!("{label}{}", "─".repeat(width.saturating_sub(Line::from(label).width())));
             f.render_widget(Paragraph::new(line).style(themed(a.color,Color::Rgb(155,179,189))),Rect::new(inside.x,inside.y+offset,inside.width,1));
             offset+=1;
@@ -1051,6 +1053,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             K::Char('l'|'L') if picker.section==Section::Resume=>{
                 let project=picker.project.clone();
                 let row=picker.pin(&a.state)?;
+                a.scroll_to_live();a.note.clear();
                 let p=a.projects.iter().position(|(_,path)|path==&project).context("Project selection changed")?;
                 let i=upsert_external(a,db,p,row)?;
                 a.navigate(Node::Window(i));

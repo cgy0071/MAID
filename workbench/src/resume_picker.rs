@@ -67,6 +67,9 @@ impl Picker {
     pub(super) fn pin(&self,state:&Path)->Result<external::Row>{
         let key=&self.history.as_ref().and_then(|r|r.as_ref().ok()).and_then(|c|self.filtered(c).nth(self.selected))
             .context("Select a saved conversation")?.key;
+        if let Some(row)=self.origin.as_ref().filter(|r|r.source=="herdr"){
+            return external::link(state,row,key)
+        }
         external::pin(state,&self.project,key)
     }
 
@@ -119,7 +122,7 @@ impl Picker {
                         self.selected = previous.and_then(|old| self.filtered(result.as_ref().ok()?).position(|r|
                             r.key.client == old.key.client && r.key.id == old.key.id)).unwrap_or(0);
                     }
-                    if let Some(origin)=self.origin.take().filter(|_| self.section==Section::Resume && self.query.is_empty()) {
+                    if let Some(origin)=self.origin.clone().filter(|_| self.section==Section::Resume && self.query.is_empty()) {
                         if let Ok(data)=&result {
                             if let Some(index)=data.rows.iter().position(|row|external::saved_identity(&origin,&row.key)) {
                                 self.selected=index;
@@ -171,6 +174,7 @@ impl Picker {
         if self.section!=Section::Resume{return false}
         match code {
             super::K::Char('/') if !self.searching=>self.searching=true,
+            super::K::Enter if self.searching=>{self.searching=false;return true},
             super::K::Char(c) if self.searching && !c.is_control()=>self.query.push(c),
             super::K::Backspace if !self.query.is_empty()=>{self.query.pop();},
             super::K::Esc if self.searching=>{self.query.clear();self.searching=false},
@@ -220,6 +224,7 @@ impl Picker {
         }
         let mut y = r.y + 1;
         let description = match self.section {
+            Section::Resume if self.origin.as_ref().is_some_and(|r|r.source=="herdr")=>"L Link here   V Read   Enter Resume   / Search",
             Section::Resume => "V Read   L Pin   Enter Resume   R Refresh   / Search",
             Section::External => "V: saved messages. Enter: link history only.",
         };
