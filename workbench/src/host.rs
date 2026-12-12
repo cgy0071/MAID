@@ -241,7 +241,7 @@ fn empty_dispatch_prompt(kind: &str, screen: &vt100::Screen) -> bool {
 }
 
 pub fn supports_followup(kind: &str) -> bool {
-    matches!(kind, "codex" | "dsh") || (cfg!(windows) && kind == "shell")
+    crate::adapters::find(kind).is_some_and(|a|a.followup)
 }
 
 fn needs_empty_dispatch_prompt(kind: &str) -> bool {
@@ -823,7 +823,7 @@ impl Hub{
             Some(UnfinishedTask)
         } else if !entry.session.alive() {
             (!entry.session.tree_exited()).then_some(ChildStillRunning)
-        } else if !matches!(entry.info.kind.as_str(), "codex" | "claude" | "agy") {
+        } else if !crate::adapters::find(&entry.info.kind).is_some_and(|a|a.resume.is_some()) {
             Some(UnsupportedClient)
         } else if entry.history.is_none() {
             Some(NoBoundHistory)
@@ -1143,8 +1143,8 @@ impl Host{
     host.upgrade_protocol=hello["upgrade_resume"]==1;
     host.view_resize=hello["view_resize"]==true;
     host.receipt_review=hello["receipt_review"]==true;
-    host.can_replace=hello["version"].as_str().and_then(crate::update::version)
-        .zip(crate::update::version(env!("CARGO_PKG_VERSION"))).is_some_and(|(running,current)| running<=current);
+    host.can_replace=hello["version"].as_str().and_then(crate::update::build_version)
+        .zip(crate::update::build_version(env!("CARGO_PKG_VERSION"))).is_some_and(|(running,current)| running<=current);
     // A package version alone cannot identify the background-host build. Old
     // binaries from the same semver release are still potentially different.
     host.skew=hello["host_build"].as_str().map_or(true,|build|build!=HOST_BUILD);

@@ -30,7 +30,7 @@ impl Client {
 
     pub fn args(self, id: &str) -> Result<[&str; 2]> {
         ensure!(uuid(id), "Invalid saved conversation ID");
-        Ok([match self { Self::Codex => "resume", Self::Claude => "--resume", Self::Agy => "--conversation" }, id])
+        Ok([crate::adapters::find(self.kind()).and_then(|a|a.resume).context("Resume unavailable")?, id])
     }
 }
 

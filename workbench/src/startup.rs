@@ -29,7 +29,10 @@ pub fn paths(exe:&Path,index:Option<PathBuf>,db:Option<PathBuf>,demo:bool)->Resu
 pub(crate) fn resolve_index(exe:&Path,index:Option<PathBuf>,use_env:bool)->Result<(PathBuf,Option<PathBuf>)>{
     let base=exe.parent().context("Missing binary directory")?;
     let v=settings(exe)?;
-    let conf=if use_env{opt("MAID_WORKBENCH_CONFIG",&v,"config")}else{v["config"].as_str().map(PathBuf::from)};
+    // Relative install entries follow the launcher, regardless of the caller's cwd.
+    let local=|p:&str|base.join(p);
+    let conf=if use_env{env::var_os("MAID_WORKBENCH_CONFIG").map(PathBuf::from)}else{None}
+        .or_else(||v["config"].as_str().map(local));
     let from_config=match conf.as_ref().filter(|p|p.is_file()){
         Some(p)=>{
             let cfg:Value=serde_json::from_slice(&fs::read(p)?)?;
@@ -38,7 +41,7 @@ pub(crate) fn resolve_index(exe:&Path,index:Option<PathBuf>,use_env:bool)->Resul
         None=>None,
     };
     let idx=index.or_else(||if use_env{env::var_os("MAID_PROJECT_INDEX").map(PathBuf::from)}else{None})
-        .or(from_config).or_else(||v["index"].as_str().map(PathBuf::from))
+        .or(from_config).or_else(||v["index"].as_str().map(local))
         .unwrap_or_else(||base.join("maid-data").join("projects.json"));
     Ok((std::path::absolute(idx)?,conf))
 }
@@ -80,4 +83,28 @@ pub fn sources(exe:&Path,state:&Path,demo:bool,projects:&[(String,PathBuf)])->Re
         let path=state.join("external-sources.json");
         if !path.exists() && cfg["external"].is_object(){init(&path,&serde_json::to_vec(&cfg["external"])?)?;}
     }Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn relative_config_keeps_index_across_release_directories()->Result<()> {
+    let root=env::temp_dir().join(format!("maid-config-{}",std::process::id()));
+    fs::create_dir_all(root.join("data"))?;
+    let index=root.join("data/projects.json");
+    let original=br#"{"projects":{},"custom":42}"#;
+    fs::write(&index,original)?;
+    fs::write(root.join("data/config.json"),br#"{"index":"projects.json"}"#)?;
+    for version in ["old","new"] {
+        let bin=root.join(version);
+        fs::create_dir_all(&bin)?;
+        fs::write(bin.join("maid-install.json"),br#"{"config":"../data/config.json"}"#)?;
+        let (resolved,config)=resolve_index(&bin.join("maid.exe"),None,false)?;
+        assert_eq!(fs::canonicalize(resolved)?,fs::canonicalize(&index)?);
+        let roles=config.unwrap().with_extension("roles.sqlite3");
+        if version=="old"{crate::ledger::edit(&roles,"native-test","Planner")?;}
+        assert_eq!(crate::ledger::snapshot(&roles,"native-test")?[0],"Planner");
+    }
+    assert_eq!(fs::read(index)?,original);
+    fs::remove_dir_all(root)?;
+    Ok(())
 }

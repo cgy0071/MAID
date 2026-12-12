@@ -65,3 +65,7 @@ If a task has no receipt and you have checked the target, select **Review receip
 Select a repository root or its conversation and press Alt+D. R refreshes the tracked diff. Untracked files appear by name only. W and Enter create a new branch and worktree at HEAD next to the project index. Existing edits stay in the original folder.
 
 From a live project conversation, press V, choose another managed AI session in the same project and confirm. MAID checks the preview again before queuing instructions. The reviewer sees a live workspace that may change while queued. This does not freeze files or grant approval.
+
+## Check installed clients
+
+Run `maid --clients` to see which launchers MAID finds, which support history resume and which can receive multiple tasks after explicit permission. Discovery does not test sign-in or model access. Relative config and index entries in maid-install.json resolve from the executable directory.

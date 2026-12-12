@@ -328,7 +328,7 @@ fn task_input_respects_client_paste_mode() {
     assert!(prompt_frame("test\x1b[201~",true).is_err());
 }
 
-pub const CLIENTS: &[&str] = &["shell","codex","claude","agy","dsh","grok","opencode","pi","gemini","openclaw","hermes","mcode","kimi","omp","codebuddy","qodercli"];
+pub use crate::adapters::CLIENTS;
 fn launch_spec(kind:&str)->Result<(std::path::PathBuf,Option<std::path::PathBuf>)>{
     let entry=executable(kind)?;
     if entry.extension().is_some_and(|e|e=="js" || e=="mjs" || e=="cjs"){
@@ -340,7 +340,7 @@ fn launch_spec(kind:&str)->Result<(std::path::PathBuf,Option<std::path::PathBuf>
 pub fn available(kind:&str)->bool{kind=="shell" || launch_spec(kind).is_ok()}
 // Read the installed package declaration; do not evaluate shell wrappers.
 fn package_entry(dir:&Path, kind:&str)->Option<std::path::PathBuf>{
-    let package=match kind {"gemini"=>"@google/gemini-cli","openclaw"=>"openclaw","mcode"=>"@minimax-ai/code","omp"=>"@oh-my-pi/pi-coding-agent","codebuddy"=>"@tencent-ai/codebuddy-code","qodercli"=>"@qoder-ai/qodercli",_=>return None};
+    let package=crate::adapters::find(kind)?.package?;
     let root=dir.join("node_modules").join(package).canonicalize().ok()?;
     let meta:serde_json::Value=serde_json::from_slice(&std::fs::read(root.join("package.json")).ok()?).ok()?;
     let bin=&meta["bin"];let rel=bin.get(kind).and_then(|v|v.as_str()).or_else(||bin.as_str())?;
