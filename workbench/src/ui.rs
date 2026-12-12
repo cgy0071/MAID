@@ -373,6 +373,7 @@ fn actions(page:&Page, node:Node, save:bool, typing:bool, can_enter:bool)->&'sta
         Page::Center(_)=>&[("Tab","View"),("Enter","Open"),("Esc","Back")],
         Page::Reopen(picker) if picker.busy()=>&[],
         Page::Reopen(picker) if picker.len()==0=>&[("Tab","Section"),("Esc","Back")],
+        Page::Reopen(picker) if picker.section==Section::Resume && picker.occupied() && picker.selected_client()==Some(crate::history::Client::Claude)=>&[("Enter","Read only"),("Esc","Back"),("Tab","Section")],
         Page::Reopen(picker) if picker.section == Section::Resume=>&[("Enter","Resume"),("Esc","Back"),("Tab","Section"),("↑↓","Move")],
         Page::Reopen(..)=>&[("Enter","Link"),("Esc","Back"),("Tab","Section"),("↑↓","Move")],
         _ if save=>&[("←→","Button"),("Enter","Select"),("Esc","Cancel")],
@@ -1048,7 +1049,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
                 if picker.section == Section::Resume { Section::External } else { Section::Resume }),
             K::Up | K::Down => picker.select_row(step(picker.selected, picker.len(), k.code)),
             K::Enter if picker.section == Section::Resume && picker.len() != 0 => {
-                picker.resume(&a.state, a.launch_size)?;
+                picker.resume(&a.state, a.launch_size,k.modifiers.contains(Mod::SHIFT))?;
             }
             K::Char('l'|'L') if picker.section==Section::Resume=>{
                 let project=picker.project.clone();

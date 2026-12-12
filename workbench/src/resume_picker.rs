@@ -193,14 +193,30 @@ impl Picker {
         self.external.as_ref()?.as_ref().ok()?.get(self.selected).cloned()
     }
 
-    pub(super) fn resume(&mut self, state: &Path, size: (u16, u16)) -> Result<()> {
+    pub(super) fn occupied(&self)->bool {
+        let Some(row)=self.history.as_ref().and_then(|r|r.as_ref().ok()).and_then(|c|self.filtered(c).nth(self.selected)) else{return false};
+        let windows=self.external.as_ref().and_then(|v|v.as_ref().ok()).map(Vec::as_slice).unwrap_or_default();
+        row.availability!=Availability::InMaid
+            && (row.availability!=Availability::Ready || windows.iter().any(|w|external::matches_history(w,&row.key)))
+    }
+
+    pub(super) fn selected_client(&self)->Option<history::Client>{
+        Some(self.filtered(self.history.as_ref()?.as_ref().ok()?).nth(self.selected)?.key.client)
+    }
+
+    pub(super) fn resume(&mut self, state: &Path, size: (u16, u16), explicit:bool) -> Result<()> {
+        let manual_native=explicit || self.selected_client()==Some(history::Client::Codex);
+        if self.occupied() && !manual_native {
+            if self.selected_client()==Some(history::Client::Claude){self.error=None;return self.view(state)}
+            anyhow::bail!("Already in use. Shift+Enter: try native resume.")
+        }
         let key = self.history.as_ref().and_then(|r| r.as_ref().ok()).and_then(|r| self.filtered(r).nth(self.selected))
             .context("Select a saved conversation to resume")?.key.clone();
         let (tx, rx) = mpsc::channel();
         let state = state.to_owned();
         let folder = self.project.clone();
         thread::Builder::new().name("maid-history-resume".into()).spawn(move || {
-            let result = Host::negotiated_existing(&state).and_then(|host| host.resume(&folder, &key, size.0, size.1));
+            let result = Host::negotiated_existing(&state).and_then(|host| host.resume_selected(&folder, &key, size.0, size.1,manual_native));
             let _ = tx.send(result);
         }).context("Start managed conversation restore")?;
         self.error = None;
@@ -224,6 +240,11 @@ impl Picker {
         }
         let mut y = r.y + 1;
         let description = match self.section {
+            Section::Resume if self.occupied()=>match self.selected_client(){
+                Some(history::Client::Codex)=>"Enter Resume   V Read only   Avoid typing in both windows.",
+                Some(history::Client::Claude)=>"Enter Read only   Shift+Enter Try native resume",
+                _=>"Shift+Enter Try native resume   R Recheck",
+            },
             Section::Resume if self.origin.as_ref().is_some_and(|r|r.source=="herdr")=>"L Link here   V Read   Enter Resume   / Search",
             Section::Resume => "V Read   L Pin   Enter Resume   R Refresh   / Search",
             Section::External => "V: saved messages. Enter: link history only.",
@@ -316,4 +337,18 @@ fn source_needs_exact_live_conversation() {
     assert!(source_hint(&chat,&windows).contains("unknown"));
     chat.availability=Availability::Ready;
     assert_eq!(source_hint(&chat,&windows),"");
+}
+
+#[test]
+fn occupied_claude_opens_reader_without_launching_a_client(){
+    let mut p=Picker::scan(".".into(),".".into(),vec![],true).unwrap();
+    for availability in [Availability::ClientLock,Availability::Unverified]{
+        p.history=Some(Ok(Catalog{rows:vec![history::Row{
+            key:history::Key{client:history::Client::Claude,id:"test".into(),log:None},
+            title:"draw".into(),updated:0,availability
+        }],unavailable:vec![]}));
+        p.resume(Path::new("."),(24,80),false).unwrap();
+        assert!(p.snapshot.is_some() && p.launch.is_none());
+        p.close_view();
+    }
 }

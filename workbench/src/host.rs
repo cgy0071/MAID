@@ -1039,10 +1039,14 @@ impl Hub{
          return Ok(json!(getinfo(existing)));
      }
      self.release_exited_resume_claims();
-     crate::history::verify_saved_identity(key,&cwd)?;
+     if v["manual_native"]==true {
+         // The client arbitrates external occupancy. MAID still claims the exact ID at launch.
+         crate::history::verify_saved_identity(key,&cwd)?;
+     } else {
      ensure!(!crate::external::active_history(Path::new(&self.state),&cwd,key).unwrap_or(false),
          "Open in Herdr. Use External to view it, or close it there and refresh with R.");
      crate::history::validate(key,&cwd)?;
+     }
  };
  ensure!(self.entries.len()<256,"Session history limit reached");let (r,c)=dims(&v)?;
  self.next+=1;let n=self.next;let id=format!("native-{:x}-{:x}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),n);
@@ -1284,7 +1288,9 @@ impl Host{
     Ok(serde_json::from_value(self.rpc(json!({"op":"upgrade-blockers"}))?)?)
  }
  pub fn create(&self,cwd:&Path,kind:&str,secretary:bool,rows:u16,cols:u16)->Result<Info>{ensure!(!self.skew,SKEW_NOTE);Ok(serde_json::from_value(self.rpc(json!({"op":"create","color":std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"kind":kind,"secretary":secretary,"rows":rows,"cols":cols}))?)?)}
- pub fn resume(&self,cwd:&Path,key:&crate::history::Key,rows:u16,cols:u16)->Result<Info>{ensure!(!self.skew,SKEW_NOTE);Ok(serde_json::from_value(self.rpc(json!({"op":"resume","color":std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"history":key,"rows":rows,"cols":cols}))?)?)}
+ #[cfg(test)]
+ pub fn resume(&self,cwd:&Path,key:&crate::history::Key,rows:u16,cols:u16)->Result<Info>{self.resume_selected(cwd,key,rows,cols,false)}
+ pub fn resume_selected(&self,cwd:&Path,key:&crate::history::Key,rows:u16,cols:u16,manual_native:bool)->Result<Info>{ensure!(!self.skew,SKEW_NOTE);Ok(serde_json::from_value(self.rpc(json!({"op":"resume","manual_native":manual_native,"color":std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"history":key,"rows":rows,"cols":cols}))?)?)}
  pub fn acquire(&self,id:&str)->Result<()>{self.rpc(json!({"op":"acquire","id":id}))?;Ok(())}
  pub fn release(&self,id:&str)->Result<()>{self.rpc(json!({"op":"release","id":id}))?;Ok(())}
  pub fn input(&self,id:&str,bytes:&[u8])->Result<()>{self.rpc(json!({"op":"input","id":id,"bytes":bytes}))?;Ok(())}
