@@ -1,7 +1,8 @@
 # Changelog
 
-## v0.6.0-rc.3 - Development
+## v0.6.0-rc.4 - Development
 
+- Ignore unsupported Herdr navigation keys without losing input. Multiline paste stays in Chat; no implicit Enter.
 - Shared Herdr keyboard: Alt+K forwards keys, Ctrl+] releases. Input is visible in command arguments. Never enter secrets.
 - Linked Herdr agents: compose a message, then explicitly submit it with Alt+S.
 - During development use 0.x.y. Increment y for fixes and x for new features, resetting y to zero. Reserve 1.x for an explicit stable milestone. The existing v1.0.0 tag is historical.

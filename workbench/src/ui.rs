@@ -2039,8 +2039,9 @@ mod tests{
         }
         assert!(a.keyboard.is_some(), "{}",a.note);
         let input=|code,m|Event::Key(KeyEvent::new(code,m));
-        for event in [Event::Paste("a \u{4e2d}".into()),input(K::Left,Mod::NONE),
-            input(K::Tab,Mod::NONE),input(K::Esc,Mod::NONE),input(K::Char('c'),Mod::CONTROL),
+        for event in [input(K::Home,Mod::NONE),Event::Paste("a \u{4e2d}+-".into()),
+            input(K::End,Mod::NONE),Event::Paste("never\r\nsubmit".into()),input(K::Left,Mod::NONE),
+            input(K::Tab,Mod::NONE),input(K::Esc,Mod::NONE),input(K::Char('z'),Mod::NONE),input(K::Char('c'),Mod::CONTROL),
             input(K::Enter,Mod::NONE)]{
             assert!(linked_keys::intercept(&mut a,&event));
         }
@@ -2048,7 +2049,7 @@ mod tests{
         loop{
             let keys=std::fs::read_to_string(&log).unwrap_or_default();
             if keys.ends_with("enter\n"){
-                assert_eq!(keys,"a\nspace\n\u{4e2d}\nleft\ntab\nesc\nctrl+c\nenter\n");
+                assert_eq!(keys,"a\nspace\n\u{4e2d}\nplus\nminus\nleft\ntab\nesc\nz\nctrl+c\nenter\n");
                 break
             }
             ensure!(Instant::now()<until,"key log incomplete");
@@ -2059,7 +2060,7 @@ mod tests{
         assert!(!linked_keys::intercept(&mut a,&input(K::Enter,Mod::NONE)));
         write("list.json",serde_json::json!({"result":{"panes":[{"cwd":root,"pane_id":"mock","agent":"codex","terminal_id":"two","agent_status":"idle"}]}}))?;
         assert!(external::keyboard(&root,&row,&["enter".into()],&std::sync::atomic::AtomicBool::new(false)).is_err());
-        assert_eq!(std::fs::read_to_string(log)?.lines().count(),8);
+        assert_eq!(std::fs::read_to_string(log)?.lines().count(),11);
         external::unbind(&root,&row)?;
         assert!(external::reply(&root,&row,"late",&format!("received: {message}")).is_err());
         assert_eq!(std::fs::read_to_string(root.join("calls"))?,"1");

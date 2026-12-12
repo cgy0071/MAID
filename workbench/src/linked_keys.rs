@@ -9,6 +9,7 @@ pub(super) struct Control {
     stop: Arc<AtomicBool>,
     pub(super) ready: bool,
     last: Instant,
+    hint: Option<&'static str>,
 }
 
 impl Drop for Control {
@@ -17,7 +18,8 @@ impl Drop for Control {
 
 impl Control {
     pub(super) fn status(&self) -> &'static str {
-        if self.ready { "Shared keyboard | Esc to client | No secrets" }
+        if let Some(hint)=self.hint {hint}
+        else if self.ready { "Shared keyboard | Esc to client | No secrets" }
         else { "Checking linked agent..." }
     }
 }
@@ -57,7 +59,7 @@ pub(super) fn start(a: &mut App) -> Result<()> {
         };
         if let Err(e) = work() { let _ = report.send(Err(e)); }
     });
-    a.keyboard = Some(Control{id,tx,result,stop,ready:false,last:Instant::now()});
+    a.keyboard = Some(Control{id,tx,result,stop,ready:false,hint:None,last:Instant::now()});
     a.scroll_to_live();
     a.note.clear();
     Ok(())
@@ -88,15 +90,18 @@ pub(super) fn poll(a:&mut App)->bool {
 
 fn encode(k:KeyEvent)->Option<String>{
     let mut key=match k.code {
+        // Herdr 0.9.3 trims each token and splits modifiers on '+'.
+        K::Char('+')=>"plus".into(),
+        K::Char('-')=>"minus".into(),
         K::Char(' ')=>"space".into(),
-        K::Char(c) if !c.is_control()=>c.to_string(),
+        K::Char(c) if !c.is_control() && !c.is_whitespace()=>c.to_string(),
         K::Enter=>"enter".into(), K::Esc=>"esc".into(), K::Tab=>"tab".into(),
         K::BackTab=>"shift+tab".into(), K::Backspace=>"backspace".into(),
         K::Up=>"up".into(), K::Down=>"down".into(), K::Left=>"left".into(),
-        K::Right=>"right".into(), K::Home=>"home".into(), K::End=>"end".into(),
-        K::Insert=>"insert".into(), K::Delete=>"delete".into(),
-        K::PageUp=>"pageup".into(), K::PageDown=>"pagedown".into(),
-        K::F(n)=>format!("f{n}"), _=>return None,
+        K::Right=>"right".into(),
+        // Only names accepted by Herdr's parse_key_combo. Never approximate
+        // Home/End with Ctrl+A/E: those can invoke unrelated client actions.
+        K::F(n @ 1..=12)=>format!("f{n}"), _=>return None,
     };
     if k.modifiers.intersects(Mod::SUPER|Mod::META|Mod::HYPER){return None}
     if k.modifiers.contains(Mod::SHIFT) && !matches!(k.code,K::Char(_)|K::BackTab){key=format!("shift+{key}")}
@@ -106,7 +111,7 @@ fn encode(k:KeyEvent)->Option<String>{
 }
 
 pub(super) fn intercept(a:&mut App,event:&Event)->bool{
-    if a.keyboard.is_none(){return false}
+    let Some(control)=a.keyboard.as_mut() else{return false};
     let keys=match event{
         Event::FocusLost=>{release(a,"Focus lost. Keyboard released.");return true}
         Event::Key(k) if k.kind==KeyEventKind::Release=>return true,
@@ -122,23 +127,55 @@ pub(super) fn intercept(a:&mut App,event:&Event)->bool{
         }
         Event::Key(k)=>{
             if k.kind==KeyEventKind::Repeat && matches!(k.code,K::Enter|K::Esc){return true}
-            let Some(key)=encode(*k) else{release(a,"Unsupported key. Keyboard released.");return true};
+            let Some(key)=encode(*k) else{control.hint=Some("Unsupported key ignored");return true};
             vec![key]
         }
         Event::Paste(s)=>{
             if s.is_empty(){return true}
             if s.chars().any(char::is_control) || s.len()>2048{
-                release(a,"Paste rejected. Use Chat for multiline text.");return true
+                control.hint=Some("Paste skipped. Use Chat for multiline or long text.");return true
             }
-            s.chars().map(|c|if c==' '{"space".into()}else{c.to_string()}).collect()
+            let Some(tokens)=s.chars().map(|c|encode(KeyEvent::new(K::Char(c),Mod::NONE))).collect::<Option<Vec<_>>>() else {
+                control.hint=Some("Unsupported whitespace. Use Chat.");return true
+            };
+            tokens
         }
         Event::Resize(..)=>return false,
         _=>return true
     };
     let k=a.keyboard.as_mut().unwrap();
     if !k.ready{release(a,"Not ready. Reopen Keyboard before typing.");return true}
+    k.hint=None;
     k.last=Instant::now();
     if k.tx.try_send(keys).is_err(){release(a,"Input stalled. Check the original window.");}
     else{a.scroll_to_live()}
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn herdr_093_key_matrix() {
+        for bits in 0..8 {
+            let mut mods=Mod::NONE;
+            if bits&1!=0 { mods|=Mod::CONTROL; }
+            if bits&2!=0 { mods|=Mod::ALT; }
+            if bits&4!=0 { mods|=Mod::SHIFT; }
+            for code in [K::Home,K::End,K::Delete,K::Insert,K::PageUp,K::PageDown] {
+                assert_eq!(encode(KeyEvent::new(code,mods)),None);
+            }
+            for n in 1..=12 {
+                assert!(encode(KeyEvent::new(K::F(n),mods)).unwrap().ends_with(&format!("f{n}")));
+            }
+        }
+        for (code,mods,token) in [
+            (K::Char('+'),Mod::CONTROL,"ctrl+plus"),(K::Char('-'),Mod::NONE,"minus"),
+            (K::BackTab,Mod::SHIFT,"shift+tab"),(K::Left,Mod::CONTROL|Mod::ALT,"ctrl+alt+left"),
+            (K::Char('A'),Mod::SHIFT,"A"),(K::Tab,Mod::SHIFT,"shift+tab"),
+        ] {
+            assert_eq!(encode(KeyEvent::new(code,mods)).as_deref(),Some(token));
+        }
+    }
 }
