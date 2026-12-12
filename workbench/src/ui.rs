@@ -481,6 +481,8 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         a.page=modal;
         for cell in &mut f.buffer_mut().content {cell.set_style(Style::default().add_modifier(Modifier::DIM));}
         a.buttons.clear();
+        a.layout.area=Rect::default();
+        a.project_area=Rect::default();
         let receiving=matches!(a.page,Page::ConfirmX(_,_,ConfirmTarget::Receive{..}));
         if let Page::ConfirmX(label,yes,target)=&a.page {
             let choice=if let ConfirmTarget::Receive{choice,..}=target {Some(choice)} else {None};
@@ -498,7 +500,9 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             let r=Rect::new((screen.width-w)/2,(screen.height-h)/2,w,h);
             a.viewport=r;
         f.render_widget(ratatui::widgets::Clear,r);
-            f.render_widget(panel(" Confirm action ",a.color),r);
+            let border=panel(" Confirm action ",a.color).border_type(BorderType::Double)
+                .border_style(themed(a.color,Color::Yellow).add_modifier(Modifier::BOLD));
+            f.render_widget(if a.color {border.style(Style::default().fg(Color::White).bg(Color::Rgb(35,55,70)))} else {border},r);
             if h>=4 && w>=6 {
                 let x=r.x+2;let y=r.y+1;
                 let fields=if receiving {2.min(h-3)} else {0};
@@ -676,6 +680,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                 let rows:Vec<_>=a.wins.iter().filter(|w|w.p==p && w.visible && !w.secretary).collect();
                 text.push(projects::friendly_path(&a.projects[p].1).display().to_string());
                 text.push(format!("{} conversations | {} running | Alt+D Changes",rows.len(),rows.iter().filter(|w|w.alive).count()));
+                if rows.is_empty(){text.push("No linked windows. A: saved chats / External: live windows.".into());}
                 let cap=inside.height.saturating_sub(6).max(1) as usize;
                 a.project_area=inside;
                 let off=a.scroll.min(rows.len().saturating_sub(cap));
@@ -1454,11 +1459,23 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         let inventory=std::cell::OnceCell::new();
         for p in roots{
         let selected=reader_watch.lock().unwrap().clone();
-        let rows=external::saved(&xstate,&p).unwrap_or_default().into_iter().map(|mut r|{
+        let saved=match external::saved(&xstate,&p) {
+            Ok(rows)=>rows,
+            Err(_)=>{
+                if xtx.send(Update::Error("Cannot refresh linked windows. Check project folder and local bindings.".into())).is_err(){return}
+                continue
+            }
+        };
+        let rows=saved.into_iter().map(|mut r|{
             if r.source=="herdr" {
                 external::update_link(&mut r,inventory.get_or_init(||external::inventory(&xstate)).as_deref());
                 if r.status=="unavailable" {
-                    return (r,Some("Original agent unavailable. Check Herdr, then use A > External to find active windows. If the pane was reused, unbind the old entry first. This leaves Herdr open.".into()))
+                    let message=if inventory.get().is_some_and(Option::is_none) {
+                        "Cannot read Herdr inventory. Retrying automatically; no need to unbind."
+                    } else {
+                        "Original window closed or changed. A: resume saved chat. Tab: check live windows."
+                    };
+                    return (r,Some(message.into()))
                 }
             }
             let id=format!("external:{}",serde_json::to_string(&(&r.project,&r.source,&r.id,&r.instance)).unwrap_or_default());
@@ -1642,6 +1659,9 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         let input=if let Some(e)=pending.take(){e}else{if !event::poll(Duration::from_millis(12))?{continue}event::read()?};
         if matches!(&input,Event::Mouse(m) if m.kind==MouseEventKind::Moved){continue}
         dirty=true;
+        if matches!(&input,Event::Mouse(m) if m.kind==MouseEventKind::Down(event::MouseButton::Left)) {
+            refresh_layout(&mut term,&mut a,&mut drawn,&mut hit,false)?;
+        }
         if linked_keys::intercept(&mut a,&input){continue}
         if reply_panel::intercept(&mut a,&input){continue}
         match input{
@@ -2823,6 +2843,33 @@ mod tests{
             assert!(matches!(a.page,Page::Home));assert!(a.note.contains("Selection changed"));
             assert!(a.wins[0].alive);assert_eq!(a.projects.len(),1);
         }
+    }
+    #[test]
+    fn unbind_after_maximize_stays_visible_through_resize() {
+        let mut a=test_app();
+        let db=Path::new("unused");
+        a.wins[0].external=Some(external::Row{project:"alpha".into(),source:"herdr".into(),id:"example".into(),
+            instance:"one".into(),name:"Example".into(),status:"idle".into(),claimed:true});
+        a.wins[0].body="output ".repeat(2048);
+        a.page=Page::Conversation;
+        a.folded=true;
+        let mut t=Terminal::new(TestBackend::new(80,24)).unwrap();
+        let mut drawn=Default::default();
+        let mut hit=Default::default();
+        refresh_layout(&mut t,&mut a,&mut drawn,&mut hit,true).unwrap();
+        t.backend_mut().resize(248,70);
+        refresh_layout(&mut t,&mut a,&mut drawn,&mut hit,false).unwrap();
+        let action=a.buttons.iter().find(|(_,c)|*c==Click::Close).unwrap().1;
+        click(&mut a,db,action).unwrap();
+        for (width,height) in [(248,70),(48,24),(160,40)] {
+            t.backend_mut().resize(width,height);
+            refresh_layout(&mut t,&mut a,&mut drawn,&mut hit,true).unwrap();
+            let text=t.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
+            assert!(text.contains("Unbind Shell?") && text.contains("[Unbind]") && text.contains("[Cancel]"));
+            assert!(a.buttons.iter().all(|(r,_)|a.viewport.contains((r.x,r.y).into())));
+        }
+        click(&mut a,db,Click::Cancel).unwrap();
+        assert!(a.wins[0].visible);
     }
     #[test]fn modal_captures_focus_and_enter_cancels_removal(){
         let mut a=test_app();a.selected=Node::Project(0);
