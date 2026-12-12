@@ -13,7 +13,7 @@ use serde_json::{json,Value};
 use std::{collections::BTreeMap,fs::File,io::{Read,Write},path::Path,sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant}};
 
 #[derive(Debug,Clone,Serialize,Deserialize)]
-pub struct Info {pub id:String,pub cwd:String,pub kind:String,pub name:String,pub secretary:bool,pub alive:bool,#[serde(default)] pub receive_left:u64}
+pub struct Info {pub id:String,pub cwd:String,pub kind:String,pub name:String,pub secretary:bool,pub alive:bool,#[serde(default)] pub receive_left:u64,#[serde(default)] pub activity:String}
 #[derive(Debug,Serialize,Deserialize)]
 pub struct Snapshot{
     pub data:Vec<u8>,pub rows:u16,pub cols:u16,pub scroll:usize,pub generation:u64,
@@ -320,7 +320,10 @@ fn dims(v:&Value)->Result<(u16,u16)>{let r=v["rows"].as_u64().unwrap_or(0);let c
 fn getinfo(e:&Entry)->Info{
     let alive=e.session.alive();
     let receive_left=e.grant.as_ref().filter(|g|alive && g.explicit).map_or(0,|g|g.left(Instant::now()));
-    Info{alive,receive_left,..e.info.clone()}
+    let activity=if !alive {"Exited"} else {
+        e.session.parser.try_lock().ok().map_or("Unknown",|p| activity_label(&e.info.kind,p.screen()))
+    }.to_owned();
+    Info{alive,receive_left,activity,..e.info.clone()}
 }
 // Join terminal autowraps without joining a full-width drawing border to the
 // composer below it. Explicit newlines remain distinct.
@@ -441,6 +444,29 @@ fn codex_startup_exit_reason(screen: &vt100::Screen) -> Option<&'static str> {
 }
 
 // Observations only: never advance the ledger or authorize an action from screen text.
+// Display only: these observations must never authorize delivery or input.
+fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
+    let rows=visible_prompt_lines(screen,20);
+    match prompt_hint(kind,&rows) {
+        Some("approval_prompt")=>return "Approval",
+        Some("model_error"|"agy_eligibility_failed"|"provider_certificate"|"missing_receipt_credential")=>return "Error",
+        Some(_)=>return "Needs input",
+        None=>{}
+    }
+    if rows.iter().rev().take(8).any(|s|s.to_ascii_lowercase().contains("esc to interrupt")) {return "Working"}
+    if rows.iter().rev().take(5).any(|s|idle_composer(kind,s)) {return "Idle"}
+    "Unknown"
+}
+
+#[test]
+fn activity_has_conservative_defaults(){
+    let mut p=vt100::Parser::new(10,80,0);
+    assert_eq!(activity_label("shell",p.screen()),"Unknown");
+    p.process("\u{203a} Ask Codex to do anything".as_bytes());
+    assert_eq!(activity_label("codex",p.screen()),"Idle");
+    p.process(b"\r\nWorking (esc to interrupt)");
+    assert_eq!(activity_label("codex",p.screen()),"Working");
+}
 fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
     let limit = if kind == "agy" { usize::MAX } else { 20 };
     prompt_hint(kind, &visible_prompt_lines(screen, limit))
@@ -1015,7 +1041,7 @@ impl Hub{
  };
  ensure!(self.entries.len()<256,"Session history limit reached");let (r,c)=dims(&v)?;
  self.next+=1;let n=self.next;let id=format!("native-{:x}-{:x}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),n);
- let name=format!("{kind} #{n}");let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true,receive_left:0};
+ let name=format!("{kind} #{n}");let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true,receive_left:0,activity:String::new()};
  let entry=self.spawn_entry(info.clone(),history,r,c,v["color"].as_bool())?;
  self.entries.insert(id,entry);Ok(json!(info))}
  _=>{let e=self.entries.get_mut(v["id"].as_str().unwrap_or("")).context("Conversation no longer available")?;
@@ -2501,7 +2527,7 @@ mod tests {
     db.execute_batch("CREATE TABLE tasks(task_id TEXT PRIMARY KEY,from_window TEXT,to_window TEXT,body TEXT,auto_return INTEGER,status TEXT,reply_summary TEXT);")?;
     let session=Session::spawn(&state,12,60)?;
     session.input(if cfg!(windows){b"exit\r"}else{b"exit\n"})?;
-    let info=Info{id:"dead-lease".into(),cwd:state.to_string_lossy().into_owned(),kind:"codex".into(),name:"Codex".into(),secretary:false,alive:false,receive_left:0};
+    let info=Info{id:"dead-lease".into(),cwd:state.to_string_lossy().into_owned(),kind:"codex".into(),name:"Codex".into(),secretary:false,alive:false,receive_left:0,activity:String::new()};
     let mut hub=Hub{db:Some(db),..Default::default()};
     hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default(),resume_claim:None,delivery:None,exit_frame:None});
     let deadline=Instant::now()+Duration::from_secs(2);

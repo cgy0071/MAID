@@ -26,7 +26,7 @@ pub fn paths(exe:&Path,index:Option<PathBuf>,db:Option<PathBuf>,demo:bool)->Resu
     let roles=db.or_else(||conf.map(|p|p.with_extension("roles.sqlite3"))).unwrap_or_else(||root.join("roles.sqlite3"));
     Ok((idx,roles,root))
 }
-fn resolve_index(exe:&Path,index:Option<PathBuf>,use_env:bool)->Result<(PathBuf,Option<PathBuf>)>{
+pub(crate) fn resolve_index(exe:&Path,index:Option<PathBuf>,use_env:bool)->Result<(PathBuf,Option<PathBuf>)>{
     let base=exe.parent().context("Missing binary directory")?;
     let v=settings(exe)?;
     let conf=if use_env{opt("MAID_WORKBENCH_CONFIG",&v,"config")}else{v["config"].as_str().map(PathBuf::from)};

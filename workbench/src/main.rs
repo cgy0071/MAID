@@ -149,8 +149,19 @@ fn main() -> Result<()> {
         Some("--fixture-child") => { println!("\x1b[38;2;30;160;160mMAID-PTY-END\x1b[0m"); Ok(()) },
         Some("--pty-smoke") => smoke(),
         Some("--workspace") => browse(&rows(&std::fs::read_to_string(args.next().ok_or_else(|| anyhow::anyhow!("Missing JSON path"))?)?)?),
+        Some("--diagnose") => {
+            let exe=env::current_exe()?;
+            let index=startup::resolve_index(&exe,None,true)?.0;
+            println!("MAID {}\nBinary: {}\nProject index: {} ({})",env!("CARGO_PKG_VERSION"),exe.display(),index.display(),if index.is_file(){"present"}else{"missing"});
+            let state=startup::installed_host_state(&index)?;
+            match host::Host::negotiated_existing(&state) {
+                Ok(h)=>println!("Host: {} | {} live",h.warning().unwrap_or("compatible"),h.list()?.iter().filter(|w|w.alive).count()),
+                Err(e)=>println!("Host unavailable: {e}"),
+            }
+            Ok(())
+        }
         Some("--version"|"-V")=>{println!("MAID {}",env!("CARGO_PKG_VERSION"));Ok(())},
-        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --pty-smoke | --version\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nInstaller maintenance: --prepare-host-upgrade | --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
+        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --pty-smoke | --version | --diagnose (show active installation and index)\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nInstaller maintenance: --prepare-host-upgrade | --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
         first => {
             let mut rest: Vec<_> = first.map(String::from).into_iter().chain(args).collect();
             if let Some(command)=rest.first(){if !command.starts_with("-") || command=="--thread"{return startup::legacy(&env::current_exe()?, &rest);}}

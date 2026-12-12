@@ -13,6 +13,8 @@ pub(super) struct Picker {
     pub(super) project: PathBuf,
     pub(super) section: Section,
     pub(super) selected: usize,
+    query:String,
+    searching:bool,
     history: Option<Result<Catalog>>,
     external: Option<Result<Vec<external::Row>>>,
     inbox: Receiver<Discovery>,
@@ -24,7 +26,7 @@ pub(super) struct Picker {
 impl Picker {
     pub(super) fn scan(project: PathBuf, state: PathBuf, clients: Vec<String>, demo: bool) -> Result<Self> {
         let inbox = Self::discover(project.clone(), state, clients, demo)?;
-        Ok(Self { project, section: Section::Resume, selected: 0, history: None, external: None, inbox, scanning: true, launch: None, error: None })
+        Ok(Self { project, section: Section::Resume, selected: 0, query:String::new(), searching:false, history: None, external: None, inbox, scanning: true, launch: None, error: None })
     }
 
     fn discover(project: PathBuf, state: PathBuf, clients: Vec<String>, demo: bool) -> Result<Receiver<Discovery>> {
@@ -55,8 +57,8 @@ impl Picker {
             match message {
                 Discovery::History(result) => {
                     if self.section == Section::Resume {
-                        let previous = self.history.as_ref().and_then(|r| r.as_ref().ok()).and_then(|c| c.rows.get(self.selected));
-                        self.selected = previous.and_then(|old| result.as_ref().ok()?.rows.iter().position(|r|
+                        let previous = self.history.as_ref().and_then(|r| r.as_ref().ok()).and_then(|c| self.filtered(c).nth(self.selected));
+                        self.selected = previous.and_then(|old| self.filtered(result.as_ref().ok()?).position(|r|
                             r.key.client == old.key.client && r.key.id == old.key.id)).unwrap_or(0);
                     }
                     self.history = Some(result);
@@ -94,9 +96,24 @@ impl Picker {
         if !self.busy() && index < self.len() { self.selected = index; self.error = None; }
     }
 
+    fn filtered<'a>(&'a self, catalog:&'a Catalog)->impl Iterator<Item=&'a history::Row>{
+        let q=self.query.to_lowercase();
+        catalog.rows.iter().filter(move |row|q.is_empty() || row.title.to_lowercase().contains(&q) || row.key.client.label().to_lowercase().contains(&q))
+    }
+    pub(super) fn search(&mut self,code:super::K)->bool{
+        if self.section!=Section::Resume{return false}
+        match code {
+            super::K::Char('/') if !self.searching=>self.searching=true,
+            super::K::Char(c) if self.searching && !c.is_control()=>self.query.push(c),
+            super::K::Backspace if !self.query.is_empty()=>{self.query.pop();},
+            super::K::Esc if self.searching=>{self.query.clear();self.searching=false},
+            _=>return false,
+        }
+        self.selected=0;true
+    }
     pub(super) fn len(&self) -> usize {
         match self.section {
-            Section::Resume => self.history.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, |data| data.rows.len()),
+            Section::Resume => self.history.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, |data| self.filtered(data).count()),
             Section::External => self.external.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Vec::len),
         }
     }
@@ -106,7 +123,7 @@ impl Picker {
     }
 
     pub(super) fn resume(&mut self, state: &Path, size: (u16, u16)) -> Result<()> {
-        let key = self.history.as_ref().and_then(|r| r.as_ref().ok()).and_then(|r| r.rows.get(self.selected))
+        let key = self.history.as_ref().and_then(|r| r.as_ref().ok()).and_then(|r| self.filtered(r).nth(self.selected))
             .context("Select a saved conversation to resume")?.key.clone();
         let (tx, rx) = mpsc::channel();
         let state = state.to_owned();
@@ -136,7 +153,7 @@ impl Picker {
         }
         let mut y = r.y + 1;
         let description = match self.section {
-            Section::Resume => "Continue a saved chat. Enter rechecks whether it is available.",
+            Section::Resume => "Enter resumes a saved chat. / Search titles.",
             Section::External => "View an existing window. Type in its original terminal.",
         };
         let mut paragraph = |msg: &str, color_value: Color, y: &mut u16| {
@@ -145,6 +162,9 @@ impl Picker {
             if h > 0 { f.render_widget(text, Rect::new(r.x, *y, r.width, h)); *y += h; }
         };
         paragraph(if self.scanning { "Refreshing saved chats and windows..." } else { description }, Color::Gray, &mut y);
+        if self.section==Section::Resume && self.searching{
+            paragraph(&format!("Search:{} ({})",self.query,self.len()),Color::Cyan,&mut y);
+        }
         if let Some(error) = &self.error { paragraph(error, Color::Yellow, &mut y); }
         if self.busy() { paragraph("Opening the saved chat...", Color::Cyan, &mut y); return; }
         let empty = match (self.section, &self.history, &self.external) {
@@ -169,7 +189,7 @@ impl Picker {
             let rect = Rect::new(r.x, y, r.width, 1);
             let (meta, detail) = match self.section {
                 Section::Resume => {
-                    let row = &self.history.as_ref().unwrap().as_ref().unwrap().rows[index];
+                    let row = self.filtered(self.history.as_ref().unwrap().as_ref().unwrap()).nth(index).unwrap();
                     let hint = match row.availability {
                         Availability::Ready => "",
                         Availability::InMaid => " | In MAID",
@@ -194,4 +214,19 @@ impl Picker {
             y += 1;
         }
     }
+}
+
+#[test]
+fn history_filter_uses_exact_selected_identity() {
+    let mut p=Picker::scan(".".into(),".".into(),vec![],true).unwrap();
+    let rows=["First","Second"].into_iter().map(|name|history::Row{
+        key:history::Key{client:history::Client::Codex,id:name.into(),log:None},
+        title:name.into(),updated:0,availability:Availability::Ready
+    }).collect();
+    p.history=Some(Ok(Catalog{rows,unavailable:vec![]}));
+    for c in "/sec".chars(){assert!(p.search(super::K::Char(c)))}
+    assert_eq!(p.len(),1);
+    assert_eq!(p.filtered(p.history.as_ref().unwrap().as_ref().unwrap()).next().unwrap().key.id,"Second");
+    assert!(p.search(super::K::Esc));
+    assert_eq!(p.len(),2);
 }

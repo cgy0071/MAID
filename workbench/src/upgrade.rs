@@ -127,7 +127,7 @@ mod tests {
     fn cp(id: &str) -> Checkpoint {
         Checkpoint {
             info: crate::host::Info { id:id.into(), cwd:std::env::temp_dir().to_string_lossy().into(),
-                kind:"codex".into(), name:"codex #1".into(), secretary:false, alive:true, receive_left:0 },
+                kind:"codex".into(), name:"codex #1".into(), secretary:false, alive:true, receive_left:0,activity:String::new() },
             key: crate::history::Key { client:crate::history::Client::Codex,
                 id:"10000000-0000-0000-0000-000000000001".into(), log:None },
             rows:24, cols:80, color:Some(true),

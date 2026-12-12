@@ -149,7 +149,7 @@ function Install-MaidRelease {
     $releases = Join-Path $root 'releases'
     $pointer = Join-Path $root 'current.txt'
     $launcher = Join-Path $bin 'maid.cmd'
-    $previousCommand = Get-Command maid -ErrorAction SilentlyContinue
+    $previousCommands = @(Get-Command maid -All -ErrorAction SilentlyContinue)
     [void][IO.Directory]::CreateDirectory($root)
     $lockPath = Join-Path $root 'install.lock'
     try {
@@ -253,8 +253,10 @@ exit /b %errorlevel%
         Write-Host "Launcher: $launcher"
         Write-Host "Project index: $index"
         if (-not $NoPath) { Write-Host 'Open a new terminal, run maid --version, then run maid.' }
-        if ($null -ne $previousCommand -and $previousCommand.Source -ine $launcher) {
-            Write-Warning 'Another maid command was found before installation. If a new terminal still starts it, run where.exe maid and Get-Command maid -All to find the earlier entry.'
+        foreach ($previousCommand in $previousCommands) {
+            if ($previousCommand.Source -ieq $launcher) { continue }
+            Write-Host "Other command: $($previousCommand.Source) ($($previousCommand.CommandType))"
+            Write-Warning 'Another maid command was found before installation. If a new terminal still starts it, run maid --diagnose and Get-Command maid -All to find the earlier entry.'
         }
     } finally {
         $lock.Dispose()
