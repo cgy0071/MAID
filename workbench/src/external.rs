@@ -183,12 +183,16 @@ pub fn active_history(state: &Path, project: &Path, key: &crate::history::Key) -
     let Some(exe) = live::sources(state)?.herdr else { return Ok(false); };
     let scope = canonical(project)?;
     let rows = live::panes(&scope, &live::command(&exe, &["pane", "list"])?)?;
-    Ok(rows.iter().any(|record| {
-        let row = &record.row;
-        if row.status == "exited" { return false; }
-        let Ok((_, agent, resume)) = serde_json::from_str::<(String, String, Option<String>)>(&row.instance) else { return false; };
-        agent.eq_ignore_ascii_case(key.client.kind()) && resume.is_some_and(|id| id.eq_ignore_ascii_case(&key.id))
-    }))
+    Ok(rows.iter().any(|record| matches_history(&record.row, key)))
+}
+
+// Both callers pass project-scoped inventory. Never infer ownership from cwd alone.
+pub fn matches_history(row: &Row, key: &crate::history::Key) -> bool {
+    if row.source != "herdr" || matches!(row.status.as_str(), "exited" | "unavailable") {
+        return false;
+    }
+    let Ok((_, agent, Some(id))) = serde_json::from_str::<(String, String, Option<String>)>(&row.instance) else { return false; };
+    agent.eq_ignore_ascii_case(key.client.kind()) && id.eq_ignore_ascii_case(&key.id)
 }
 
 #[cfg(test)] mod tests {

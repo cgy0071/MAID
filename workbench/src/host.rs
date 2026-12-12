@@ -1039,9 +1039,10 @@ impl Hub{
          return Ok(json!(getinfo(existing)));
      }
      self.release_exited_resume_claims();
-     crate::history::validate(key,&cwd)?;
+     crate::history::verify_saved_identity(key,&cwd)?;
      ensure!(!crate::external::active_history(Path::new(&self.state),&cwd,key).unwrap_or(false),
-         "Conversation is open in an external window. Close it there before resuming, or select External read-only.");
+         "Open in Herdr. Use External to view it, or close it there and refresh with R.");
+     crate::history::validate(key,&cwd)?;
  };
  ensure!(self.entries.len()<256,"Session history limit reached");let (r,c)=dims(&v)?;
  self.next+=1;let n=self.next;let id=format!("native-{:x}-{:x}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),n);

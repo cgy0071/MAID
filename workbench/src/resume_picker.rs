@@ -13,6 +13,7 @@ pub(super) struct Picker {
     pub(super) project: PathBuf,
     pub(super) section: Section,
     pub(super) selected: usize,
+    pub(super) origin: Option<external::Row>,
     query:String,
     searching:bool,
     history: Option<Result<Catalog>>,
@@ -23,10 +24,20 @@ pub(super) struct Picker {
     pub(super) error: Option<String>,
 }
 
+fn source_hint(row: &history::Row, windows: &[external::Row]) -> &'static str {
+    match row.availability {
+        Availability::InMaid => " | In MAID",
+        _ if windows.iter().any(|w| external::matches_history(w, &row.key)) => " | Open in Herdr",
+        Availability::ClientLock => " | Busy (source unknown)",
+        Availability::Unverified => " | Lock unverified",
+        Availability::Ready => "",
+    }
+}
+
 impl Picker {
     pub(super) fn scan(project: PathBuf, state: PathBuf, clients: Vec<String>, demo: bool) -> Result<Self> {
         let inbox = Self::discover(project.clone(), state, clients, demo)?;
-        Ok(Self { project, section: Section::Resume, selected: 0, query:String::new(), searching:false, history: None, external: None, inbox, scanning: true, launch: None, error: None })
+        Ok(Self { project, section: Section::Resume, selected: 0, origin:None, query:String::new(), searching:false, history: None, external: None, inbox, scanning: true, launch: None, error: None })
     }
 
     fn discover(project: PathBuf, state: PathBuf, clients: Vec<String>, demo: bool) -> Result<Receiver<Discovery>> {
@@ -60,6 +71,15 @@ impl Picker {
                         let previous = self.history.as_ref().and_then(|r| r.as_ref().ok()).and_then(|c| self.filtered(c).nth(self.selected));
                         self.selected = previous.and_then(|old| self.filtered(result.as_ref().ok()?).position(|r|
                             r.key.client == old.key.client && r.key.id == old.key.id)).unwrap_or(0);
+                    }
+                    if let Some(origin)=self.origin.take().filter(|_| self.section==Section::Resume && self.query.is_empty()) {
+                        if let Ok(data)=&result {
+                            if let Some(index)=data.rows.iter().position(|row|external::matches_history(&origin,&row.key)) {
+                                self.selected=index;
+                            } else {
+                                self.error=Some("No exact window match. Choose by title or search with /.".into());
+                            }
+                        }
                     }
                     self.history = Some(result);
                 }
@@ -153,7 +173,7 @@ impl Picker {
         }
         let mut y = r.y + 1;
         let description = match self.section {
-            Section::Resume => "Enter resumes a saved chat. / Search titles.",
+            Section::Resume => "Enter: open in MAID. Busy? Close the original first, then R. / Search.",
             Section::External => "Link a window. Reply to idle Herdr agents; other windows are read only.",
         };
         let mut paragraph = |msg: &str, color_value: Color, y: &mut u16| {
@@ -190,12 +210,8 @@ impl Picker {
             let (meta, detail) = match self.section {
                 Section::Resume => {
                     let row = self.filtered(self.history.as_ref().unwrap().as_ref().unwrap()).nth(index).unwrap();
-                    let hint = match row.availability {
-                        Availability::Ready => "",
-                        Availability::InMaid => " | In MAID",
-                        Availability::ClientLock => " | Client in use",
-                        Availability::Unverified => " | Lock unverified",
-                    };
+                    let windows = self.external.as_ref().and_then(|v| v.as_ref().ok()).map(Vec::as_slice).unwrap_or_default();
+                    let hint = source_hint(row, windows);
                     (format!("{}{hint} | {}", row.key.client.label(), history::recency(row.updated)), row.title.as_str())
                 }
                 Section::External => {
@@ -229,4 +245,23 @@ fn history_filter_uses_exact_selected_identity() {
     assert_eq!(p.filtered(p.history.as_ref().unwrap().as_ref().unwrap()).next().unwrap().key.id,"Second");
     assert!(p.search(super::K::Esc));
     assert_eq!(p.len(),2);
+}
+
+#[test]
+fn source_needs_exact_live_conversation() {
+    let mut chat = history::Row {
+        key: history::Key { client: history::Client::Codex, id:"one".into(), log:None },
+        title:"Example".into(), updated:0, availability:Availability::ClientLock,
+    };
+    let mut windows = [external::Row {
+        project:".".into(), source:"herdr".into(), id:"pane".into(), name:"codex".into(),
+        instance:r#"["term","codex","two"]"#.into(), status:"idle".into(), claimed:false,
+    }];
+    assert!(source_hint(&chat,&windows).contains("unknown"));
+    windows[0].instance=r#"["term","codex","one"]"#.into();
+    assert!(source_hint(&chat,&windows).contains("Herdr"));
+    windows[0].status="unavailable".into();
+    assert!(source_hint(&chat,&windows).contains("unknown"));
+    chat.availability=Availability::Ready;
+    assert_eq!(source_hint(&chat,&windows),"");
 }

@@ -45,7 +45,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{CenterRow(usize),SwitchPane,Field(usize),NewTarget,Keyboard,Reply,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Keyboard,Reply,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -662,7 +662,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let mut text=Vec::new(); let mut conversations=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. Herdr agents: Enter opens Reply; Alt+S sends. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","Alt+K: share Herdr keyboard. Ctrl+] releases. Esc goes to the client. Do not type secrets: input uses command arguments.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Esc returns focus to Projects. Q quits from home."].map(String::from));},
+        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. Herdr agents: Enter opens Reply; Alt+S sends. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","Optional Alt+K: share Herdr keyboard. Ctrl+] releases. Esc goes to the client. Do not type secrets: input uses command arguments.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Esc returns focus to Projects. Q quits from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -773,7 +773,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         let receive_left=a.wins[i].receive_left;
         for (label,action,rect) in toolbar(inside,external,a.wins[i].alive,receive_left!=0,a.waiting_receipt().is_some()){
             let (label,action)=if action==Click::SendTask && full && a.wins[i].external.as_ref().is_some_and(external::can_reply){
-                (if a.keyboard.is_some(){"[Release]"}else{"[Keyboard]"},Click::Keyboard)
+                if a.keyboard.is_some(){("[Release]",Click::Keyboard)}else{("[Resume]",Click::NativeResume)}
             }else if action==Click::Open && full && a.wins[i].external.as_ref().is_some_and(external::can_reply){("[Chat]",Click::Reply)}else{(label,action)};
             f.render_widget(Paragraph::new(label).style(themed(a.color,Color::Cyan)),rect);
             offset=rect.bottom()-inside.y;a.buttons.push((rect,action));
@@ -832,7 +832,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let writable=live && !external && !output_unavailable;
     if let Some(k)=&a.keyboard{footer(f,foot,&[("Ctrl+]","Release"),("",k.status())],a.color);}
-    else if full && w.is_some_and(|i|a.wins[i].external.as_ref().is_some_and(external::can_reply)) && notice.is_none(){footer(f,foot,&[("Alt+K","Keyboard"),("Enter","Reply"),("Esc","Projects"),("PgUp/Dn","Scroll")],a.color);}
+    else if full && w.is_some_and(|i|a.wins[i].external.as_ref().is_some_and(external::can_reply)) && notice.is_none(){footer(f,foot,&[("A","Resume"),("Enter","Reply"),("Esc","Projects"),("PgUp/Dn","Scroll")],a.color);}
     else if full { conversation_footer(f,foot,a.typing,writable,notice,a.color); }
     else if matches!(a.page,Page::Home) { footer(f,foot,tree_actions(a),a.color); }
     else { footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,writable),a.color); }
@@ -982,6 +982,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         if *j<2{return Ok(())}
     }else if action==Click::Submit{a.save_focus=form_field(&a.page).is_some();}
     else if action!=Click::SendTask && matches!(a.page,Page::Conversation){
+        if action==Click::NativeResume{return open_native_history(a)}
         if action==Click::Keyboard{return linked_keys::start(a)}
         if action==Click::Reply{
             key(a,KeyEvent::new(K::Enter,Mod::NONE),db,1)?;
@@ -994,6 +995,16 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
     let code=match action{Click::Cancel=>K::Esc,Click::Role=>K::Char('e'),Click::Transfer=>K::Char('t'),Click::Close=>K::Delete,Click::SendTask=>K::Char('k'),_=>K::Enter};
     key(a,KeyEvent::new(code,if matches!(action,Click::Role|Click::Transfer){Mod::ALT}else if action==Click::SendTask{Mod::CONTROL}else{Mod::NONE}),db,1)?;Ok(())
 }
+fn open_native_history(a:&mut App)->Result<()> {
+    let p=a.project().context("Select a project")?;
+    let mut picker=Picker::scan(a.projects[p].1.clone(),a.state.clone(),a.clients.clone(),a.demo)?;
+    picker.origin=a.window().and_then(|i|a.wins[i].external.clone());
+    a.navigate(Node::Project(p));
+    a.folded=false;
+    a.page=Page::Reopen(picker);
+    Ok(())
+}
+
 fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     if k.kind==KeyEventKind::Release || (k.kind==KeyEventKind::Repeat && matches!(k.code,K::Enter|K::Delete)){return Ok(true)}
     if matches!(a.page,Page::Home|Page::Setup(..)|Page::Folder(..)|Page::SecBrowse(..)|Page::Conversation){a.carets=[usize::MAX;5];}
@@ -1224,6 +1235,10 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         Page::Conversation=>{
             let Some(i)=w else{return Ok(true)};
             let external=a.wins[i].external.is_some();
+            if external && !a.typing && k.modifiers.is_empty() && matches!(k.code,K::Char('a'|'A')) {
+                open_native_history(a)?;
+                return Ok(true)
+            }
             if let Some((down,lines))=match k.code {
                 K::PageUp=>Some((false,page)),
                 K::PageDown=>Some((true,page)),
@@ -1261,10 +1276,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             k if k==K::Char('p') || k==K::Char('P') || (k==K::Enter && a.selected==Node::AddProject)=>a.page=folder(a.project().map(|p|a.projects[p].1.clone()).unwrap_or(std::env::current_dir()?))?,
             K::Enter=>if let Some(i)=w{a.open_conversation(i)}else if let Some(p)=a.project(){if let Some(i)=a.wins.iter().position(|v|v.p==p && v.visible && !v.secretary){a.open_conversation(i)}else{a.note="Press N to create the first conversation.".into()}}else{a.secretary_setup()},
             K::Char('a'|'A') if a.project().is_some()=>{
-                let p=a.project().unwrap();
-                let picker=Picker::scan(a.projects[p].1.clone(),a.state.clone(),a.clients.clone(),a.demo)?;
-                a.navigate(Node::Project(p));
-                a.page=Page::Reopen(picker);
+                open_native_history(a)?;
             },
             K::Delete|K::Char('x'|'X')=>{if let Some(i)=w{a.page=Page::ConfirmX(if a.wins[i].external.is_some(){format!("Unbind {}? The external client remains open.",a.wins[i].name)}else{format!("Close {}? Its process will end.",a.wins[i].name)},false,ConfirmTarget::Conversation(a.wins[i].id.clone()));}else if let Some(p)=a.project(){a.page=Page::ConfirmX(format!("Remove {} from index? Files stay on disk.",a.projects[p].0),false,ConfirmTarget::Project(a.projects[p].0.clone(),a.projects[p].1.clone()));}},
 
