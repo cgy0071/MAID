@@ -38,7 +38,7 @@ impl Panel {
  }
 }
 fn current(a:&App)->bool{
- matches!(a.page,Page::Conversation) && a.window().is_some_and(|i|a.wins[i].visible && a.reply.as_ref().is_some_and(|p|a.wins[i].id==p.id))
+ matches!(a.page,Page::Conversation) && a.window().is_some_and(|i|a.wins[i].visible && a.wins[i].external.as_ref().is_some_and(external::can_reply) && a.reply.as_ref().is_some_and(|p|a.wins[i].id==p.id))
 }
 pub(super) fn poll(a:&mut App)->bool{
  let valid=current(a);

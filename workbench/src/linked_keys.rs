@@ -74,7 +74,7 @@ pub(super) fn poll(a:&mut App)->bool {
     let Some(k)=&a.keyboard else{return false};
     if !matches!(a.page,Page::Conversation) || !a.window().is_some_and(|i|{
         let w=&a.wins[i];
-        w.visible && w.id==k.id && !w.body.starts_with("Cannot read")
+        w.visible && w.external.as_ref().is_some_and(external::can_reply) && w.id==k.id && !w.body.starts_with("Cannot read")
     }) || k.last.elapsed()>Duration::from_secs(300) {
         release(a,"Keyboard released");
         return true

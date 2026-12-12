@@ -4,7 +4,7 @@
 mod live;
 
 pub fn can_reply(r:&Row)->bool{
-    r.claimed && r.source=="herdr" &&
+    r.claimed && !matches!(r.status.as_str(),"unavailable"|"exited") && r.source=="herdr" &&
         serde_json::from_str::<(String,String,Option<String>)>(&r.instance)
             .is_ok_and(|(terminal,agent,_)| text_ok(&terminal) && text_ok(&agent) && !agent.eq_ignore_ascii_case("shell"))
 }
@@ -130,6 +130,16 @@ pub fn list(state:&Path,project:&Path)->Result<Vec<Row>>{
     Ok(out)
 }
 /// Reopen the navigation tree without requesting another application's pane list or transcript.
+pub fn inventory(state:&Path)->Option<Vec<u8>>{
+    let exe=live::sources(state).ok()?.herdr?;
+    live::command(&exe,&["pane","list"]).ok()
+}
+pub fn update_link(r:&mut Row,inventory:Option<&[u8]>){
+    if r.source!="herdr"{return}
+    r.status=inventory.and_then(|bytes|live::panes(&r.project,bytes).ok())
+        .and_then(|items|items.into_iter().find(|v|v.row.id==r.id && v.row.instance==r.instance))
+        .map_or_else(||"unavailable".into(),|v|v.row.status);
+}
 pub fn saved(state:&Path,project:&Path)->Result<Vec<Row>>{
     let path=state.join("external-bindings.sqlite3");
     if !path.try_exists()?{return Ok(vec![])}
@@ -193,6 +203,10 @@ fn reply_only_submits_once_to_matching_idle_agent()->Result<()>{
     }]}}).to_string().into_bytes();
     let mut row=live::panes(&root,&list("one","idle"))?.remove(0).row;
     row.claimed=true;
+    update_link(&mut row,Some(&list("two","idle")));
+    assert!(!can_reply(&row));
+    update_link(&mut row,Some(&list("one","working")));
+    assert!(can_reply(&row) && row.status=="working");
     row.name="Reviewer".into(); // Saved display labels are independent of the bound client.
     let mut shell=row.clone();
     shell.instance=serde_json::to_string(&("one","Shell",None::<String>))?;

@@ -1,7 +1,8 @@
 # Changelog
 
-## v0.6.0-rc.4 - Development
+## v0.6.0-rc.5 - Development
 
+- Verify linked agents against live inventory before offering input. Mark stale links offline.
 - Ignore unsupported Herdr navigation keys without losing input. Multiline paste stays in Chat; no implicit Enter.
 - Shared Herdr keyboard: Alt+K forwards keys, Ctrl+] releases. Input is visible in command arguments. Never enter secrets.
 - Linked Herdr agents: compose a message, then explicitly submit it with Alt+S.

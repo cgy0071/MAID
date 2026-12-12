@@ -688,7 +688,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                 }
                 if rows.len()>cap { conversations.push(Line::from(format!("{}-{}/{}",off+1,(off+cap).min(rows.len()),rows.len()))); }
             },
-            Node::Window(i)=>{let win=&a.wins[i];text.push(format!("{} | {}",if win.external.as_ref().is_some_and(external::can_reply){"Herdr | Open to reply"}else if win.external.is_some(){"External (view only)"}else{center::status(a,win)},if win.role.is_empty(){"unassigned"}else{win.role.as_str()}));screen=true;}
+            Node::Window(i)=>{let win=&a.wins[i];text.push(format!("{} | {}",if win.external.as_ref().is_some_and(|r|r.status=="unavailable"){"Offline | Unbind to relink"}else if win.external.as_ref().is_some_and(external::can_reply){"Herdr | Open to reply"}else if win.external.is_some(){"External (view only)"}else{center::status(a,win)},if win.role.is_empty(){"unassigned"}else{win.role.as_str()}));screen=true;}
         }
     }
     if matches!(a.page,Page::Help(_)) && a.host.receipt_review{
@@ -1281,8 +1281,8 @@ struct Guard;
 impl Drop for Guard{fn drop(&mut self){let _=execute!(io::stdout(),DisableMouseCapture,event::DisableFocusChange,event::DisableBracketedPaste,crossterm::cursor::Show,LeaveAlternateScreen);let _=disable_raw_mode();}}
 fn upsert_external(a:&mut App,db:&Path,p:usize,r:external::Row)->Result<usize>{let body=external::preview(&a.state,&r)?;apply_external(a,db,p,r,Some(body))}
 fn apply_external(a:&mut App,db:&Path,p:usize,r:external::Row,body:Option<String>)->Result<usize>{let id=format!("external:{}",serde_json::to_string(&(&r.project,&r.source,&r.id,&r.instance))?);
-    if let Some(i)=a.wins.iter().position(|w|w.id==id){a.wins[i].visible=true;if let Some(body)=body{a.wins[i].body=body;}a.wins[i].alive=matches!(r.status.as_str(),"running"|"working"|"idle");a.wins[i].external=Some(r);return Ok(i)}
-    let role=ledger::role(db,&id)?;a.wins.push(Win{p,name:r.name.clone(),id,kind:String::new(),role,alive:matches!(r.status.as_str(),"running"|"working"|"idle"),receive_left:0,secretary:false,external:Some(r),body:body.unwrap_or_else(||"External window selected; waiting for output...".into()),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(24,80)});Ok(a.wins.len()-1)}
+    if let Some(i)=a.wins.iter().position(|w|w.id==id){a.wins[i].visible=true;if let Some(body)=body{a.wins[i].body=body;}a.wins[i].alive=matches!(r.status.as_str(),"running"|"working"|"idle"|"done");a.wins[i].external=Some(r);return Ok(i)}
+    let role=ledger::role(db,&id)?;a.wins.push(Win{p,name:r.name.clone(),id,kind:String::new(),role,alive:matches!(r.status.as_str(),"running"|"working"|"idle"|"done"),receive_left:0,secretary:false,external:Some(r),body:body.unwrap_or_else(||"External window selected; waiting for output...".into()),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(24,80)});Ok(a.wins.len()-1)}
 fn paths_same(a:&Path,b:&Path)->bool{a==b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a,b)|a==b)}
 fn folder(path:PathBuf)->Result<Page>{let mut rows=std::fs::read_dir(&path)?.filter_map(|e|e.ok()).filter(|e|e.file_type().is_ok_and(|t|t.is_dir())).map(|e|e.path()).collect::<Vec<_>>();rows.sort();Ok(Page::Folder(path,0,rows))}
 fn save_secretary(state:&Path,cwd:&Path,kind:&str)->Result<()>{let path=state.join("secretary.json");std::fs::write(path,serde_json::to_vec(&serde_json::json!({"client":kind,"cwd":cwd}))?)?;Ok(())}
@@ -1438,9 +1438,17 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         });
     }
     let watch=Arc::new(Mutex::new(None::<String>));let fast=Arc::new(std::sync::atomic::AtomicBool::new(false));let rapid=fast.clone();let reader_watch=watch.clone();let xroots=Arc::new(Mutex::new(projects.iter().map(|(_,p)|p.clone()).collect::<Vec<_>>()));let xread=xroots.clone();let xtx=tx.clone();let xstate=state.to_owned();
-    std::thread::spawn(move||loop{let roots=xread.lock().unwrap().clone();for p in roots{
+    std::thread::spawn(move||loop{let roots=xread.lock().unwrap().clone();
+        let inventory=std::cell::OnceCell::new();
+        for p in roots{
         let selected=reader_watch.lock().unwrap().clone();
-        let rows=external::saved(&xstate,&p).unwrap_or_default().into_iter().map(|r|{
+        let rows=external::saved(&xstate,&p).unwrap_or_default().into_iter().map(|mut r|{
+            if r.source=="herdr" {
+                external::update_link(&mut r,inventory.get_or_init(||external::inventory(&xstate)).as_deref());
+                if r.status=="unavailable" {
+                    return (r,Some("Original agent unavailable. Check Herdr, then use A > External to find active windows. If the pane was reused, unbind the old entry first. This leaves Herdr open.".into()))
+                }
+            }
             let id=format!("external:{}",serde_json::to_string(&(&r.project,&r.source,&r.id,&r.instance)).unwrap_or_default());
             let body=(Some(&id)==selected.as_ref()).then(||match external::preview(&xstate,&r){
                 Ok(v) if !v.trim().is_empty()=>v, Ok(_)=>"This window has no readable output yet.".into(),
