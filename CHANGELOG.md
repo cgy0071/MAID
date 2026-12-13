@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.7.0 - 2026-12-13
+
+- Drag to select terminal text and press Ctrl+C to copy it, including Chinese characters.
+- In typing mode, Esc and modified arrow keys go to the client. Press Ctrl+] to return to read-only mode.
+- Keep the terminal area steady when changing focus and synchronize screen updates to reduce flicker.
+- Choose a custom secretary folder and start supported AI secretaries with an introductory brief.
+
 ## v0.6.1 - 2026-12-13
 
 - Resize the terminal preview when the window grows and simplify conversation labels.

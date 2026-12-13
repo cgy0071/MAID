@@ -215,7 +215,7 @@ impl App {
         if !self.at_live_edge() || w.displayed_scroll!=0{return false}
         let Some((old_rows,old_cols))=w.screen.as_ref().map(|p|p.screen().size()) else{return false};
         if self.typing { (rows,cols)!=(old_rows,old_cols) }
-        else { self.host.view_resize && (rows>old_rows || cols>old_cols) }
+        else { self.host.view_resize && (rows>old_rows || cols>old_cols || (!self.host.skew && w.alternate_screen && rows>=8 && cols>=32 && (rows,cols)!=(old_rows,old_cols))) }
     }
 }
 fn themed(enabled:bool,c:Color)->Style{if enabled{Style::default().fg(c)}else{Style::default()}}
@@ -312,12 +312,21 @@ fn grid_window(f:&mut Frame,area:Rect,s:&vt100::Screen,color:bool,preview:bool,p
         pan.limit-pan.offset
     };
     if cols>area.width {
+        // An older or shared PTY may still be wider than this view. Remove
+        // only the blank margin shared by every non-rule row, never text.
+        let margin=(first..rows).filter_map(|y|{
+            let start=(0..cols).find(|&x|s.cell(y,x).is_some_and(|c|!c.contents().trim().is_empty()))?;
+            if (start..cols).all(|x|s.cell(y,x).is_some_and(|c|c.contents().trim_matches([' ','─','━','═']).is_empty())){None}else{Some(start)}
+        }).min().unwrap_or(0);
+        let margin=if margin>=8 {margin}else{0};
         let mut visual=Vec::new();
         let last=(first..rows).rev().find(|&y|has(y)).unwrap_or(first);
         for y in first..=last{
             let end=(0..cols).rev().find(|&x|s.cell(y,x).is_some_and(|c|!c.contents().trim_end_matches(' ').is_empty()||c.is_wide_continuation())).map_or(0,|x|x+1);
             let mut line=Vec::new();let mut dx=0;
-            for x in 0..end {let Some(c)=s.cell(y,x)else{continue};if c.is_wide_continuation(){continue}
+            let rule=end>area.width && (0..end).all(|x|s.cell(y,x).is_some_and(|c|matches!(c.contents().as_str(),"─"|"━"|"═")));
+            let (start,end)=if rule{(0,area.width)}else if (0..margin).all(|x|s.cell(y,x).is_some_and(|c|c.contents().trim().is_empty())){(margin,end)}else{(0,end)};
+            for x in start..end {let Some(c)=s.cell(y,x)else{continue};if c.is_wide_continuation(){continue}
                 let w=if c.is_wide() && area.width>1{2}else{1};if dx+w>area.width{visual.push(std::mem::take(&mut line));dx=0}
                 line.push((dx,c));dx+=w;
             }visual.push(line);
@@ -351,6 +360,18 @@ fn terminal_cursor(area: Rect, size: (u16,u16), position: Option<(u16,u16)>) -> 
 }
 
 #[test]
+fn wide_centered_frame_reflows_without_wrapped_borders(){
+    let mut parser=vt100::Parser::new(4,80,0);
+    parser.process(format!("\x1b[1;25H│ 中文 text\r\n{}\x1b[3;25H│ next","─".repeat(80)).as_bytes());
+    let mut t=Terminal::new(ratatui::backend::TestBackend::new(32,4)).unwrap();
+    t.draw(|f|grid(f,f.area(),parser.screen(),true,false)).unwrap();
+    let b=t.backend().buffer();
+    assert_eq!(b[(0,0)].symbol(),"│");
+    assert_eq!(b[(2,0)].symbol(),"中");
+    assert_eq!(b[(31,1)].symbol(),"─");
+    assert_eq!(b[(2,2)].symbol(),"n");
+}
+#[test]
 fn terminal_cursor_is_inside_its_viewport() {
     let r=Rect::new(21,4,50,14);
     assert_eq!(terminal_cursor(r,(14,50),Some((2,5))),Some((26,6)));
@@ -377,8 +398,8 @@ fn actions(page:&Page, node:Node, save:bool, typing:bool, can_enter:bool)->&'sta
             Node::Project(_)=>&[("↑↓","Select"),("N","New chat"),("A","Resume / Link"),("Delete","Remove")],
             Node::Window(_)=>&[("↑↓","Select"),("Enter","Focus chat"),("Alt+E","Role"),("Alt+T","Transfer"),("Delete","Close/unbind")],
         },
-        Page::Conversation if typing && !can_enter=>&[("Esc","Projects"),("Ctrl+]","Release")],
-        Page::Conversation if typing=>&[("Esc","Projects"),("Ctrl+]","Read only"),("↑↓","Client"),("Ctrl+B","Sidebar")],
+        Page::Conversation if typing && !can_enter=>&[("Ctrl+]","Release")],
+        Page::Conversation if typing=>&[("Ctrl+]","Read only"),("↑↓","Client"),("Esc","Client"),("Drag","Select")],
         Page::Conversation if can_enter=>&[("Esc","Projects"),("Enter","Type"),("↑↓","Scroll"),("/","Search"),("Ctrl+B","Sidebar")],
         Page::Conversation=>&[("Esc","Projects"),("↑↓","Scroll"),("/","Search"),("Ctrl+B","Sidebar")],
         Page::Send(_,_,_,5)=>&[("←→","Button"),("Enter","Select"),("Esc","Cancel")],
@@ -644,6 +665,12 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let editing=live && a.typing;
     let occupied=w.is_some_and(|i|center::status(a,&a.wins[i])=="Occupied");
     let badge=if occupied && full && editing{"OCCUPIED | R retry"}else if occupied && full{"OCCUPIED | Enter to type"}else if external{"SAVED MESSAGES | READ ONLY"}else if output_unavailable{"OUTPUT UNAVAILABLE"}else if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
+    let title=if let Some(i)=w.filter(|_|matches!(a.page,Page::Home|Page::Conversation)){
+        let win=&a.wins[i];
+        let name=if win.secretary{format!(" Secretary / {} ",a.caption(win))}else{title};
+        let state=if external{"Saved messages"}else{center::status(a,win)};
+        format!("{name}| {state} ")
+    }else{title};
     let heading=format!(" {badge} |{}",title);
     let accent=themed(a.color,if editing && !output_unavailable{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
     let b=if full{
@@ -657,10 +684,10 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     a.launch_size=(inside.height.saturating_sub(toolbar_rows).max(1),inside.width.max(1));
     let warning=a.host.warning().map(|warning|
         w.and_then(|i|a.upgrade_blockers.get(&a.wins[i].id)).map_or(warning,|reason|reason.message()));
-    if !full {
+    if !full && w.is_none() {
         if let Some(msg)=warning{let n=(msg.len().div_ceil(inside.width.max(1) as usize) as u16).min(inside.height); f.render_widget(Paragraph::new(msg).style(themed(a.color,Color::Yellow)).wrap(Wrap{trim:false}),Rect::new(inside.x,inside.y,inside.width,n));inside.y+=n;inside.height-=n;}
     }
-    if !full && !a.note.is_empty() && inside.height>2{
+    if !full && !(w.is_some() && matches!(a.page,Page::Home)) && !a.note.is_empty() && inside.height>2{
         inside.height-=1;
         f.render_widget(Paragraph::new(a.note.as_str()).style(themed(a.color,Color::Yellow)),Rect::new(inside.x,inside.y+inside.height,inside.width,1));
     }
@@ -708,7 +735,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         Page::Conversation=>screen=w.is_some(),
         Page::Home=>match a.selected{
             Node::AddProject=>text.extend(index_info(&a.index)),
-            Node::Secretary=>{if let Some(i)=w{text.push(format!("{} | {}",a.caption(&a.wins[i]),center::status(a,&a.wins[i])));screen=true;}else{text.push("Secretary is not running.".into())}}
+            Node::Secretary=>{if w.is_some(){screen=true;}else{text.push("Secretary is not running.".into())}}
             Node::Project(p)=>{
                 let rows:Vec<_>=a.wins.iter().filter(|w|w.p==p && w.visible && !w.secretary).collect();
                 text.push(projects::friendly_path(&a.projects[p].1).display().to_string());
@@ -726,7 +753,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                 }
                 if rows.len()>cap { conversations.push(Line::from(format!("{}-{}/{}",off+1,(off+cap).min(rows.len()),rows.len()))); }
             },
-            Node::Window(i)=>{let win=&a.wins[i];text.push(format!("{} | {}",if win.external.is_some(){"Saved messages | Read only"}else{center::status(a,win)},if win.role.is_empty(){"unassigned"}else{win.role.as_str()}));screen=true;}
+            Node::Window(_)=>screen=true,
         }
     }
     if matches!(a.page,Page::Help(_)) && a.host.receipt_review{
@@ -816,7 +843,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             f.render_widget(Paragraph::new(label).style(themed(a.color,Color::Cyan)),rect);
             offset=rect.bottom()-inside.y;a.buttons.push((rect,action));
         }
-        if full {
+        if screen {
             // Reserve space for the largest toolbar for this source, so grants,
             // exit notifications and input lease changes cannot move the PTY.
             offset=toolbar(inside,external,true,true,false).last().map_or(0,|v|v.2.bottom()-inside.y);
@@ -830,11 +857,11 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         if let Some(status)=receive_status.take(){text.insert(0,status);}
         if screen && output_unavailable{text.insert(0,"Terminal output unavailable. Showing the last frame.".into());}
     }
-    let notice=if full{
+    let notice=if screen{
         (!a.note.is_empty()).then_some(a.note.as_str()).or(warning)
             .or_else(||text.first().map(String::as_str)).or(receive_status.as_deref())
     }else{None};
-    if !full {
+    if !screen {
     for t in text.iter(){let style=if t.starts_with("> "){if a.color{Style::default().fg(Color::White).bg(Color::Rgb(43,79,91)).add_modifier(Modifier::BOLD)}else{Style::default().add_modifier(Modifier::REVERSED)}}else{themed(a.color,Color::White)};let par=Paragraph::new(t.clone()).style(style).wrap(Wrap{trim:false});let count=par.line_count(inside.width.max(1)).max(1) as u16;
         let height=count.min(inside.height.saturating_sub(offset));if height==0{break}
         let rect=Rect::new(inside.x,inside.y+offset,inside.width,height);
@@ -846,13 +873,6 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     }
     if screen {
-        if !full && inside.height.saturating_sub(offset)>=2{
-            let width=usize::from(inside.width);
-            let label=if external && width>=20{"\u{2500}\u{2500} Saved messages "}else if width>=20{"── Terminal preview "}else if width>=8{"Preview "}else{"─"};
-            let line=format!("{label}{}", "─".repeat(width.saturating_sub(Line::from(label).width())));
-            f.render_widget(Paragraph::new(line).style(themed(a.color,Color::Rgb(155,179,189))),Rect::new(inside.x,inside.y+offset,inside.width,1));
-            offset+=1;
-        }
         let r=Rect::new(inside.x,inside.y+offset,inside.width,inside.height.saturating_sub(offset));
         a.viewport=r;
         f.render_widget(ratatui::widgets::Clear,r);
@@ -865,7 +885,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                 }
             }
             if win.external.is_some(){win.max_scroll=crate::transcript::draw_cached(f,r,&win.body,a.color,a.scroll);a.scroll=a.scroll.min(win.max_scroll);}else if let Some(p)=&win.screen{
-                grid_window(f,r,p.screen(),a.color,!full && win.max_scroll==0,&mut a.pan,win.displayed_scroll>0);
+                grid_window(f,r,p.screen(),a.color,false,&mut a.pan,win.displayed_scroll>0);
             }else{f.render_widget(Paragraph::new("Waiting for output..."),r)}
         }
     }
@@ -875,6 +895,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         let enter=if !full{"Open"}else{"View only"};
         footer(f,foot,&[("R","Recheck"),("PgUp/Dn",mode),("A","History"),("Enter",enter),("Esc","Back")],a.color);
     }
+    else if screen && !full && notice.is_some(){f.render_widget(Paragraph::new(notice.unwrap()).style(themed(a.color,Color::Yellow)),foot);}
     else if full { conversation_footer(f,foot,a.typing,writable,notice,a.color); }
     else if matches!(a.page,Page::Home) { footer(f,foot,tree_actions(a),a.color); }
     else { footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,writable),a.color); }
@@ -1551,6 +1572,7 @@ fn refresh_layout<B: ratatui::backend::Backend>(
         term.draw(|frame| {
             *drawn = frame.area().as_size();
             *hit = draw(frame, app);
+            workspace::draw_selection(frame, app);
         })?;
     }
     Ok(())
@@ -1790,6 +1812,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             && matches!(a.page,Page::Conversation|Page::Home) && !a.typing && a.window().is_some_and(|i|a.wins[i].external.is_some()){
             a.scroll_to_live();a.note.clear();external_reader.thread().unpark();continue
         }
+        if !dragging_divider && workspace::select_text(&mut a, &input) {continue}
         match input{
             Event::Paste(value) if a.layout.find.is_some()=>a.layout.find.as_mut().unwrap().paste(&value),
             Event::Mouse(m) if a.layout.find.is_some() && !matches!(m.kind,MouseEventKind::ScrollUp|MouseEventKind::ScrollDown)=>{},
@@ -2207,9 +2230,9 @@ mod tests{
                 key(&mut a,KeyEvent::new(K::Char('b'),Mod::CONTROL),db,10).unwrap();
                 term.draw(|f|{assert!(draw(f,&mut a).1.is_empty());}).unwrap();
                 let row=|y|(0..width).map(|x|term.backend().buffer()[(x,y)].symbol()).collect::<String>();
-                let divider=(0..24).find(|&y|row(y).contains("Terminal preview")).unwrap();
+                let divider=a.viewport.y;
                 assert!(a.buttons.iter().all(|(r,_)|r.bottom()<=divider));
-                assert!(row(divider+1).contains("Waiting for output"));
+                assert!(row(divider).contains("Waiting for output"));
             }
         }
     }
@@ -2340,6 +2363,9 @@ mod tests{
         term.backend_mut().resize(48,20);
         term.draw(|f|{draw(f,&mut a);}).unwrap();
         assert!(!a.should_fit_child(),"reflow locally rather than shrink the PTY in read only");
+        a.wins[0].alternate_screen=true;
+        assert!(a.should_fit_child(),"a full-screen client must reflow after restore");
+        a.wins[0].alternate_screen=false;
         a.typing=true;
         assert!(a.should_fit_child(),"the input owner can shrink the PTY");
     }
@@ -2498,7 +2524,7 @@ mod tests{
             let b=t.backend().buffer();assert_eq!(b[(33,0)].symbol(),"╭");
             assert_eq!(b[(31,18)].bg,if color{SHELL_BG}else{Color::Reset});
             assert_eq!(b[(95,18)].bg,Color::Reset);
-            assert!((34..99).map(|x|b[(x,3)].symbol()).collect::<String>().contains("Terminal preview"));
+            let preview=a.viewport; a.page=Page::Conversation;t.draw(|f|{draw(f,&mut a);}).unwrap();assert_eq!(preview,a.viewport);
             a.page=Page::Conversation;
         }
         key(&mut a,KeyEvent::new(K::Esc,Mod::NONE),Path::new("unused"),10).unwrap();assert!(matches!(a.page,Page::Home));assert_eq!(a.selected,Node::Window(0));

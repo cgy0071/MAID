@@ -4,6 +4,7 @@ use rusqlite::Connection;
 
 #[derive(Default)]
 pub(super) struct Layout {
+    selection: Option<Selection>,
     pub pinned: Option<String>,
     pub area: Rect,
     pub pane: Option<vt100::Parser>,
@@ -12,6 +13,121 @@ pub(super) struct Layout {
     pan: ViewportPan,
     restore: Option<String>,
     pub find: Option<Find>,
+}
+
+type Point = (u16, u16); // row, column, in screen coordinates
+struct Selection {
+    id: String,
+    area: Rect,
+    anchor: Point,
+    end: Point,
+    frozen: Option<ratatui::buffer::Buffer>,
+}
+
+impl Selection {
+    fn span(&self, row:u16) -> std::ops::Range<u16> {
+        let (lo,hi) = (self.anchor.min(self.end),self.anchor.max(self.end));
+        if row < lo.0 || row > hi.0 {return 0..0}
+        let mut left = if row==lo.0 {lo.1} else {self.area.x};
+        if left > self.area.x && self.wide(left-1,row) {left-=1}
+        let right = if row==hi.0 {hi.1+1} else {self.area.right()};
+        left..right
+    }
+    fn wide(&self,x:u16,y:u16)->bool {
+        self.frozen.as_ref().is_some_and(|b|Span::raw(b[(x,y)].symbol()).width()>1)
+    }
+    fn text(&self)->String {
+        let Some(b)=&self.frozen else{return String::new()};
+        let mut lines=Vec::new();
+        for y in self.anchor.0.min(self.end.0)..=self.anchor.0.max(self.end.0) {
+            let mut line=String::new();
+            let mut span=self.span(y);
+            while let Some(x)=span.next() {
+                line.push_str(b[(x,y)].symbol());
+                if self.wide(x,y){span.next();}
+            }
+            lines.push(line.trim_end_matches(' ').to_owned());
+        }
+        lines.join("\r\n")
+    }
+}
+
+pub(super) fn select_text(a:&mut App,input:&Event)->bool {
+    use event::MouseButton::Left;
+    use MouseEventKind::*;
+    let r=a.viewport;
+    match input {
+        Event::Mouse(m) if m.kind==Down(Left) && a.layout.find.is_none()
+            && matches!(a.page,Page::Home|Page::Conversation) && r.contains((m.column,m.row).into())=>{
+            let Some(w)=a.window().and_then(|i|a.wins.get(i)) else{return false};
+            let anchor=(m.row,m.column);
+            a.layout.selection=Some(Selection{id:w.id.clone(),area:r,anchor,end:anchor,frozen:None});
+            true
+        }
+        Event::Mouse(m) if matches!(m.kind,Drag(Left)|Up(Left))=>{
+            let Some(s)=&mut a.layout.selection else{return false};
+            let area=s.area;
+            s.end=(m.row.clamp(area.y,area.bottom()-1),m.column.clamp(area.x,area.right()-1));
+            if m.kind==Up(Left) && s.anchor==s.end {a.layout.selection=None;}
+            true
+        }
+        Event::Key(k) if k.kind==KeyEventKind::Release=>false,
+        Event::Key(k) if a.layout.selection.as_ref().is_some_and(|s|s.anchor!=s.end)
+            && k.modifiers==Mod::CONTROL && matches!(k.code,K::Char('c'|'C'))=>{
+            let text=a.layout.selection.as_ref().unwrap().text();
+            if !text.is_empty() {
+                if let Err(e)=copy(&text){a.note=e.to_string();return true}
+                a.note="Copied".into();
+            }
+            a.layout.selection=None;
+            true
+        }
+        Event::Key(k) if k.code==K::Esc && a.layout.selection.take().is_some()=>true,
+        _=>{a.layout.selection=None;false}
+    }
+}
+
+pub(super) fn draw_selection(f:&mut Frame,a:&mut App){
+    let Some(s)=&a.layout.selection else{return};
+    if a.viewport!=s.area || !matches!(a.page,Page::Home|Page::Conversation)
+        || !a.window().and_then(|i|a.wins.get(i)).is_some_and(|w|w.id==s.id){
+        a.layout.selection=None;
+        return
+    }
+    let s=a.layout.selection.as_mut().unwrap();
+    // Capture once, on pointer down. A streaming reply must not move the text under the pointer.
+    let b=f.buffer_mut();
+    if s.frozen.is_none(){
+        let mut image=ratatui::buffer::Buffer::empty(s.area);
+        for y in s.area.y..s.area.bottom(){
+            for x in s.area.x..s.area.right(){image[(x,y)].clone_from(&b[(x,y)]);}
+        }
+        s.frozen=Some(image);
+    }
+    let frozen=s.frozen.as_ref().unwrap();
+    for y in s.area.y..s.area.bottom(){
+        let span=s.span(y);
+        for x in s.area.x..s.area.right(){
+            b[(x,y)].clone_from(&frozen[(x,y)]);
+            if span.contains(&x){b[(x,y)].modifier.toggle(Modifier::REVERSED);}
+        }
+    }
+    if s.end!=s.anchor {
+        let r=f.area();
+        let bar=Rect::new(r.x,r.bottom()-1,r.width,1);
+        f.render_widget(ratatui::widgets::Clear,bar);
+        footer(f,bar,&[("Ctrl+C","Copy"),("Esc","Cancel")],a.color);
+    }
+}
+
+#[test]
+fn reverse_selection_preserves_unicode_and_excludes_panel_padding(){
+    let area=Rect::new(4,2,9,2);
+    let mut b=ratatui::buffer::Buffer::empty(area);
+    b.set_string(4,2,"a中文",Style::default());
+    b.set_string(4,3,"b文c",Style::default());
+    let s=Selection{id:String::new(),area,anchor:(3,5),end:(2,6),frozen:Some(b)};
+    assert_eq!(s.text(),"中文\r\nb文");
 }
 
 impl Layout {
