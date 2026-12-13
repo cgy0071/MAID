@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.8.0 - 2026-12-14
+
+- Restore conversation sizing when switching between two MAID terminals without taking input away from the writer.
+- Add the [AWO bridge](docs/awo-bridge.md) for role-based dispatch, structured reports and review notifications.
+- Send plain messages without requiring a receipt. Track tasks and replies independently.
+- Codex and Antigravity receive new messages automatically at an empty, idle prompt. Use Receiving to hold, limit or disable delivery. Existing queued items keep their original rules.
+- Recognize Antigravity's busy footer and wait until the client is ready.
+- Read full replies in Inbox, manage pending tasks and search conversations by project.
+- Improve Windows clipboard handling, multiline paste and read-only scrolling.
+
 ## v0.7.1 - 2026-12-13
 
 - Click a writable conversation to type directly. Keyboard navigation still opens in read-only mode.

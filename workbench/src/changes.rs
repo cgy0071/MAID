@@ -185,7 +185,7 @@ pub(super) fn poll(a:&mut App)->bool{
         Ok(Action::Review(src,dst,msg))=>{
             let root=v.root.clone();
             let result=if a.wins.iter().any(|w|w.id==dst && reviewer(a,&root,w)) && src!=dst && a.window().is_some_and(|i|a.wins[i].id==src){
-                a.host.queue(&src,&dst,&msg,true)
+                a.host.dispatch(&src,&dst,&msg,true,true)
             }else{Err(anyhow::anyhow!("Review target changed. Select another reviewer."))};
             if let Page::Changes(v)=&mut a.page{
                 v.note=match result{Ok(_)=>{v.source=None;"Review queued. Track its receipt in Tasks.".into()},Err(e)=>e.to_string()};

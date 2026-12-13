@@ -16,7 +16,21 @@ pub fn serve() -> Result<()> {
         let result=match req["method"].as_str(){
           Some("initialize")=>json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"maid-receipts","version":"1"}}),
           Some("ping")=>json!({}),
-          Some("tools/list")=>json!({"tools":[{"name":"reply","description":"Record a completion summary for the MAID task delivered to this window.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"},"summary":{"type":"string"}},"required":["task_id","summary"],"additionalProperties":false}}]}),
+          Some("tools/list")=>json!({"tools":[{"name":"reply","description":"Record a completion summary for the MAID task delivered to this window.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"},"summary":{"type":"string"}},"required":["task_id","summary"],"additionalProperties":false}},
+            {"name":"awo_report","description":"Submit a structured AWO report for the delivery assigned to this window.",
+             "inputSchema":{"type":"object","properties":{"delivery":{"type":"string"},"summary":{"type":"string"},
+                "paths":{"type":"array","items":{"type":"string"}},"checks":{"type":"string"},
+                "issues":{"type":"array","items":{"type":"string"}}},
+                "required":["delivery","summary","paths","checks","issues"],"additionalProperties":false}}]}),
+          Some("tools/call") if req["params"]["name"]=="awo_report"=>{
+            let a=&req["params"]["arguments"];
+            let report=json!({"summary":a["summary"],"paths":a["paths"],"checks":a["checks"],"issues":a["issues"]});
+            let request=json!({"op":"report","delivery":a["delivery"],"report":report});
+            let result=crate::host::bridge::submit(&state,&token,request);
+            let failed=result.is_err();
+            let text=match result{Ok(value)=>value.to_string(),Err(error)=>error.to_string()};
+            json!({"content":[{"type":"text","text":text}],"isError":failed})
+          }
           Some("tools/call") if req["params"]["name"]=="reply" =>{
             let args=&req["params"]["arguments"];
             let receipt=(|| -> Result<()> {

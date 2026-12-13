@@ -46,7 +46,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 ### 核心能力
 
-- **鼠标直点派发、自动回传与受控批量放行**：点击 `[Send task]` 后直接点选左栏目标窗口，支持 `{task_id}` 自动替换与忙时安全排队；通过 `[Allow next task]` 可按任务数、时长或持续模式自动放行（随时点 `[Stop receiving]` 停止，启动弹窗自动拦截防误触，未回执任务可用 `Review receipt` 安全处理）。目标执行 `maid reply <task_id> <摘要>` 后，结果自动回到源窗口摘要区并在左栏点亮 `!1` 提醒（不污染命令行）。
+- **跨窗口消息与任务**：按 `Ctrl+K` 或点击 `[Send message]`，再点左栏选择目标。`Message` 不要求回执，`Task` 请求回执，`Task + return` 还会在源窗口显示摘要。Codex 和 AGY 默认在空闲且输入框为空时接收新消息。其他客户端请在目标窗口的 `[Receiving]` 中选择 `Allow limited`。升级前已排队的任务沿用原规则。
 
 ![跨窗口任务派发：三段式 Send task 表单、直接点选左栏目标窗口与 Auto-return 自动回传](docs/images/workbench-send-task.png)
 

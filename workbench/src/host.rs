@@ -13,7 +13,7 @@ use serde_json::{json,Value};
 use std::{collections::BTreeMap,fs::File,io::{Read,Write},path::Path,sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant}};
 
 #[derive(Debug,Clone,Serialize,Deserialize)]
-pub struct Info {pub id:String,pub cwd:String,pub kind:String,pub name:String,pub secretary:bool,pub alive:bool,#[serde(default)] pub receive_left:u64,#[serde(default)] pub activity:String}
+pub struct Info {pub id:String,pub cwd:String,pub kind:String,pub name:String,pub secretary:bool,pub alive:bool,#[serde(default)] pub receive_left:u64,#[serde(default)] pub policy:Policy,#[serde(default)] pub activity:String}
 #[derive(Debug,Serialize,Deserialize)]
 pub struct Snapshot{
     pub data:Vec<u8>,pub rows:u16,pub cols:u16,pub scroll:usize,pub generation:u64,
@@ -23,6 +23,32 @@ pub struct Snapshot{
     #[serde(default)] pub mouse_mode:bool,
     #[serde(default)] pub max_scroll:Option<usize>,
 }
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum Policy { #[default] Automatic, Idle, Manual, Disabled }
+
+impl Policy {
+    pub fn automatic(self, kind:&str)->bool {
+        matches!(self,Self::Automatic|Self::Idle) && matches!(kind,"codex"|"agy")
+    }
+}
+
+fn load_policy(db:&rusqlite::Connection,id:&str)->Result<Policy>{
+    use rusqlite::OptionalExtension;
+    let saved:Option<String>=db.query_row("SELECT policy FROM receiving WHERE window_id=?",[id],|r|r.get(0)).optional()?;
+    Ok(saved.map(|s|serde_json::from_str(&s)).transpose()?.unwrap_or_default())
+}
+
+fn set_policy(db:&rusqlite::Connection,e:&mut Entry,policy:Policy)->Result<()>{
+    db.execute("INSERT OR REPLACE INTO receiving(window_id,policy) VALUES(?,?)",
+        rusqlite::params![e.info.id,serde_json::to_string(&policy)?])?;
+    e.info.policy=policy;
+    e.grant=None;
+    Ok(())
+}
+
+#[path="bridge.rs"]
+pub(crate) mod bridge;
 struct Entry{grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit,resume_claim:Option<pipe::ResumeClaim>,delivery:Option<TrackedDelivery>,exit_frame:Option<u64>}
 
 struct TrackedDelivery{task:String,ack:std::sync::mpsc::Receiver<Submission>,result:Option<Submission>}
@@ -66,7 +92,7 @@ impl Entry{
             Submission::ScreenUnavailable=>("failed","submission_screen_unavailable"),
         };
         // A fast, authenticated reply may already have finalized this task.
-        db.execute("UPDATE tasks SET status=?1,failure_reason=?2,delivery_started=0,
+        db.execute("UPDATE tasks SET status=CASE WHEN ?1='sent' AND mode='notice' THEN 'done' WHEN ?1='sent' AND mode='message' THEN 'delivered' ELSE ?1 END,failure_reason=?2,delivery_started=0,
             sent_at=CASE WHEN ?1='sent' THEN unixepoch() ELSE 0 END
             WHERE task_id=?3 AND status='queued' AND delivery_started=1",rusqlite::params![status,reason,pending.task])?;
         if result!=Submission::Submitted{self.grant=None;}
@@ -226,7 +252,7 @@ fn empty_dispatch_prompt(kind: &str, screen: &vt100::Screen) -> bool {
             let lines = visible_prompt_lines(screen, usize::MAX);
             let recent = &lines[lines.len().saturating_sub(20)..];
             let Some(index) = recent.iter().rposition(|row| row.trim_start().starts_with('>')) else { return false; };
-            idle_composer(kind, &recent[index])
+            !agy_busy_footer(screen) && idle_composer(kind, &recent[index])
                 && recent[index + 1..].iter().all(|row| {
                     let row = row.trim();
                     row.starts_with("? for shortcuts") || row.starts_with("auto \u{00b7}")
@@ -326,7 +352,7 @@ fn dsh_does_not_append_to_existing_or_multiline_drafts(){
     }
 }
 #[derive(Default)]
-struct Hub{db:Option<rusqlite::Connection>,state:String,entries:BTreeMap<String,Entry>,next:u64,upgrading:Option<(String,std::collections::BTreeSet<String>)>}
+struct Hub{last_dispatch:BTreeMap<String,(Instant,u64)>,db:Option<rusqlite::Connection>,state:String,entries:BTreeMap<String,Entry>,next:u64,upgrading:Option<(String,std::collections::BTreeSet<String>)>}
 const MAX:usize=4*1024*1024;
 pub(crate) const TERMINAL_UNAVAILABLE: &str = "Terminal unavailable";
 const STOP_BUSY:&str="Host still owns a live session, input lease, or unfinished task";
@@ -467,7 +493,28 @@ fn codex_startup_exit_reason(screen: &vt100::Screen) -> Option<&'static str> {
 
 // Observations only: never advance the ledger or authorize an action from screen text.
 // Display only: these observations must never authorize delivery or input.
-fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
+pub(crate) fn agy_busy_footer(screen:&vt100::Screen)->bool {
+    let rows=visible_prompt_lines(screen,6);
+    for row in rows.iter().rev() {
+        let text=row.trim().to_ascii_lowercase();
+        if text.starts_with('>') || text.starts_with("? for shortcuts"){break}
+        if text.starts_with("esc to cancel") || text.starts_with("esc to stop"){return true}
+    }
+    false
+}
+
+#[test]
+fn agy_cancel_footer_overrides_empty_editor_until_idle(){
+    let mut p=vt100::Parser::new(24,100,0);
+    p.process(b"> Auto mode: edits & safe commands auto-approved\r\nesc to cancel     auto");
+    assert_eq!(activity_label("agy",p.screen()),"Working");
+    assert!(!empty_dispatch_prompt("agy",p.screen()));
+    p.process(b"\r\n>\r\n? for shortcuts     auto");
+    assert_eq!(activity_label("agy",p.screen()),"Idle");
+    assert!(empty_dispatch_prompt("agy",p.screen()));
+}
+
+pub(crate) fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
     let rows=visible_prompt_lines(screen,20);
     match prompt_hint(kind,&rows) {
         Some("codex_occupied")=>return "Occupied",
@@ -476,6 +523,7 @@ fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
         Some(_)=>return "Needs input",
         None=>{}
     }
+    if kind=="agy" && agy_busy_footer(screen){return "Working"}
     if rows.iter().rev().take(8).any(|s|s.to_ascii_lowercase().contains("esc to interrupt")) {return "Working"}
     if rows.iter().rev().take(5).any(|s|idle_composer(kind,s)) {return "Idle"}
     "Unknown"
@@ -781,7 +829,8 @@ impl Hub{
     }
     crate::upgrade::stage(self.db()?, target, &checkpoints)
  }
- fn spawn_entry(&self, info: Info, history: Option<crate::history::Key>, rows: u16, cols: u16, color: Option<bool>) -> Result<Entry> {
+ fn spawn_entry(&self, mut info: Info, history: Option<crate::history::Key>, rows: u16, cols: u16, color: Option<bool>) -> Result<Entry> {
+    info.policy=load_policy(self.db()?,&info.id)?;
     let args = history.as_ref().map(|key| key.client.args(&key.id)).transpose()?;
     // Different state directories use different pipes. A saved client
     // identity is shared across all hosts for this Windows user.
@@ -800,7 +849,7 @@ impl Hub{
         &[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),
           ("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],
         args.as_ref().map_or_else(|| if info.secretary {secretary_args(&info.kind)} else {&[][..]}, |a| a.as_slice()))?;
-    let grant = (info.kind=="shell").then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
+    let grant = (info.kind=="shell" && info.policy==Policy::Automatic).then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
     Ok(Entry { grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None })
  }
  fn release_exited_resume_claims(&mut self){
@@ -883,20 +932,33 @@ impl Hub{
  }
  fn pump(&mut self)->Result<()>{
     let Some(db)=&self.db else{return Ok(())};
+    bridge::check_pending(self,db)?;
     for(id,e)in self.entries.iter_mut(){
         e.commit_delivery_result(db)?;
         if !e.session.alive() { e.record_target_exit(db)?; continue; }
         let now=Instant::now();
         if e.grant.as_ref().is_some_and(|g|g.left(now)==0) {e.grant=None;}
-        let Some(grant)=e.grant.as_mut() else {continue};
+        if e.quit.in_progress(){continue}
         if e.writer.is_some() || e.session.submitting() || e.delivery.is_some(){continue}
         use rusqlite::OptionalExtension;
-        let pending:Option<(String,String)>=db.query_row("SELECT task_id,body FROM tasks WHERE to_window=?1 AND status='queued' AND delivery_started=0 AND NOT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND (status='sent' OR (status='queued' AND delivery_started=1))) ORDER BY rowid LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-        if let Some((task,body))=pending{
-            if grant.sent.is_some_and(|(sent, generation)|
-                now.saturating_duration_since(sent) < Duration::from_secs(1) ||
-                e.session.generation.load(Ordering::Relaxed) == generation) { continue; }
-            let kind = e.info.kind.as_str();
+        let kind=e.info.kind.as_str();
+        if e.info.policy==Policy::Disabled{continue}
+        let automatic=e.info.policy.automatic(kind);
+        if !automatic && e.grant.is_none(){continue}
+        // Old queue entries keep their original grant and receipt policy.
+        // A legacy backlog must never be drained by sending a new message.
+        let pending:Option<(String,String,String)>=db.query_row(
+            "SELECT task_id,body,mode FROM tasks WHERE to_window=?1 AND status='queued' AND delivery_started=0
+             AND NOT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND status='queued' AND delivery_started=1)
+             AND (mode NOT IN ('awo','notice') OR (?3 AND NOT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND status='sent' AND mode='awo')))
+             AND (mode!='legacy' OR (?2 AND NOT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND status='sent' AND mode='legacy')))
+             ORDER BY rowid LIMIT 1",rusqlite::params![id,e.grant.is_some(),e.grant.as_ref().is_some_and(|g|g.explicit)],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        if let Some((task,body,mode))=pending{
+            if mode!="legacy" && !automatic && !e.grant.as_ref().is_some_and(|g|g.explicit){continue}
+            let previous=e.grant.as_ref().and_then(|g|g.sent).or_else(||self.last_dispatch.get(id).copied());
+            if previous.is_some_and(|(sent,generation)|
+                now.saturating_duration_since(sent)<Duration::from_secs(1) ||
+                e.session.generation.load(Ordering::Relaxed)==generation){continue}
             let checks_startup = matches!(kind, "codex" | "agy" | "pi" | "claude");
             if checks_startup || needs_empty_dispatch_prompt(kind) {
                 let Ok(parser) = e.session.parser.try_lock() else { continue };
@@ -905,15 +967,22 @@ impl Hub{
                     e.grant = None;
                     continue;
                 }
-                if needs_empty_dispatch_prompt(kind) &&
+                if (needs_empty_dispatch_prompt(kind) || automatic) &&
                     (!e.session.manual_input_observed() || !empty_dispatch_prompt(kind, screen)) { continue; }
             }
             // Persist the one-shot attempt before sending bytes. Only the PTY
             // writer or the authenticated target receipt can confirm delivery.
             db.execute("UPDATE tasks SET delivery_started=1 WHERE task_id=?",[&task])?;
-            if grant.left!=u64::MAX {grant.left-=1;}
-            grant.sent=Some((now,e.session.generation.load(Ordering::Relaxed)));
-            let delivery=if e.info.kind=="codex"{
+            let stamp=(now,e.session.generation.load(Ordering::Relaxed));
+            if mode!="legacy"{self.last_dispatch.insert(id.clone(),stamp);}
+            if let Some(grant)=e.grant.as_mut(){
+                if grant.left!=u64::MAX {grant.left-=1;}
+                grant.sent=Some(stamp);
+            }
+            let delivery=if matches!(mode.as_str(),"awo"|"notice"){e.session.prompt(kind,&body)}else if mode=="message"{
+                if kind=="shell"{e.session.submit_task(format!("{body}\r").into_bytes(),None)}
+                else{e.session.prompt(kind,&body)}
+            }else if e.info.kind=="codex"{
                 e.session.prompt(&e.info.kind,&format!("{body} [MAID task {task}. Use the maid_receipts reply tool exactly once, with task_id {task} and your result as summary.]"))
             }else if e.info.kind=="dsh"{
                 e.session.prompt(&e.info.kind,&format!("{body} [MAID task {task}. Call the mcp__maid_receipts__reply tool once with task_id {task} and your result as summary.]"))
@@ -940,29 +1009,32 @@ impl Hub{
  "upgrade-blockers"=>Ok(serde_json::to_value(self.upgrade_blockers()?)?),
  "watch-upgrade"=>{self.track_upgrade(v["build"].as_str().context("Missing replacement build")?)?;Ok(Value::Null)}
  "upgrade-recovery"=>Ok(json!(crate::upgrade::needs_review(self.db()?)?)),
+ "bridge"=>bridge::handle(self,&v),
  "tasks"=>{
  let mut query=self.db()?.prepare("WITH recent AS (SELECT rowid FROM tasks ORDER BY rowid DESC LIMIT 256),
-     active AS (SELECT rowid FROM tasks WHERE status='sent' ORDER BY rowid DESC LIMIT 256)
+     active AS (SELECT rowid FROM tasks WHERE status IN ('queued','sent') ORDER BY rowid LIMIT 512)
      SELECT task_id,from_window,to_window,auto_return,status,reply_summary,failure_reason,delivery_started,
-            CASE WHEN status='sent' AND sent_at>0 THEN max(0,unixepoch()-sent_at) ELSE NULL END
+            CASE WHEN status='sent' AND sent_at>0 THEN max(0,unixepoch()-sent_at) ELSE NULL END,mode,substr(body,1,120)
        FROM tasks WHERE rowid IN (SELECT rowid FROM recent UNION SELECT rowid FROM active) ORDER BY rowid DESC")?;
- let mut items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?,"failure_reason":r.get::<_,String>(6)?,"submitting":r.get::<_,bool>(7)?,"sent_age_secs":r.get::<_,Option<u64>>(8)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+ let mut items=query.query_map([],|r|Ok(json!({"task_id":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"auto":r.get::<_,bool>(3)?,"status":r.get::<_,String>(4)?,"summary":r.get::<_,String>(5)?,"failure_reason":r.get::<_,String>(6)?,"submitting":r.get::<_,bool>(7)?,"sent_age_secs":r.get::<_,Option<u64>>(8)?,"mode":r.get::<_,String>(9)?,"preview":r.get::<_,String>(10)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
  // All tasks for a window observe the same frame in this response. Never retain
  // a screen observation across requests: a trust dialog may already be gone.
- let mut sent=self.db()?.prepare("SELECT DISTINCT to_window FROM tasks WHERE status='sent' OR (status='queued' AND delivery_started=1)")?;
+ let mut sent=self.db()?.prepare("SELECT DISTINCT to_window FROM tasks WHERE (status='sent' AND mode='legacy') OR (status='queued' AND delivery_started=1)")?;
  let awaiting=sent.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
  let mut hints=BTreeMap::new();
  for t in &mut items {
      if t["status"]!="sent" && t["status"]!="queued" {continue}
      if t["submitting"]==true{continue}
      let Some(e)=t["to"].as_str().and_then(|id|self.entries.get(id)) else {continue};
-     if t["status"]=="queued" && awaiting.contains(&e.info.id) {
+     if t["status"]=="queued" && t["mode"]=="legacy" && awaiting.contains(&e.info.id) {
          t["target_hint"] = json!("previous_receipt");
          // AGY can return to its composer after a rejected request without
          // producing a receipt. Surface that observation for both tasks.
          if e.info.kind != "agy" {continue}
      }
+     if t["status"]=="queued" && e.info.policy==Policy::Disabled{t["target_hint"]=json!("disabled");continue}
      if t["status"]=="queued" && e.writer.is_some(){t["target_hint"]=json!("input_held");continue}
+     if t["status"]=="queued" && e.info.policy.automatic(&e.info.kind) && matches!(t["mode"].as_str(),Some("message"|"task")){t["receiving"]=json!(true);}
      if t["status"]=="queued" && e.grant.as_ref().is_some_and(|g|g.explicit && g.left(Instant::now())>0) {
          t["receiving"]=json!(true);
      }
@@ -986,12 +1058,15 @@ impl Hub{
          }
      }
  }Ok(json!(items))}
- "queue"=>{let src=v["from"].as_str().context("Missing source")?;let dst=v["to"].as_str().context("Missing target")?;
+ "dispatch"|"queue"=>{
+ let mode=if op=="queue"{"legacy"}else{match v["mode"].as_str(){Some(m @ ("message"|"task"))=>m,_=>bail!("Unknown delivery mode")}};
+ let src=v["from"].as_str().context("Missing source")?;let dst=v["to"].as_str().context("Missing target")?;
  ensure!(src!=dst && self.entries.contains_key(src),"Select another native conversation");ensure!(self.entries.get(dst).is_some_and(|e|e.session.alive()),"Target is external, closed or unavailable");
+ ensure!(self.entries[dst].info.policy!=Policy::Disabled,"Receiving is disabled in this window. Nothing queued.");
  ensure!(!self.entries[src].quit.in_progress() && !self.entries[dst].quit.in_progress(),
      "A conversation is saving for the upgrade. Task was not queued.");
  let body=v["body"].as_str().context("Missing task")?;ensure!(!body.trim().is_empty() && body.len()<=16000 && !body.chars().any(char::is_control),"Invalid task text");
- let db=self.db()?;let task:String=db.query_row("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return) VALUES(lower(hex(randomblob(16))),?1,?2,?3,?4) RETURNING task_id",rusqlite::params![src,dst,body,v["auto"].as_bool().unwrap_or(false)],|r|r.get(0))?;
+ let db=self.db()?;let task:String=db.query_row("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,mode) VALUES(lower(hex(randomblob(16))),?1,?2,?3,?4,?5) RETURNING task_id",rusqlite::params![src,dst,body,mode!="message" && v["auto"].as_bool().unwrap_or(false),mode],|r|r.get(0))?;
  if let Err(error)=self.pump(){eprintln!("Task queue: {error}");}
  Ok(json!(task))}
  "ready"|"receive-grant"=>{let id=v["id"].as_str().unwrap_or("");
@@ -1002,7 +1077,7 @@ impl Hub{
      (count,minutes)
  };
  if let (Some(db),Some(entry))=(&self.db,self.entries.get_mut(id)){entry.commit_delivery_result(db)?;}
- let awaiting:bool=self.db()?.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=? AND (status='sent' OR (status='queued' AND delivery_started=1)))",[id],|r|r.get(0))?;
+ let awaiting:bool=self.db()?.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND ((status='sent' AND mode='legacy' AND NOT EXISTS(SELECT 1 FROM tasks WHERE to_window=?1 AND mode!='legacy' AND status='queued')) OR (status='queued' AND delivery_started=1)))",[id],|r|r.get(0))?;
  ensure!(!awaiting,"Previous task is awaiting a receipt. Ready was not recorded.");
  let e=self.entries.get_mut(id).context("Select native target")?;
  ensure!(e.session.alive() && e.writer.is_none(),"Window closed or input held");
@@ -1017,11 +1092,24 @@ impl Hub{
      }
  }
  ensure!(count==1 || supports_followup(&e.info.kind),"This client requires confirmation for each task");
+ set_policy(self.db.as_ref().context("Task registry unavailable")?,e,Policy::Manual)?;
  e.grant=Some(ReceiveGrant{left:if count==0{u64::MAX}else{count},
      expires:(minutes!=0).then(||Instant::now()+Duration::from_secs(minutes*60)),explicit:true,sent:None});
  self.pump()?;Ok(Value::Null)}
- "receive-stop"=>{let id=v["id"].as_str().context("Select native target")?;
- let e=self.entries.get_mut(id).context("Select native target")?; e.grant=None; Ok(Value::Null)}
+ "receive-policy"|"receive-stop"=>{let id=v["id"].as_str().context("Select native target")?;
+ let e=self.entries.get_mut(id).context("Select native target")?;
+ let policy=if op=="receive-stop"{Policy::Manual}else{serde_json::from_value(v["policy"].clone())?};
+ ensure!(policy!=Policy::Idle || policy.automatic(&e.info.kind),"No reliable idle detection for this client");
+ ensure!(e.session.alive() && !e.quit.in_progress(),"Window closed or upgrading");
+ set_policy(self.db.as_ref().context("Task registry unavailable")?,e,policy)?;
+ Ok(Value::Null)}
+ "cancel-queued"=>{
+    let task=v["task"].as_str().context("Missing task")?;
+    let id=v["id"].as_str().context("Missing destination")?;
+    let n=self.db()?.execute("UPDATE tasks SET status='cancelled' WHERE task_id=? AND to_window=? AND status='queued' AND delivery_started=0",[task,id])?;
+    ensure!(n==1,"Delivery changed or already started. Nothing cancelled.");
+    Ok(Value::Null)
+ }
  "close-receipt-wait"=>{
     let id=v["id"].as_str().context("Select the receiving window")?;
     let task=v["task"].as_str().context("Select the original task")?;
@@ -1033,15 +1121,16 @@ impl Hub{
     ensure!(count==1,"The original task is no longer awaiting a receipt. Refresh its status.");
     // A missing receipt is not proof of completion or of a safe prompt. Do
     // not signal the client or let a previous receive grant dispatch more work.
-    self.entries.get_mut(id).context("Receiving window no longer exists")?.grant=None;
+    if self.db()?.query_row("SELECT mode FROM tasks WHERE task_id=?",[task],|r|r.get::<_,String>(0))?=="legacy"{self.entries.get_mut(id).context("Receiving window no longer exists")?.grant=None;}
     Ok(Value::Null)
  }
  "reply"=>{let task=v["task"].as_str().context("Missing task")?;let msg=v["summary"].as_str().context("Missing summary")?;ensure!(!msg.trim().is_empty() && msg.len()<=4096 && !msg.chars().any(char::is_control),"Invalid summary");
+ ensure!(!bridge::is_delivery(self.db()?,task)?,"Use maid bridge report for this delivery");
  let dst:String=self.db()?.query_row("SELECT to_window FROM tasks WHERE task_id=?",[task],|r|r.get(0))?;
  ensure!(self.entries.get(&dst).is_some_and(|e|Some(e.token.as_str())==v["token"].as_str()),"Reply must come from the target window");
  if let Some(db)=&self.db{self.entries.get_mut(&dst).context("Target window closed")?.commit_delivery_result(db)?;}
  let matching_delivery=self.entries[&dst].delivery.as_ref().is_some_and(|p|p.task==task);
- let n=self.db()?.execute("UPDATE tasks SET reply_summary=?1,status='done',delivery_started=0 WHERE task_id=?2 AND (status='sent' OR (status='queued' AND delivery_started=1 AND ?3))",rusqlite::params![msg,task,matching_delivery])?;ensure!(n==1,"Task is not awaiting a reply");
+ let n=self.db()?.execute("UPDATE tasks SET reply_summary=?1,status='done',delivery_started=0 WHERE task_id=?2 AND mode!='message' AND (status='sent' OR (status='queued' AND delivery_started=1 AND ?3))",rusqlite::params![msg,task,matching_delivery])?;ensure!(n==1,"Task is not awaiting a reply");
  if let Some((at,_))=self.entries.get_mut(&dst).and_then(|e|e.grant.as_mut()).and_then(|g|g.sent.as_mut()){
      *at=Instant::now();
  }
@@ -1077,7 +1166,7 @@ impl Hub{
  };
  ensure!(self.entries.len()<256,"Session history limit reached");let (r,c)=dims(&v)?;
  self.next+=1;let n=self.next;let id=format!("native-{:x}-{:x}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),n);
- let name=format!("{kind} #{n}");let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true,receive_left:0,activity:String::new()};
+ let name=format!("{kind} #{n}");let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true,receive_left:0,policy:Default::default(),activity:String::new()};
  let entry=self.spawn_entry(info.clone(),history,r,c,v["color"].as_bool())?;
  self.entries.insert(id,entry);Ok(json!(info))}
  _=>{let e=self.entries.get_mut(v["id"].as_str().unwrap_or("")).context("Conversation no longer available")?;
@@ -1124,7 +1213,7 @@ impl Hub{
  "fit-view"=>{
     let typing=e.writer==Some(conn);
     if !e.session.alive() || e.quit.in_progress() || e.session.submitting() || e.delivery.is_some()
-        || (!typing && (e.writer.is_some() || e.view_owner.is_some_and(|owner|owner!=conn))) {
+        || (!typing && (e.writer.is_some() || (v["claim_view"]!=true && e.view_owner.is_some_and(|owner|owner!=conn)))) {
         return Ok(json!(false));
     }
     let (mut rows,mut cols)=dims(&v)?;
@@ -1190,7 +1279,9 @@ impl Host{
  pub fn connect(state:&Path)->Result<Self>{
     Self::connect_with(state,|state|{
         #[cfg(windows)] {use std::os::windows::process::CommandExt;
-        std::process::Command::new(std::env::current_exe()?).arg("--native-host").arg(state)
+        let mut launch=std::process::Command::new(std::env::current_exe()?);
+        bridge::configure_child(&mut launch);
+        launch.arg("--native-host").arg(state)
         .creation_flags(0x08000000).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()?;}
         Ok(())
     })
@@ -1280,7 +1371,7 @@ impl Host{
             *slot=None;
             self.connected.store(false,Ordering::Release);
             return Err(err.context(match op{
-                "create"|"resume"|"close"|"queue"|"input"|"reply"|"receive-grant"|"receive-stop"|"close-receipt-wait"=>
+                "create"|"resume"|"close"|"queue"|"dispatch"|"cancel-queued"|"input"|"reply"|"receive-grant"|"receive-stop"|"receive-policy"|"close-receipt-wait"=>
                     "Session host connection lost. Check the conversation or task before retrying",
                 _=>"Session host connection lost",
             }));
@@ -1327,10 +1418,24 @@ impl Host{
  pub fn wheel(&self,id:&str,row:u16,col:u16,up:bool)->Result<()>{
     self.rpc(json!({"op":"wheel","id":id,"row":row,"col":col,"up":up}))?;Ok(())
  }
+ pub fn dispatch(&self,src:&str,dst:&str,body:&str,tracked:bool,auto:bool)->Result<()>{
+    ensure!(!self.skew,"New messaging requires the updated background host. Draft kept.");
+    self.rpc(json!({"op":"dispatch","from":src,"to":dst,"body":body,"mode":if tracked{"task"}else{"message"},"auto":auto}))?;
+    Ok(())
+ }
  pub fn queue(&self,src:&str,dst:&str,body:&str,auto:bool)->Result<String>{Ok(serde_json::from_value(self.rpc(json!({"op":"queue","from":src,"to":dst,"body":body,"auto":auto}))?)?)}
  pub fn tasks(&self)->Result<Vec<Value>>{Ok(serde_json::from_value(self.rpc(json!({"op":"tasks"}))?)?)}
+ pub fn policy(&self,id:&str,policy:Policy)->Result<()>{
+    ensure!(!self.skew,SKEW_NOTE);
+    self.rpc(json!({"op":"receive-policy","id":id,"policy":policy}))?;
+    Ok(())
+ }
  pub fn receive(&self,id:&str,count:u64,minutes:u64)->Result<()>{ensure!(!self.skew,SKEW_NOTE);self.rpc(json!({"op":"receive-grant","id":id,"count":count,"minutes":minutes}))?;Ok(())}
  pub fn stop_receiving(&self,id:&str)->Result<()>{ensure!(!self.skew,SKEW_NOTE);self.rpc(json!({"op":"receive-stop","id":id}))?;Ok(())}
+ pub fn cancel_queued(&self,id:&str,task:&str)->Result<()>{
+    ensure!(!self.skew,"Update the host before cancelling queued messages.");
+    self.rpc(json!({"op":"cancel-queued","id":id,"task":task}))?;Ok(())
+ }
  pub fn close_receipt_wait(&self,id:&str,task:&str)->Result<()>{ensure!(self.receipt_review,"The background host cannot review receipts. Update it first.");self.rpc(json!({"op":"close-receipt-wait","id":id,"task":task}))?;Ok(())}
  pub fn reply(&self,id:&str,msg:&str,token:&str)->Result<()>{self.rpc(json!({"op":"reply","task":id,"summary":msg,"token":token}))?;Ok(())}
  pub fn task(&self,id:&str,text:&str)->Result<()>{
@@ -1343,7 +1448,9 @@ impl Host{
     Ok(())
  }
  pub fn resize(&self,id:&str,rows:u16,cols:u16)->Result<()>{self.rpc(json!({"op":"resize","id":id,"rows":rows,"cols":cols}))?;Ok(())}
- pub fn fit_view(&self,id:&str,rows:u16,cols:u16)->Result<bool>{Ok(self.rpc(json!({"op":"fit-view","id":id,"rows":rows,"cols":cols}))?==true)}
+ #[cfg(test)]
+ pub fn fit_view(&self,id:&str,rows:u16,cols:u16)->Result<bool>{self.fit_view_for_focus(id,rows,cols,false)}
+ pub fn fit_view_for_focus(&self,id:&str,rows:u16,cols:u16,claim:bool)->Result<bool>{Ok(self.rpc(json!({"op":"fit-view","claim_view":claim,"id":id,"rows":rows,"cols":cols}))?==true)}
  pub fn release_view(&self,id:&str)->Result<()>{self.rpc(json!({"op":"release-view","id":id}))?;Ok(())}
  pub fn retained_lines(&self,id:&str)->Result<(Vec<String>,bool)>{
     Ok(serde_json::from_value(self.rpc(json!({"op":"retained-lines","id":id}))?)?)
@@ -1394,7 +1501,8 @@ fn idle_timeout()->Duration{
  Duration::from_secs(45)
 }
 fn init_task_ledger(db:&rusqlite::Connection)->Result<()> {
- db.execute_batch("CREATE TABLE IF NOT EXISTS tasks(task_id TEXT PRIMARY KEY,from_window TEXT NOT NULL,to_window TEXT NOT NULL,body TEXT NOT NULL,auto_return INTEGER NOT NULL,status TEXT DEFAULT 'queued',reply_summary TEXT DEFAULT '');")?;
+ bridge::init(db)?;
+ db.execute_batch("CREATE TABLE IF NOT EXISTS receiving(window_id TEXT PRIMARY KEY,policy TEXT NOT NULL); CREATE TABLE IF NOT EXISTS tasks(task_id TEXT PRIMARY KEY,from_window TEXT NOT NULL,to_window TEXT NOT NULL,body TEXT NOT NULL,auto_return INTEGER NOT NULL,status TEXT DEFAULT 'queued',reply_summary TEXT DEFAULT '');")?;
  if !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name='failure_reason')",[],|r|r.get::<_,bool>(0))? {
      db.execute("ALTER TABLE tasks ADD COLUMN failure_reason TEXT NOT NULL DEFAULT ''",[])?;
  }
@@ -1403,6 +1511,9 @@ fn init_task_ledger(db:&rusqlite::Connection)->Result<()> {
  }
  if !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name='sent_at')",[],|r|r.get::<_,bool>(0))? {
      db.execute("ALTER TABLE tasks ADD COLUMN sent_at INTEGER NOT NULL DEFAULT 0",[])?;
+ }
+ if !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name='mode')",[],|r|r.get::<_,bool>(0))? {
+     db.execute("ALTER TABLE tasks ADD COLUMN mode TEXT NOT NULL DEFAULT 'legacy'",[])?;
  }
  db.execute_batch("CREATE INDEX IF NOT EXISTS tasks_awaiting_receipt ON tasks(to_window) WHERE status='sent'")?;
  Ok(())
@@ -1705,6 +1816,7 @@ mod tests {
     assert_eq!(wheel_bytes(p.screen(),1,230,true)?,b"\x1b[<64;231;2M");
     assert!(wheel_bytes(p.screen(),24,2,true).is_err());
     let mut hub=Hub{db:Some(rusqlite::Connection::open_in_memory()?),..Default::default()};
+    init_task_ledger(hub.db()?)?;
     let a=hub.op(1,json!({"op":"create","kind":"shell","cwd":std::env::temp_dir(),"rows":12,"cols":60}))?;
     let id=a["id"].as_str().unwrap();
     let wheel=json!({"op":"wheel","id":id,"row":1,"col":2,"up":true});
@@ -1733,6 +1845,95 @@ mod tests {
         assert!(!empty_dispatch_prompt("codex", p.screen()), "busy at {cols} columns");
     }
  }
+ #[test]
+ fn idle_ai_accepts_messages_without_grants_only_after_release()->Result<()>{
+    let db=rusqlite::Connection::open_in_memory()?;
+    init_task_ledger(&db)?;
+    let mut h=Hub{db:Some(db),..Default::default()};
+    let create=json!({"op":"create","kind":"shell","cwd":std::env::temp_dir(),"rows":16,"cols":90});
+    let src=h.op(1,create.clone())?["id"].clone();
+    for (kind,prompt) in [("codex","\u{203a} Ask Codex to do anything"),("agy",">\r\n? for shortcuts")]{
+        let dst=h.op(1,create.clone())?["id"].clone();
+        let id=dst.as_str().unwrap();
+        let e=h.entries.get_mut(id).unwrap();
+        e.grant=None;
+        e.info.kind=kind.into();
+        let parser=e.session.parser.clone();
+        let frame=|s:&str|parser.lock().unwrap().process(format!("\x1b[2J\x1b[H{s}").as_bytes());
+        h.op(2,json!({"op":"acquire","id":id}))?;
+        frame(prompt);
+        h.op(1,json!({"op":"dispatch","from":src,"to":dst,"mode":"message","body":"rem example"}))?;
+        assert!(h.entries[id].delivery.is_none());
+        frame("> draft");
+        h.op(2,json!({"op":"release","id":id}))?;
+        h.pump()?;
+        assert!(h.entries[id].delivery.is_none());
+        frame(prompt);
+        for policy in [Policy::Manual,Policy::Disabled,Policy::Automatic] {
+            h.op(1,json!({"op":"receive-policy","id":id,"policy":policy}))?;
+            assert_eq!(load_policy(h.db()?,id)?,policy);
+            if policy==Policy::Disabled{
+                assert!(h.op(1,json!({"op":"dispatch","from":src,"to":id,"mode":"message","body":"rem blocked"})).is_err());
+            }
+            h.pump()?;
+            assert_eq!(h.entries[id].delivery.is_some(),policy==Policy::Automatic);
+        }
+    }
+    Ok(())
+ }
+ #[test]
+ #[cfg(windows)]
+ fn messages_bypass_receipts_but_not_locks_or_shell_permission()->Result<()>{
+    let dir=std::env::temp_dir().join(format!("maid-messages-{}",std::process::id()));
+    std::fs::create_dir(&dir)?;
+    let db=rusqlite::Connection::open_in_memory()?;
+    init_task_ledger(&db)?;
+    let mut h=Hub{db:Some(db),state:dir.display().to_string(),..Default::default()};
+    let mut spawn=||h.op(1,json!({"op":"create","kind":"shell","cwd":dir,"rows":16,"cols":120}));
+    let src=spawn()?["id"].clone();
+    let dst=spawn()?["id"].clone();
+    h.db()?.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,status) VALUES('old',?,?,'old',0,'sent')",[src.as_str().unwrap(),dst.as_str().unwrap()])?;
+    let send=|body:&str|json!({"op":"dispatch","mode":"message","from":src,"to":dst,"body":body});
+    let first=h.op(1,send("echo {task_id}>plain.txt"))?;
+    assert!(h.entries[dst.as_str().unwrap()].delivery.is_none());
+    h.op(2,json!({"op":"acquire","id":dst}))?;
+    let second=h.op(1,send("echo unwanted"))?;
+    let cancel=|task:&Value|json!({"op":"cancel-queued","id":dst,"task":task});
+    h.op(1,cancel(&second))?;
+    assert!(h.op(1,cancel(&second)).is_err());
+    assert!(h.op(1,json!({"op":"ready","id":dst})).is_err());
+    h.op(2,json!({"op":"release","id":dst}))?;
+    h.op(1,json!({"op":"ready","id":dst}))?;
+    let deadline=Instant::now()+Duration::from_secs(6);
+    loop{
+        h.pump()?;
+        if h.db()?.query_row("SELECT status='delivered' FROM tasks WHERE task_id=?",[first.as_str().unwrap()],|r|r.get::<_,bool>(0))? &&
+            std::fs::read_to_string(dir.join("plain.txt")).is_ok_and(|v|v.trim()=="{task_id}"){break}
+        ensure!(Instant::now()<deadline,"Message not delivered");
+        thread::sleep(Duration::from_millis(30));
+    }
+    assert!(h.op(1,cancel(&first)).is_err());
+    let mut ids=vec![];
+    for _ in 0..2{
+        let task=h.op(1,json!({"op":"dispatch","from":src,"to":dst,"body":"echo {task_id}","mode":"task","auto":true}))?;
+        h.op(1,json!({"op":"ready","id":dst}))?;
+        let limit=Instant::now()+Duration::from_secs(6);
+        loop {
+            h.pump()?;
+            if h.db()?.query_row("SELECT status='sent' FROM tasks WHERE task_id=?",[task.as_str().unwrap()],|r|r.get::<_,bool>(0))?{break}
+            ensure!(Instant::now()<limit,"Another receipt blocked delivery");
+            thread::sleep(Duration::from_millis(30));
+        }
+        ids.push(task);
+    }
+    let token=h.entries[dst.as_str().unwrap()].token.clone();
+    for task in ids.iter().rev(){
+        h.op(1,json!({"op":"reply","task":task,"token":token,"summary":"ok"}))?;
+    }
+    assert!(h.db()?.query_row("SELECT status='sent' FROM tasks WHERE task_id='old'",[],|r|r.get::<_,bool>(0))?);
+    Ok(())
+ }
+ #[cfg(windows)]
  #[test]
  fn receiving_limits_serialize_tasks_and_stop_without_draining() -> Result<()> {
     let dir=std::env::temp_dir().join(format!("maid-receive-grant-{}",std::process::id()));
@@ -2586,7 +2787,7 @@ mod tests {
     db.execute_batch("CREATE TABLE tasks(task_id TEXT PRIMARY KEY,from_window TEXT,to_window TEXT,body TEXT,auto_return INTEGER,status TEXT,reply_summary TEXT);")?;
     let session=Session::spawn(&state,12,60)?;
     session.input(if cfg!(windows){b"exit\r"}else{b"exit\n"})?;
-    let info=Info{id:"dead-lease".into(),cwd:state.to_string_lossy().into_owned(),kind:"codex".into(),name:"Codex".into(),secretary:false,alive:false,receive_left:0,activity:String::new()};
+    let info=Info{id:"dead-lease".into(),cwd:state.to_string_lossy().into_owned(),kind:"codex".into(),name:"Codex".into(),secretary:false,alive:false,receive_left:0,policy:Default::default(),activity:String::new()};
     let mut hub=Hub{db:Some(db),..Default::default()};
     hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default(),resume_claim:None,delivery:None,exit_frame:None});
     let deadline=Instant::now()+Duration::from_secs(2);
@@ -2674,7 +2875,13 @@ mod tests {
     assert!(view.fit_view(id,17,42)?);
     assert_eq!(size(&view)?,(30,120),"read-only fit never shrinks the child");
     assert!(!other.fit_view(id,36,140)?);
+    assert!(other.fit_view_for_focus(id,36,140,true)?);
+    view.release_view(id)?; // delayed blur must not release the new owner
+    assert!(!view.fit_view(id,40,160)?);
+    assert!(view.fit_view_for_focus(id,40,160,true)?);
+    assert_eq!(size(&view)?,(40,160));
     other.acquire(id)?;
+    assert!(!view.fit_view_for_focus(id,45,180,true)?);
     assert!(!view.fit_view(id,35,130)?);
     assert!(other.fit_view(id,17,70)?,"the input owner overrides the view owner");
     assert_eq!(size(&view)?,(17,70));

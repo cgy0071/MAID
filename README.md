@@ -46,7 +46,7 @@ Three border styles distinguish MAID controls from live terminal output:
 
 ### Key capabilities
 
-- **Click-to-dispatch tasks with automatic reply return and bounded auto-allow**: click `[Send task]`, click any writable target in the left sidebar, and send messages with `{task_id}` auto-substitution and busy-window queueing. Use `[Allow next task]` to grant delivery by task count, time window, or continuously until `[Stop receiving]` (startup dialogs pause delivery safely; `Review receipt` resolves unconfirmed tasks without closing the window). When the target runs `maid reply <task_id> <summary>`, the summary returns to the source window (`Reply: ...`) and highlights `!1` without injecting text into the source prompt.
+- **Send messages across windows** with `Ctrl+K` or `[Send message]`. Click a target in the sidebar. Choose `Message` for plain text, `Task` for a receipt or `Task + return` to see the summary in the source window. Codex and AGY receive new messages automatically at an empty, idle prompt. For other clients, choose `Allow limited` under `[Receiving]` in the target window. Tasks queued before upgrading keep their original rules.
 
 ![Cross-window Send task 3-section form with click-to-select target and Auto-return](docs/images/workbench-send-task.png)
 

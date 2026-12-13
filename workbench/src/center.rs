@@ -34,10 +34,12 @@ pub(super) fn unread(a:&App,t:&Value)->bool{
 pub(super) fn status<'a>(a:&'a App,w:&Win)->&'a str{
     if !w.alive{return "Exited"}
     if a.hub.occupied.contains(&w.id){return "Occupied"}
+    if a.host.skew && w.agy_busy && w.displayed_scroll==0 && !w.output_unavailable && a.window().is_some_and(|i|a.wins[i].id==w.id){return "Working"}
     a.hub.activity.get(&w.id).filter(|s|!s.is_empty()).map_or("Unknown",String::as_str)
 }
-#[derive(Clone)]
+#[derive(Clone,PartialEq)]
 struct Row{key:String,node:Option<Node>,label:String,receipt:Option<String>}
+#[derive(Clone,PartialEq)]
 pub(super) struct View{origin:Option<String>,tab:usize,query:String,rows:Vec<Row>,pub selected:usize}
 impl View{
     fn new(a:&App,tab:usize)->Self{
@@ -69,7 +71,7 @@ impl View{
                 let lookup=|field:&str|a.wins.iter().enumerate().find(|(_,w)|w.visible && t[field]==w.id);
                 let name=|field:&str|lookup(field).map_or_else(||"Closed".to_owned(),|(_,w)|if w.secretary{"Secretary".into()}else{format!("{} / {} {}",a.projects[w.p].0,a.display_name(w),w.role)});
                 let node=lookup("to").or_else(||lookup("from")).map(|(i,w)|if w.secretary{Node::Secretary}else{Node::Window(i)});
-                let note=["failure_reason","summary","target_hint"].iter().find_map(|k|t[*k].as_str().filter(|s|!s.is_empty())).unwrap_or("");
+                let note=["failure_reason","summary","preview","target_hint"].iter().find_map(|k|t[*k].as_str().filter(|s|!s.is_empty())).unwrap_or("");
                 let label=format!("{} {} -> {}  {}",t["status"].as_str().unwrap_or("?"),name("from"),name("to"),note.replace(char::is_control," "));
                 rows.push(Row{key:t["task_id"].as_str().unwrap_or_default().to_owned(),node,label,receipt:if unread(a,t){t["task_id"].as_str().map(str::to_owned)}else{None}});
             }
@@ -100,11 +102,30 @@ pub(super) fn refresh(a:&mut App){
         .unwrap_or_else(||old.selected.min(filtered.len().saturating_sub(1)));
     a.page=Page::Center(next);
 }
+fn manageable<'a>(a:&'a App,v:&View)->Option<(&'a Value,bool)>{
+    if v.tab!=2{return None}
+    let row=*v.matches().get(v.selected)?;
+    let t=a.envelopes.iter().find(|t|t["task_id"]==row.key)?;
+    if t["submitting"]==true{return None}
+    match t["status"].as_str()?{"queued"=>Some((t,true)),"sent"=>Some((t,false)),_=>None}
+}
+pub(super) fn manage(a:&mut App)->Result<()>{
+    let Page::Center(v)=&a.page else{return Ok(())};
+    let Some((t,queued))=manageable(a,v) else{return Ok(())};
+    let id=t["to"].as_str().context("Missing target")?.to_owned();
+    let task=t["task_id"].as_str().context("Missing task")?.to_owned();
+    let verb=if queued{"Remove queued item"}else{"Stop waiting for reply"};
+    let preview=t["preview"].as_str().unwrap_or("No preview available").replace('?'," ");
+    let label=format!("{verb} for {}? {preview}",destination(a,&id));
+    a.page=Page::ConfirmX(label,false,ConfirmTarget::Manage{id,task,queued,back:Box::new(v.clone())});
+    Ok(())
+}
 pub(super) fn handle(a:&mut App,k:KeyEvent)->Result<bool>{
     if matches!(a.page,Page::Home|Page::Conversation) && !a.typing{
         let tab=match k.code{K::Char('/') if !k.modifiers.intersects(Mod::CONTROL|Mod::ALT)=>0,K::Char('i') if k.modifiers==Mod::ALT=>1,K::Char('j') if k.modifiers==Mod::ALT=>2,_=>return Ok(false)};
         a.page=Page::Center(View::new(a,tab));a.note.clear();return Ok(true)
     }
+    if matches!(a.page,Page::Center(_)) && k.code==K::Delete{manage(a)?;return Ok(true)}
     let Page::Center(v)=&mut a.page else{return Ok(false)};
     match k.code{
         K::Esc=>{
@@ -129,6 +150,67 @@ pub(super) fn handle(a:&mut App,k:KeyEvent)->Result<bool>{
     }
     Ok(true)
 }
+// Context headings do not consume a keyboard or mouse selection index.
+fn draw_search(f:&mut Frame,a:&App,r:Rect,rows:&[&Row],selected:usize,buttons:&mut Vec<(Rect,Click)>){
+    let cap=usize::from(r.height);
+    if cap==0{return}
+    let mut lines=Vec::new();
+    let mut group=None;
+    let mut focus=0;
+    for (i,row) in rows.iter().enumerate(){
+        let Some(node)=row.node else{continue};
+        match node{
+            Node::Project(p)=>group=Some(p),
+            Node::Window(w)=>{
+                let p=a.wins[w].p;
+                if group!=Some(p){lines.push((Node::Project(p),None));group=Some(p);}
+            }
+            _=>group=None,
+        }
+        if i==selected{focus=lines.len()}
+        lines.push((node,Some(i)));
+    }
+    let start=(focus+1).saturating_sub(cap);
+    let mut visible:Vec<_>=lines.into_iter().skip(start).take(cap).collect();
+    if cap>1 {
+        if let Some((Node::Window(w),_))=visible.first().copied(){
+            visible[0]=(Node::Project(a.wins[w].p),None);
+        }
+    }
+    let width=usize::from(r.width);
+    for (y,(node,index)) in visible.iter().copied().enumerate(){
+        let rect=Rect::new(r.x,r.y+y as u16,r.width,1);
+        let active=index==Some(selected);
+        let marker=if active{"> "}else{"  "};
+        let mut style=if active{themed(a.color,Color::Cyan).add_modifier(Modifier::REVERSED)}else{Style::default()};
+        let line=match node{
+            Node::Project(p)=>{
+                if !active{style=themed(a.color,Color::Cyan)}
+                style=style.add_modifier(Modifier::BOLD);
+                Line::from(fit_label(&format!("{marker}{} /",a.projects[p].0),width))
+            }
+            Node::Window(i)=>{
+                let w=&a.wins[i];
+                let state=status(a,w);
+                let branch=if cap==1{format!("{} / ",a.projects[w.p].0)}
+                    else if matches!(visible.get(y+1),Some((Node::Window(_),_))){"  ├─ ".into()}else{"  └─ ".into()};
+                let name=format!("{marker}{branch}{}",a.caption(w));
+                let tail=if width>=state.len()+20{state}else{""};
+                let label=fit_label(&name,width-tail.len()-usize::from(!tail.is_empty()));
+                let pad=width-tail.len()-Span::raw(&label).width();
+                Line::from(vec![Span::raw(label),Span::raw(" ".repeat(pad)),
+                    Span::styled(tail,if active{Style::default()}else{status_style(a.color,tail)})])
+            }
+            Node::Secretary=>{
+                style=style.add_modifier(Modifier::BOLD);
+                Line::from(fit_label(&format!("{marker}{}",rows[index.unwrap()].label),width))
+            }
+            _=>continue,
+        };
+        f.render_widget(Paragraph::new(line).style(style),rect);
+        if let Some(i)=index{buttons.push((rect,Click::CenterRow(i)));}
+    }
+}
 pub(super) fn draw(f:&mut Frame,a:&mut App,r:Rect,foot:Rect){
     let Page::Center(v)=&a.page else{return};
     let rows=v.matches();
@@ -138,6 +220,14 @@ pub(super) fn draw(f:&mut Frame,a:&mut App,r:Rect,foot:Rect){
     if r.height>1 {
         f.render_widget(Paragraph::new("─".repeat(r.width as usize)).style(themed(a.color,Color::Rgb(61,88,101))),line(r.y+1));
     }
+    if r.height>=6{
+        if let Some((_,queued))=manageable(a,v){
+            let label=if queued{"[Del Remove queued]"}else{"[Del Stop waiting]"};
+            let rect=Rect::new(r.x,r.y+1,r.width.min(label.len() as u16),1);
+            f.render_widget(Paragraph::new(label).style(themed(a.color,Color::Yellow)),rect);
+            a.buttons.push((rect,Click::ManageTask));
+        }
+    }
     let detail=if v.tab!=0 && r.height>=9 {4} else {0};
     if detail>0{
         if let Some(row)=rows.get(v.selected){
@@ -146,6 +236,13 @@ pub(super) fn draw(f:&mut Frame,a:&mut App,r:Rect,foot:Rect){
     }
     let cap=r.height.saturating_sub(2+detail) as usize;
     if cap>0 && rows.is_empty(){f.render_widget(Paragraph::new("No matching items"),line(r.y+2));}
+    if v.tab==0{
+        let mut buttons=vec![];
+        draw_search(f,a,Rect::new(r.x,r.y.saturating_add(2),r.width,cap as u16),&rows,v.selected,&mut buttons);
+        a.buttons.extend(buttons);
+        footer(f,foot,actions(&a.page,a.selected,false,false,false),a.color);
+        return
+    }
     let start=(v.selected+1).saturating_sub(cap);
     for (i,row) in rows.iter().enumerate().skip(start).take(cap){
         let rect=line(r.y+2+(i-start) as u16);

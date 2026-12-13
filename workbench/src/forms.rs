@@ -92,11 +92,11 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
     let (title,submit,primary)=match &a.page{
         Page::Send(_,dst,msg,j)=>{
             b.target(a,Some(dst),"No available window",*j==0,Click::Target);b.gap();
-            b.input("Message",msg,"e.g. Run checks and reply: maid reply {task_id} <summary>",*j==1,Some(Click::Message),usize::from(area.height.saturating_sub(13).clamp(1,5)));
+            b.input("Message",msg,"Type or paste a message...",*j==1,Some(Click::Message),usize::from(area.height.saturating_sub(13).clamp(1,5)));
             let labels=if area.width<25{("[Task]","[Handoff]")}else{("[Use task]","[Use handoff]")};
             b.chips(&[(labels.0,Click::ImportTask,*j==2),(labels.1,Click::ImportNote,*j==3)]);b.gap();
-            b.value("Auto-return",if a.auto_return{"[ON]  off"}else{"on  [OFF]"},*j==4,Some(Click::Auto));
-            ("Send task","Send",*j==5)
+            b.value("Mode",["[Message]  Task  Task + return","Message  [Task]  Task + return","Message  Task  [Task + return]"][a.delivery_mode],*j==4,Some(Click::Auto));
+            (if a.delivery_mode==0{"Send message"}else{"Send task"},"Send",*j==5)
         }
         Page::Setup(dir,c,client)=>{
             let i=remember_folder(&mut a.folder_choices,dir);

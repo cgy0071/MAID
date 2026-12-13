@@ -353,14 +353,67 @@ impl Find {
 
 #[cfg(windows)]
 fn copy(text:&str)->Result<()>{
-    use std::{io::Write,os::windows::process::CommandExt,process::{Command,Stdio}};
-    let path=PathBuf::from(std::env::var_os("SystemRoot").context("Windows directory unavailable")?).join("System32/clip.exe");
-    let mut child=Command::new(path).creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
-    let bytes=text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
-    let result=child.stdin.take().context("Clipboard unavailable")?.write_all(&bytes);
-    let status=child.wait()?;
-    result?;
-    ensure!(status.success(),"Clipboard unavailable");
+    copy_to_window(text,unsafe {winapi::um::wincon::GetConsoleWindow()})
+}
+#[cfg(windows)]
+fn copy_to_window(text:&str,owner:winapi::shared::windef::HWND)->Result<()>{
+    use winapi::um::{winbase::*,winuser::*};
+    ensure!(!text.contains('\0'),"Cannot copy embedded NUL");
+    let units:Vec<u16>=text.encode_utf16().chain([0]).collect();
+    // Publish CF_UNICODETEXT explicitly. clip.exe guesses the input code page.
+    unsafe {
+        ensure!(!owner.is_null(),"Console window unavailable");
+        let mem=GlobalAlloc(GMEM_MOVEABLE,units.len()*2);
+        ensure!(!mem.is_null(),"Clipboard allocation failed");
+        let dst=GlobalLock(mem).cast::<u16>();
+        if dst.is_null(){GlobalFree(mem);anyhow::bail!("Clipboard allocation failed")}
+        std::ptr::copy_nonoverlapping(units.as_ptr(),dst,units.len());
+        GlobalUnlock(mem);
+        let mut opened=false;
+        for _ in 0..5 {
+            if OpenClipboard(owner)!=0 {opened=true;break}
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let transferred=opened && EmptyClipboard()!=0 && !SetClipboardData(CF_UNICODETEXT,mem).is_null();
+        if opened {CloseClipboard();}
+        if !transferred {GlobalFree(mem);anyhow::bail!("Clipboard unavailable")}
+    }
+    Ok(())
+}
+#[cfg(all(test,windows))]
+#[test]
+#[ignore = "run alone: creates a private Windows clipboard in a subprocess"]
+fn isolated_unicode_clipboard()->Result<()>{
+    use winapi::um::{winbase::*,winuser::*};
+    use std::ptr::{null,null_mut};
+    if std::env::var_os("MAID_PRIVATE_CLIP_TEST").is_none(){
+        let status=std::process::Command::new(std::env::current_exe()?)
+            .args(["--ignored","isolated_unicode_clipboard","--nocapture"])
+            .env("MAID_PRIVATE_CLIP_TEST","1").status()?;
+        ensure!(status.success(),"Clipboard subprocess failed");
+        return Ok(())
+    }
+    unsafe {
+        let station=CreateWindowStationW(null(),0,WINSTA_ALL_ACCESS,null_mut());
+        ensure!(!station.is_null() && SetProcessWindowStation(station)!=0,"Private station unavailable");
+        let desktop=CreateDesktopA(b"test\0".as_ptr().cast(),null(),null_mut(),0,0x000f01ff,null_mut());
+        ensure!(!desktop.is_null() && SetThreadDesktop(desktop)!=0,"Private desktop unavailable");
+        let owner=CreateWindowExA(0,b"STATIC\0".as_ptr().cast(),null(),0,0,0,1,1,HWND_MESSAGE,null_mut(),null_mut(),null_mut());
+        for text in ["中文","Codex 测试 → 复制\r\n第二行 😀"] {
+            copy_to_window(text,owner)?;
+            assert_ne!(OpenClipboard(owner),0);
+            let mem=GetClipboardData(CF_UNICODETEXT);
+            assert!(!mem.is_null());
+            let ptr=GlobalLock(mem).cast::<u16>();
+            assert!(!ptr.is_null());
+            let expected:Vec<u16>=text.encode_utf16().chain([0]).collect();
+            assert!(GlobalSize(mem)>=expected.len()*2);
+            assert_eq!(std::slice::from_raw_parts(ptr,expected.len()),expected);
+            GlobalUnlock(mem);
+            CloseClipboard();
+        }
+        DestroyWindow(owner);
+    }
     Ok(())
 }
 #[cfg(not(windows))]
