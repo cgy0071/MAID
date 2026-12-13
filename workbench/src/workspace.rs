@@ -17,6 +17,8 @@ pub(super) struct Layout {
 
 type Point = (u16, u16); // row, column, in screen coordinates
 struct Selection {
+    bounds: Rect,
+    click: bool,
     id: String,
     area: Rect,
     anchor: Point,
@@ -25,12 +27,26 @@ struct Selection {
 }
 
 impl Selection {
+    fn set_bounds(&mut self,b:&ratatui::buffer::Buffer){
+        let r=self.area;
+        if r.height<4{return}
+        for x in r.x..r.right(){
+            let rule=|y|matches!(b[(x,y)].symbol(),"│"|"┃"|"║"|"┼"|"├"|"┤");
+            if !rule(self.anchor.0) || (r.y..r.bottom()).filter(|&y|rule(y)).count()*5 < usize::from(r.height)*4 {continue}
+            if x<self.anchor.1 {
+                self.bounds=Rect::new(x+1,r.y,r.right()-x-1,r.height);
+            }else if x>self.anchor.1 {
+                self.bounds.width=x-self.bounds.x;
+                break
+            }
+        }
+    }
     fn span(&self, row:u16) -> std::ops::Range<u16> {
         let (lo,hi) = (self.anchor.min(self.end),self.anchor.max(self.end));
         if row < lo.0 || row > hi.0 {return 0..0}
-        let mut left = if row==lo.0 {lo.1} else {self.area.x};
-        if left > self.area.x && self.wide(left-1,row) {left-=1}
-        let right = if row==hi.0 {hi.1+1} else {self.area.right()};
+        let mut left = if row==lo.0 {lo.1} else {self.bounds.x};
+        if left > self.bounds.x && self.wide(left-1,row) {left-=1}
+        let right = if row==hi.0 {hi.1+1} else {self.bounds.right()};
         left..right
     }
     fn wide(&self,x:u16,y:u16)->bool {
@@ -61,14 +77,34 @@ pub(super) fn select_text(a:&mut App,input:&Event)->bool {
             && matches!(a.page,Page::Home|Page::Conversation) && r.contains((m.column,m.row).into())=>{
             let Some(w)=a.window().and_then(|i|a.wins.get(i)) else{return false};
             let anchor=(m.row,m.column);
-            a.layout.selection=Some(Selection{id:w.id.clone(),area:r,anchor,end:anchor,frozen:None});
+            a.layout.selection=Some(Selection{bounds:r,click:m.modifiers.is_empty(),id:w.id.clone(),area:r,anchor,end:anchor,frozen:None});
             true
         }
         Event::Mouse(m) if matches!(m.kind,Drag(Left)|Up(Left))=>{
             let Some(s)=&mut a.layout.selection else{return false};
             let area=s.area;
-            s.end=(m.row.clamp(area.y,area.bottom()-1),m.column.clamp(area.x,area.right()-1));
-            if m.kind==Up(Left) && s.anchor==s.end {a.layout.selection=None;}
+            s.end=(m.row.clamp(area.y,area.bottom()-1),m.column.clamp(s.bounds.x,s.bounds.right()-1));
+            if m.kind==Drag(Left){s.click=false;}
+            if m.kind==Up(Left) && s.anchor==s.end {
+                let s=a.layout.selection.take().unwrap();
+                if s.click && m.modifiers.is_empty() && r==area && s.anchor==(m.row,m.column)
+                    && matches!(a.page,Page::Home|Page::Conversation) {
+                    if let Some(i)=a.window().filter(|&i|a.wins[i].id==s.id) {
+                        if !a.typing {
+                            a.open_conversation(i);
+                            if let Err(e)=a.enable_typing(i){a.note=format!("Read only. {e}");}
+                        }
+                        let w=&a.wins[i];
+                        if a.typing && w.kind=="codex" && w.mouse_mode && w.alive && !w.output_unavailable
+                            && w.external.is_none() && a.at_live_edge() && w.displayed_scroll==0
+                            && w.screen.as_ref().is_some_and(|p|p.screen().size()==(r.height,r.width)) {
+                            let (x,y)=(m.column-r.x+1,m.row-r.y+1);
+                            let click=format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m");
+                            if let Err(e)=a.host.input(&w.id,click.as_bytes()){a.note=e.to_string();}
+                        }
+                    }
+                }
+            }
             true
         }
         Event::Key(k) if k.kind==KeyEventKind::Release=>false,
@@ -102,6 +138,8 @@ pub(super) fn draw_selection(f:&mut Frame,a:&mut App){
         for y in s.area.y..s.area.bottom(){
             for x in s.area.x..s.area.right(){image[(x,y)].clone_from(&b[(x,y)]);}
         }
+        s.set_bounds(&image);
+        s.end.1=s.end.1.clamp(s.bounds.x,s.bounds.right()-1);
         s.frozen=Some(image);
     }
     let frozen=s.frozen.as_ref().unwrap();
@@ -121,12 +159,25 @@ pub(super) fn draw_selection(f:&mut Frame,a:&mut App){
 }
 
 #[test]
+fn copy_only_the_originating_codex_pane(){
+    let area=Rect::new(4,2,22,5);
+    let mut b=ratatui::buffer::Buffer::empty(area);
+    for y in 2..7 { b.set_string(4,y,"Left│中文│Right",Style::default()); }
+    for (x,end,expected) in [(4,7,"Left"),(9,12,"中文"),(14,18,"Right")] {
+        let mut s=Selection{bounds:area,click:false,id:String::new(),area,anchor:(4,end),end:(2,x),frozen:None};
+        s.set_bounds(&b);
+        s.frozen=Some(b.clone());
+        assert_eq!(s.text(),[expected;3].join("\r\n"));
+    }
+}
+
+#[test]
 fn reverse_selection_preserves_unicode_and_excludes_panel_padding(){
     let area=Rect::new(4,2,9,2);
     let mut b=ratatui::buffer::Buffer::empty(area);
     b.set_string(4,2,"a中文",Style::default());
     b.set_string(4,3,"b文c",Style::default());
-    let s=Selection{id:String::new(),area,anchor:(3,5),end:(2,6),frozen:Some(b)};
+    let s=Selection{bounds:area,click:false,id:String::new(),area,anchor:(3,5),end:(2,6),frozen:Some(b)};
     assert_eq!(s.text(),"中文\r\nb文");
 }
 

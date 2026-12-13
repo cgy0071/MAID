@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.7.1 - 2026-12-13
+
+- Click a writable conversation to type directly. Keyboard navigation still opens in read-only mode.
+- Use the mouse to close Codex sidebar tabs and drag to copy text within a single pane.
+- See newly registered projects and role changes across open workbenches without restarting.
+- Scan aligned project summaries and color-coded status labels in Search, Inbox and Tasks.
+
 ## v0.7.0 - 2026-12-13
 
 - Drag to select terminal text and press Ctrl+C to copy it, including Chinese characters.

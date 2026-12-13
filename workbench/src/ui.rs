@@ -197,6 +197,14 @@ impl App {
         }
         Ok(())
     }
+    fn enable_typing(&mut self,i:usize)->Result<()> {
+        let w=&self.wins[i];
+        if !self.typing && w.alive && w.external.is_none() && !w.output_unavailable {
+            self.host.acquire(&w.id)?;
+            self.typing=true;
+        }
+        Ok(())
+    }
     fn open_conversation(&mut self,i:usize){
         if self.window()!=Some(i){self.navigate(Node::Window(i));}
         self.page=Page::Conversation;
@@ -219,6 +227,16 @@ impl App {
     }
 }
 fn themed(enabled:bool,c:Color)->Style{if enabled{Style::default().fg(c)}else{Style::default()}}
+fn status_style(color:bool,status:&str)->Style {
+    themed(color,match status {
+        "Working"|"running"|"done"=>Color::Green,
+        "Idle"|"sent"=>Color::Cyan,
+        "Exited"=>Color::DarkGray,
+        "Error"|"failed"=>Color::LightRed,
+        "Occupied"|"Approval"|"Needs input"|"queued"|"Unknown"=>Color::Yellow,
+        _=>Color::Gray,
+    })
+}
 fn fit_label(text: &str, width: usize) -> String {
     let span = Span::raw(text);
     if span.width() <= width { return text.to_owned(); }
@@ -394,8 +412,8 @@ fn actions(page:&Page, node:Node, save:bool, typing:bool, can_enter:bool)->&'sta
             Node::AddProject=>&[("↑↓","Select"),("Enter","Add project"),("?","Help")],
             Node::Secretary if !can_enter=>&[("↑↓","Select"),("Enter","Setup"),("P","Project"),("?","Help")],
             Node::Secretary=>&[("↑↓","Select"),("Enter","Focus chat"),("S","Setup"),("?","Help")],
-            Node::Project(_) if can_enter=>&[("↑↓","Select"),("Enter","Focus chat"),("N","New chat"),("A","Resume / Link")],
-            Node::Project(_)=>&[("↑↓","Select"),("N","New chat"),("A","Resume / Link"),("Delete","Remove")],
+            Node::Project(_) if can_enter=>&[("↑↓","Select"),("Enter","Focus chat"),("N","New chat"),("A","Resume / Link"),("Alt+D","Changes")],
+            Node::Project(_)=>&[("↑↓","Select"),("N","New chat"),("A","Resume / Link"),("Delete","Remove"),("Alt+D","Changes")],
             Node::Window(_)=>&[("↑↓","Select"),("Enter","Focus chat"),("Alt+E","Role"),("Alt+T","Transfer"),("Delete","Close/unbind")],
         },
         Page::Conversation if typing && !can_enter=>&[("Ctrl+]","Release")],
@@ -738,20 +756,37 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             Node::Secretary=>{if w.is_some(){screen=true;}else{text.push("Secretary is not running.".into())}}
             Node::Project(p)=>{
                 let rows:Vec<_>=a.wins.iter().filter(|w|w.p==p && w.visible && !w.secretary).collect();
-                text.push(projects::friendly_path(&a.projects[p].1).display().to_string());
-                text.push(format!("{} conversations | {} running | Alt+D Changes",rows.len(),rows.iter().filter(|w|w.alive).count()));
-                if rows.is_empty(){text.push("No linked windows. A: saved chats / External: live windows.".into());}
+                let width=inside.width as usize;
+                let muted=themed(a.color,Color::Rgb(146,172,185));
+                let path=projects::friendly_path(&a.projects[p].1);
+                let live=rows.iter().filter(|w|w.alive).count();
                 let cap=inside.height.saturating_sub(6).max(1) as usize;
                 a.project_area=inside;
                 let off=a.scroll.min(rows.len().saturating_sub(cap));
+                let column=width.saturating_sub(14).max(width/2).min(42);
+                if inside.height>=3 {
+                    conversations.push(Line::styled(fit_label(&path.display().to_string(),width),muted));
+                    let count=if width<30 {format!("{} chats  ",rows.len())}
+                        else {format!("{} conversation{}    ",rows.len(),if rows.len()==1{""}else{"s"})};
+                    conversations.push(Line::from(vec![
+                        Span::styled(count,themed(a.color,Color::White).add_modifier(Modifier::BOLD)),
+                        Span::styled(format!("{live} running"),themed(a.color,if live>0{Color::Green}else{Color::Gray}))]));
+                }
+                if inside.height>=6 {
+                    conversations.push(Line::default());
+                    let header=fit_label("Client / Role",column);
+                    conversations.push(Line::styled(format!("{header:<column$}Status"),muted.add_modifier(Modifier::BOLD)));
+                    conversations.push(Line::styled("─".repeat(width),themed(a.color,Color::Rgb(61,88,101))));
+                }
+                if rows.is_empty(){conversations.push(Line::styled("No conversations yet",muted));}
                 for win in rows.iter().skip(off).take(cap) {
-                    let status = match center::status(a,win){"Unknown"=>"   running".into(),"Exited"=>"   ended".into(),other=>format!("   running / {other}")};
-                    let width = usize::from(inside.width).saturating_sub(status.len());
-                    let mut line = conversation_label(a.display_name(win),&win.role,None,width,a.color);
-                    line.spans.push(Span::raw(status));
+                    let status=match center::status(a,win){"Unknown" if win.alive=>"running",s=>s};
+                    let mut line=conversation_label(a.display_name(win),&win.role,None,column.saturating_sub(1),a.color);
+                    line.spans.push(Span::raw(" ".repeat(column.saturating_sub(line.width()))));
+                    line.spans.push(Span::styled(fit_label(status,width-column),status_style(a.color,status)));
                     conversations.push(line);
                 }
-                if rows.len()>cap { conversations.push(Line::from(format!("{}-{}/{}",off+1,(off+cap).min(rows.len()),rows.len()))); }
+                if rows.len()>cap { conversations.push(Line::styled(format!("{}-{}/{}",off+1,(off+cap).min(rows.len()),rows.len()),muted)); }
             },
             Node::Window(_)=>screen=true,
         }
@@ -1401,7 +1436,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             },
             code if (!a.typing && matches!(code,K::Enter|K::Char('i'))) || (k.modifiers.contains(Mod::CONTROL) && code==K::Char('g'))=>{
                 if a.typing{a.release_input()?;}
-                else if a.wins[i].alive && !a.wins[i].output_unavailable{a.host.acquire(&a.wins[i].id)?;a.typing=true;}
+                else {a.enable_typing(i)?;}
                 // Permission changes do not navigate terminal history.
                 a.note.clear();
             },
@@ -1463,8 +1498,20 @@ fn valid_dir(p:&Path)->Result<PathBuf>{ensure!(p.is_absolute() && p.is_dir(),"En
 fn sec_browse(dir:PathBuf,original:PathBuf,c:usize)->Result<Page>{let dir=valid_dir(&dir)?;let Page::Folder(_,_,rows)=folder(dir.clone())? else{unreachable!()};Ok(Page::SecBrowse(dir,0,rows,original,c))}
 fn drive_picker(original:PathBuf,c:usize)->Page{let roots=(b'A'..=b'Z').map(|v|PathBuf::from(format!("{}:/",v as char))).filter(|p|p.is_dir()).collect();Page::SecBrowse(PathBuf::new(),0,roots,original,c)}
 fn load_secretary(state:&Path,index:&Path,clients:&[String])->(PathBuf,usize){let data=std::fs::read(state.join("secretary.json")).ok().and_then(|v|serde_json::from_slice::<serde_json::Value>(&v).ok()).unwrap_or_default();let dir=data["cwd"].as_str().map(Path::new).map(Path::to_path_buf).unwrap_or_else(||recommended_dir(index));(dir,clients.iter().position(|c|Some(c.as_str())==data["client"].as_str()).unwrap_or(0))}
-enum Update{Pinned(String,usize,crate::host::Snapshot),ConnectionPending,HostOffline,HostRecovered(Host,Vec<Info>),HostUpgraded(Host),UpgradeBlockers(std::collections::BTreeMap<String, UpgradeBlocker>),Roster(Vec<Info>),Available(String),Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),ScreenUnavailable(String),Error(String)}
-fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Pinned(id,request,s)=>a.layout.snapshot(id,request,s),Update::HostUpgraded(host)=>{
+enum Update{Catalog(Vec<(String,PathBuf)>,Option<std::collections::HashMap<String,String>>),Pinned(String,usize,crate::host::Snapshot),ConnectionPending,HostOffline,HostRecovered(Host,Vec<Info>),HostUpgraded(Host),UpgradeBlockers(std::collections::BTreeMap<String, UpgradeBlocker>),Roster(Vec<Info>),Available(String),Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),ScreenUnavailable(String),Error(String)}
+fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Catalog(entries,roles)=>{
+    // Append only: open editors and selections reference project indices.
+    for (name,path) in entries {
+        if !a.projects.iter().any(|(n,p)|n.eq_ignore_ascii_case(&name)||p==&path){
+            a.projects.push((name,path));
+        }
+    }
+    if let Some(roles)=roles {
+        for w in &mut a.wins {
+            w.role=roles.get(&w.id).cloned().unwrap_or_default();
+        }
+    }
+},Update::Pinned(id,request,s)=>a.layout.snapshot(id,request,s),Update::HostUpgraded(host)=>{
     a.host=host;
     a.upgrade_blockers.clear();
     a.typing=false;
@@ -1624,7 +1671,10 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
     let peer=pinned.clone();
     let host_state=state.to_owned();
     let mut writer_live=host.connection_monitor();
+    let catalog_index=index.to_owned();
+    let catalog_db=db.to_owned();
     let snapshots=std::thread::spawn(move||{let mut last=Instant::now()-Duration::from_secs(5);let mut prev=None;
+        let mut prior_catalog=None;
         let mut unavailable=None;
         let mut reader=reader;
         let mut bounds=LegacyScrollBounds::default();
@@ -1660,6 +1710,13 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             continue;
         }
         if last.elapsed()>Duration::from_millis(350){
+            if let Ok(entries)=projects::load(&catalog_index){
+                let current=(entries,ledger::role_labels(&catalog_db).ok());
+                if prior_catalog.as_ref()!=Some(&current){
+                    if tx.send(Update::Catalog(current.0.clone(),current.1.clone())).is_err(){break}
+                    prior_catalog=Some(current);
+                }
+            }
             let roster=reader.list();
             if !reader.connected(){continue}
             let tasks=reader.tasks();
@@ -2955,6 +3012,60 @@ mod tests{
                 assert!(visible.contains(word),"{visible} should show {word}");
             }
             click(&mut a,Path::new("unused"),Click::Cancel).unwrap();assert!(matches!(a.page,Page::Home));
+        }
+    }
+    #[test]fn click_requests_input_but_drag_and_keyboard_focus_do_not(){
+        use event::MouseButton::Left;
+        use MouseEventKind::{Down,Drag,Up};
+        let mut a=test_app();
+        a.viewport=Rect::new(40,3,60,16);
+        let mouse=|kind,column|Event::Mouse(event::MouseEvent{kind,column,row:8,modifiers:Mod::NONE});
+        for e in [mouse(Down(Left),50),mouse(Drag(Left),53),mouse(Up(Left),50)] {
+            assert!(workspace::select_text(&mut a,&e));
+        }
+        assert!(matches!(a.page,Page::Home));
+        key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),Path::new("unused"),10).unwrap();
+        assert!(matches!(a.page,Page::Conversation) && !a.typing && a.note.is_empty());
+        for page in [Page::Home,Page::Conversation] {
+            a.page=page;
+            workspace::select_text(&mut a,&mouse(Down(Left),50));
+            workspace::select_text(&mut a,&mouse(Up(Left),50));
+            assert!(matches!(a.page,Page::Conversation) && !a.typing);
+            assert!(a.note.starts_with("Read only.")); // disconnected host refuses the lease
+        }
+    }
+    #[test]fn live_catalog_keeps_focus_and_resolves_late_roles(){
+        let mut a=test_app();
+        let entries=vec![("AWO".into(),PathBuf::from("awo")),a.projects[0].clone()];
+        let db=Path::new("missing-test.sqlite3");
+        for _ in 0..2 {
+            apply(&mut a,db,Update::Catalog(entries.clone(),None)).unwrap();
+        }
+        assert_eq!(a.projects.len(),2);
+        assert_eq!(a.projects[0].0,"alpha");
+        apply(&mut a,db,Update::Roster(vec!["test","new"].into_iter().enumerate().map(|(p,id)|Info{
+            id:id.into(),name:"codex".into(),cwd:["alpha","awo"][p].into(),kind:"codex".into(),
+            secretary:false,alive:true,receive_left:0,activity:String::new()
+        }).collect())).unwrap();
+        apply(&mut a,db,Update::Catalog(entries,Some([("new".into(),"Manager".into())].into()))).unwrap();
+        assert_eq!(a.wins[1].p,1);
+        assert_eq!(a.wins[1].role,"Manager");
+        assert!(matches!(a.selected,Node::Window(0)));
+    }
+    #[test]fn project_status_aligns_with_header_for_wide_roles(){
+        for width in [36,48,64,80,120] {
+            let mut a=test_app();
+            a.selected=Node::Project(0);
+            a.folded=true;
+            a.wins[0].role="中文复测".repeat(12);
+            a.hub.activity.insert(a.wins[0].id.clone(),"Idle".into());
+            let mut term=Terminal::new(TestBackend::new(width,24)).unwrap();
+            term.draw(|f|{draw(f,&mut a);}).unwrap();
+            let b=term.backend().buffer();
+            let x=(0..width).rev().find(|&x|b[(x,4)].symbol()=="S").unwrap();
+            assert_eq!(b[(x,6)].symbol(),"I");
+            assert_eq!(b[(x,6)].fg,Color::Cyan);
+            assert_eq!(b[(x,5)].symbol(),"─");
         }
     }
     #[test]fn project_enter_skips_hidden_conversations(){

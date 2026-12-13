@@ -135,6 +135,9 @@ pub(super) fn draw(f:&mut Frame,a:&mut App,r:Rect,foot:Rect){
     let title=["Search","Inbox","Tasks"][v.tab];
     let line=|y|Rect::new(r.x,y,r.width,1);
     if r.height>0{f.render_widget(Paragraph::new(format!("{title} ({}) > {}",rows.len(),v.query)).style(themed(a.color,Color::Cyan).add_modifier(Modifier::BOLD)),line(r.y));}
+    if r.height>1 {
+        f.render_widget(Paragraph::new("─".repeat(r.width as usize)).style(themed(a.color,Color::Rgb(61,88,101))),line(r.y+1));
+    }
     let detail=if v.tab!=0 && r.height>=9 {4} else {0};
     if detail>0{
         if let Some(row)=rows.get(v.selected){
@@ -147,7 +150,15 @@ pub(super) fn draw(f:&mut Frame,a:&mut App,r:Rect,foot:Rect){
     for (i,row) in rows.iter().enumerate().skip(start).take(cap){
         let rect=line(r.y+2+(i-start) as u16);
         let st=if i==v.selected{themed(a.color,Color::Cyan).add_modifier(Modifier::REVERSED)}else{Style::default()};
-        f.render_widget(Paragraph::new(fit_label(&row.label,r.width as usize)).style(st),rect);
+        let label=fit_label(&row.label,r.width as usize);
+        let content=match label.split_once(' '){
+            Some((state,_)) if i!=v.selected && !matches!(row.node,Some(Node::Project(_)))=>{
+                let state=if label.starts_with("Needs input | "){"Needs input"}else{state};
+                Line::from(vec![Span::styled(state,status_style(a.color,state)),Span::raw(&label[state.len()..])])
+            }
+            _=>Line::from(label.as_str()),
+        };
+        f.render_widget(Paragraph::new(content).style(st),rect);
         a.buttons.push((rect,Click::CenterRow(i)));
     }
     footer(f,foot,actions(&a.page,a.selected,false,false,false),a.color);

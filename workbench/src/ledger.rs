@@ -37,6 +37,14 @@ pub fn edit_fields(db: &Path, id: &str, expected: &Fields, next: &Fields) -> Res
     Ok(())
 }
 
+pub fn role_labels(db: &Path) -> Result<std::collections::HashMap<String,String>> {
+    let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    c.busy_timeout(std::time::Duration::ZERO)?;
+    let mut stmt = c.prepare("SELECT identity,value FROM notes WHERE field='role'")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn role(db: &Path, id: &str) -> Result<String> {
     if !db.try_exists()? { return Ok(String::new()); }
     let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
