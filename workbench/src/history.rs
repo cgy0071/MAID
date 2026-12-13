@@ -168,7 +168,16 @@ fn files_at(root: &Path, levels: usize) -> Result<Vec<(PathBuf, u64)>> {
 fn log_key(client: Client, log: &Path) -> Option<Key> {
     let stem = log.file_stem()?.to_str()?;
     let id = match client {
-        Client::Codex => stem.strip_prefix("rollout-").and_then(|s| s.get(s.len().checked_sub(36)?..))?,
+        Client::Codex => {
+            // Rotated Codex logs end in <thread UUID>_<segment UUID>.
+            // read_log still checks session_meta.id and the canonical project.
+            let suffix = stem.strip_prefix("rollout-")?;
+            let thread = match suffix.rsplit_once('_') {
+                Some((head, segment)) if uuid(segment) => head,
+                _ => suffix,
+            };
+            thread.get(thread.len().checked_sub(36)?..)?
+        },
         Client::Claude => stem,
         Client::Agy => return None,
     };
@@ -599,6 +608,25 @@ mod tests {
     const NEW: &str = "10000000-0000-0000-0000-000000000002";
     const OTHER: &str = "10000000-0000-0000-0000-000000000003";
     const AGY: &str = "10000000-0000-0000-0000-000000000004";
+
+    #[test]
+    fn rotated_codex_log_uses_thread_not_segment() -> Result<()> {
+        let f=Fixture::new()?;
+        let key=f.log(Client::Codex,OLD,&f.project,1,"planner")?;
+        let root=f.roots.log_root(Client::Codex).unwrap();
+        let path=root.join(key.log.unwrap());
+        let dest=path.with_file_name(format!("rollout-2026-01-01T00-00-00-{OLD}_{NEW}.jsonl"));
+        fs::rename(path,&dest)?;
+        let rows=scan_logs(&f.roots,Client::Codex,&f.project)?;
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0].key.id,OLD);
+        verify_identity_in(&f.roots,&rows[0].key,&f.project)?;
+        assert!(verify_identity_in(&f.roots,&rows[0].key,&f.other).is_err());
+        let mut wrong=rows[0].key.clone();
+        wrong.id=NEW.into();
+        assert!(verify_identity_in(&f.roots,&wrong,&f.project).is_err());
+        Ok(())
+    }
 
     #[test]
     fn readable_history_is_project_scoped_and_excludes_tool_events()->Result<()>{

@@ -7,6 +7,7 @@ use serde_json::Value;
 #[derive(Default)]
 pub(super) struct Hub {
     pub activity: HashMap<String,String>,
+    pub occupied:HashSet<String>,
     seen:HashSet<String>,
 }
 impl Hub {
@@ -32,6 +33,7 @@ pub(super) fn unread(a:&App,t:&Value)->bool{
 }
 pub(super) fn status<'a>(a:&'a App,w:&Win)->&'a str{
     if !w.alive{return "Exited"}
+    if a.hub.occupied.contains(&w.id){return "Occupied"}
     a.hub.activity.get(&w.id).filter(|s|!s.is_empty()).map_or("Unknown",String::as_str)
 }
 #[derive(Clone)]
@@ -47,14 +49,14 @@ impl View{
                     Node::Secretary=>{
                         if let Some(w)=a.wins.iter().rev().find(|w|w.secretary && w.alive){
                             let s=status(a,w);
-                            if tab==1 && !matches!(s,"Approval"|"Needs input"|"Error"){continue}
+                            if tab==1 && !matches!(s,"Occupied"|"Approval"|"Needs input"|"Error"){continue}
                             format!("{s} | Secretary {} {}",w.kind,w.role)
                         }else if tab==0{"Secretary".into()}else{continue}
                     },
                     Node::Window(i)=>{
                         let w=&a.wins[i];let s=status(a,w);
-                        if tab==1 && !matches!(s,"Approval"|"Needs input"|"Error"){continue}
-                        format!("{s} | {} / {} {} {}",a.projects[w.p].0,w.name,w.role,w.kind)
+                        if tab==1 && !matches!(s,"Occupied"|"Approval"|"Needs input"|"Error"){continue}
+                        format!("{s} | {} / {} {} {}",a.projects[w.p].0,a.display_name(w),w.role,w.kind)
                     }
                     _=>continue,
                 };
@@ -65,7 +67,7 @@ impl View{
             for t in &a.envelopes{
                 if tab==1 && !unread(a,t){continue}
                 let lookup=|field:&str|a.wins.iter().enumerate().find(|(_,w)|w.visible && t[field]==w.id);
-                let name=|field:&str|lookup(field).map_or_else(||"Closed".to_owned(),|(_,w)|if w.secretary{"Secretary".into()}else{format!("{} / {} {}",a.projects[w.p].0,w.name,w.role)});
+                let name=|field:&str|lookup(field).map_or_else(||"Closed".to_owned(),|(_,w)|if w.secretary{"Secretary".into()}else{format!("{} / {} {}",a.projects[w.p].0,a.display_name(w),w.role)});
                 let node=lookup("to").or_else(||lookup("from")).map(|(i,w)|if w.secretary{Node::Secretary}else{Node::Window(i)});
                 let note=["failure_reason","summary","target_hint"].iter().find_map(|k|t[*k].as_str().filter(|s|!s.is_empty())).unwrap_or("");
                 let label=format!("{} {} -> {}  {}",t["status"].as_str().unwrap_or("?"),name("from"),name("to"),note.replace(char::is_control," "));

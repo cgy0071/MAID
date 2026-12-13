@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.1 - 2026-12-13
+
+- Resize the terminal preview when the window grows and simplify conversation labels.
+- Show Occupied when Codex asks you to close another instance. MAID blocks task delivery until the chat is available. Close the original chat and press R in typing mode to retry.
+- Resolve Codex history files with two identifiers using the conversation ID in the log.
+
 ## v0.6.0 - 2026-12-12
 
 - Open project history with A. Read saved Codex and Claude messages with V, search with /, and pin or link with L. Reading does not require a Herdr terminal.

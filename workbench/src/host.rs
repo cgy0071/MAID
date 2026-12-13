@@ -370,6 +370,9 @@ fn startup_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
         None => rows,
     };
     let text = rows.iter().map(|row| clean_menu_row(row).to_ascii_lowercase()).collect::<Vec<_>>();
+    if kind == "codex" && crate::occupied::codex_lock(text.iter().map(String::as_str)) {
+        return Some("codex_occupied");
+    }
     let menu = |heading: fn(&str) -> bool, choices: &[&str]| {
         let Some(start) = text.iter().rposition(|row| heading(row)) else { return false; };
         let mut after = text[start + 1..].iter();
@@ -451,6 +454,7 @@ fn codex_startup_exit_reason(screen: &vt100::Screen) -> Option<&'static str> {
 fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
     let rows=visible_prompt_lines(screen,20);
     match prompt_hint(kind,&rows) {
+        Some("codex_occupied")=>return "Occupied",
         Some("approval_prompt")=>return "Approval",
         Some("model_error"|"agy_eligibility_failed"|"provider_certificate"|"missing_receipt_credential")=>return "Error",
         Some(_)=>return "Needs input",
@@ -465,6 +469,13 @@ fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
 fn activity_has_conservative_defaults(){
     let mut p=vt100::Parser::new(10,80,0);
     assert_eq!(activity_label("shell",p.screen()),"Unknown");
+    let mut locked=vt100::Parser::new(25,48,0);
+    locked.process(b"This conversation is open in another app\r\nClose it there and press R to continue here.\r\nr retry  f fork");
+    assert_eq!(activity_label("codex",locked.screen()),"Occupied");
+    assert!(client_blocks_submission("codex",locked.screen()));
+    assert!(!client_blocks_submission("shell",locked.screen()));
+    locked.process("\r\n\u{203a} Ask Codex to do anything".as_bytes());
+    assert_eq!(target_hint("codex",locked.screen()),None);
     p.process("\u{203a} Ask Codex to do anything".as_bytes());
     assert_eq!(activity_label("codex",p.screen()),"Idle");
     p.process(b"\r\nWorking (esc to interrupt)");
@@ -522,7 +533,7 @@ fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
 }
 pub(crate) fn client_blocks_submission(kind: &str, screen: &vt100::Screen) -> bool {
     matches!(target_hint(kind, screen),
-        Some("project_trust" | "update_available" | "approval_prompt" |
+        Some("codex_occupied" | "project_trust" | "update_available" | "approval_prompt" |
              "agy_eligibility_failed" | "agy_theme_setup" | "agy_data_consent"))
 }
 
@@ -953,7 +964,7 @@ impl Hub{
      if let Some(h)=hint {
          let waiting = matches!(h, "waiting_for_editor" | "waiting_for_prompt");
          if (t["status"] == "sent" && !waiting) ||
-             (t["status"] == "queued" && (waiting || matches!(h, "project_trust" | "update_available" |
+             (t["status"] == "queued" && (waiting || matches!(h, "codex_occupied" | "project_trust" | "update_available" |
                  "agy_eligibility_failed" | "approval_prompt" | "agy_theme_setup" | "agy_data_consent"))) {
              t["target_hint"] = json!(h);
          }
@@ -986,7 +997,7 @@ impl Hub{
      let p=e.session.parser.lock().map_err(|_|anyhow!("Target screen unavailable"))?;
      if let Some(h)=startup_hint(&e.info.kind, &visible_prompt_lines(p.screen(), 8)) {
          e.grant=None;
-         bail!("{}",if h=="update_available" {"Choose Skip in the Codex update menu, then allow the task."} else {"Review project trust in the target window, then allow the task."})
+         bail!("{}",if h=="codex_occupied" {crate::occupied::GUIDE} else if h=="update_available" {"Choose Skip in the Codex update menu, then allow the task."} else {"Review project trust in the target window, then allow the task."})
      }
  }
  ensure!(count==1 || supports_followup(&e.info.kind),"This client requires confirmation for each task");

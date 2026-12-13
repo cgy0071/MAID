@@ -211,7 +211,7 @@ pub(super) fn handle(a:&mut App,k:KeyEvent,page:usize)->Result<bool>{
         let src=v.source.as_ref().context("Open changes from a live project conversation.")?;
         ensure!(v.data.as_ref().is_some_and(|d|!d.patch.is_empty()),"No tracked changes to review.");
         let targets:Vec<_>=a.wins.iter().filter(|w|w.id!=*src && reviewer(a,&v.root,w))
-            .map(|w|(w.id.clone(),format!("{} {}",w.name,w.role))).collect();
+            .map(|w|(w.id.clone(),format!("{} {}",a.display_name(w),w.role))).collect();
         ensure!(!targets.is_empty(),"Start another AI conversation in this project first.");
         if let Page::Changes(v)=&mut a.page{v.mode=Mode::Reviewer(targets,0);a.note.clear();}
         return Ok(true)

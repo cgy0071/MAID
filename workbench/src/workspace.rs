@@ -85,7 +85,7 @@ pub(super) fn split(f:&mut Frame,a:&mut App,right:&mut Rect){
     a.layout.area=r;
     let w=&a.wins[i];
     let label=if w.secretary{"Secretary"}else{&a.projects[w.p].0};
-    let title=format!(" Pinned | {label} / {} {} | Read only ",w.name,w.role);
+    let title=format!(" Pinned | {label} / {} {} | Read only ",a.display_name(w),w.role);
     let block=panel(&title,a.color);
     let area=block.inner(r);
     f.render_widget(block,r);

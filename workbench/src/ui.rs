@@ -96,7 +96,7 @@ fn draft_key(a:&mut App,k:KeyEvent)->bool {
     };
     true
 }
-fn destination(a:&App,id:&str)->String{a.wins.iter().find(|w|w.id==id).map(|w|format!("{} / {}",if w.secretary{"Global"}else{&a.projects[w.p].0},w.name)).unwrap_or_else(||"No available window".into())}
+fn destination(a:&App,id:&str)->String{a.wins.iter().find(|w|w.id==id).map(|w|format!("{} / {}",if w.secretary{"Global"}else{&a.projects[w.p].0},a.caption(w))).unwrap_or_else(||"No available window".into())}
 // These rows are still on the live PTY screen; only this frontend has clipped
 // them. Pan through them before requesting older terminal history from the host.
 #[derive(Default)]
@@ -118,6 +118,27 @@ impl ViewportPan {
 }
 struct App { layout:workspace::Layout, hub:center::Hub, upgrade_blockers:std::collections::BTreeMap<String, UpgradeBlocker>, available:Option<String>, sidebar_width:Option<u16>, carets:[usize;5], picker_area:Rect, viewport:Rect, project_area:Rect, compact:bool, launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,auto_return:bool,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, cancel_focus:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, pan:ViewportPan, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
 impl App {
+    fn display_name<'a>(&self, w: &'a Win) -> &'a str {
+        fn stem(name: &str) -> &str {
+            match name.rsplit_once(" #") {
+                Some((base, n)) if !base.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
+                _ => name,
+            }
+        }
+        let base = stem(&w.name);
+        if base != w.name && self.wins.iter().any(|other|
+            other.visible && other.id != w.id && other.p == w.p && other.secretary == w.secretary
+            && stem(&other.name).eq_ignore_ascii_case(base)
+            && other.role.trim().eq_ignore_ascii_case(w.role.trim())
+        ) { &w.name } else { base }
+    }
+
+    fn caption(&self, w: &Win) -> String {
+        let name = self.display_name(w);
+        let role = w.role.trim();
+        if role.is_empty() { name.to_owned() } else { format!("{name} [{role}]") }
+    }
+
     fn tree(&self)->Vec<Node> {
         let mut v=vec![Node::Secretary];
         for p in 0..self.projects.len(){v.push(Node::Project(p));v.extend(self.wins.iter().enumerate().filter(|(_,w)|w.p==p && w.visible && !w.secretary).map(|(i,_)|Node::Window(i)));}
@@ -183,7 +204,7 @@ impl App {
         self.note.clear();
     }
     fn child_geometry(&self)->Option<(String,(u16,u16))>{
-        if !matches!(self.page,Page::Conversation){return None}
+        if !matches!(self.page,Page::Home | Page::Conversation){return None}
         let w=&self.wins[self.window()?];
         (w.alive && w.external.is_none() && !w.output_unavailable && !self.viewport.is_empty())
             .then(||(w.id.clone(),w.size))
@@ -263,7 +284,7 @@ fn conversation_label(name: &str, role: &str, project: Option<&str>, width: usiz
 fn target_label(a: &App, id: &str, width: usize) -> Option<Line<'static>> {
     let w = a.wins.iter().find(|w| w.id == id)?;
     let project = if w.secretary { Some("Global") } else { a.projects.get(w.p).map(|p| p.0.as_str()) };
-    Some(conversation_label(&w.name, &w.role, project, width, a.color))
+    Some(conversation_label(a.display_name(w), &w.role, project, width, a.color))
 }
 
 const SHELL_BG:Color=Color::Rgb(23,32,40);
@@ -582,14 +603,14 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     let w=&a.wins[i];
                     if w.alive {
                         let (icon,color)=match center::status(a,w){
-                            "Approval"|"Needs input"=>("  ! ",Color::Yellow),
+                            "Occupied"|"Approval"|"Needs input"=>("  ! ",Color::Yellow),
                             "Error"=>("  ! ",Color::Red),
                             "Idle"=>("  o ",Color::Cyan),
                             _=>("  ● ",Color::Green)
                         };
-                        (icon,w.name.as_str(),w.role.as_str(),color)
+                        (icon,a.display_name(w),w.role.as_str(),color)
                     }
-                    else { ("  - ",w.name.as_str(),w.role.as_str(),Color::DarkGray) }
+                    else { ("  - ",a.display_name(w),w.role.as_str(),Color::DarkGray) }
                 },
             };
             let target=matches!(&a.page,Page::Send(_,id,_,_) if match n{Node::Window(i)=>a.wins[i].id==*id,Node::Secretary=>a.wins.iter().any(|w|w.secretary && w.id==*id),_=>false});
@@ -616,12 +637,13 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         footer(f,foot,tree_actions(a),a.color);
         return (inner,shown)
     }
-    let w=a.window();let title=if matches!(a.page,Page::Center(_)){" MAID | Search / Inbox / Tasks ".into()}else{match a.selected{Node::AddProject=>" Add project ".into(),Node::Secretary=>" Secretary ".into(),Node::Project(p)=>format!(" {} ",a.projects[p].0),Node::Window(i)=>format!(" {} / {} ",a.projects[a.wins[i].p].0,a.wins[i].name)}};
+    let w=a.window();let title=if matches!(a.page,Page::Center(_)){" MAID | Search / Inbox / Tasks ".into()}else{match a.selected{Node::AddProject=>" Add project ".into(),Node::Secretary=>" Secretary ".into(),Node::Project(p)=>format!(" {} ",a.projects[p].0),Node::Window(i)=>format!(" {} / {} ",a.projects[a.wins[i].p].0,a.caption(&a.wins[i]))}};
     let live=w.is_some_and(|i|a.wins[i].alive);
     let external=w.is_some_and(|i|a.wins[i].external.is_some());
     let output_unavailable=w.is_some_and(|i|a.wins[i].output_unavailable);
     let editing=live && a.typing;
-    let badge=if external{"SAVED MESSAGES | READ ONLY"}else if output_unavailable{"OUTPUT UNAVAILABLE"}else if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
+    let occupied=w.is_some_and(|i|center::status(a,&a.wins[i])=="Occupied");
+    let badge=if occupied && full && editing{"OCCUPIED | R retry"}else if occupied && full{"OCCUPIED | Enter to type"}else if external{"SAVED MESSAGES | READ ONLY"}else if output_unavailable{"OUTPUT UNAVAILABLE"}else if editing{"LIVE · TYPING"}else if live{"LIVE · READ ONLY"}else{"ENDED · READ ONLY"};
     let heading=format!(" {badge} |{}",title);
     let accent=themed(a.color,if editing && !output_unavailable{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
     let b=if full{
@@ -686,7 +708,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         Page::Conversation=>screen=w.is_some(),
         Page::Home=>match a.selected{
             Node::AddProject=>text.extend(index_info(&a.index)),
-            Node::Secretary=>{if let Some(i)=w{text.push(format!("{} | {}",a.wins[i].name,center::status(a,&a.wins[i])));screen=true;}else{text.push("Secretary is not running.".into())}}
+            Node::Secretary=>{if let Some(i)=w{text.push(format!("{} | {}",a.caption(&a.wins[i]),center::status(a,&a.wins[i])));screen=true;}else{text.push("Secretary is not running.".into())}}
             Node::Project(p)=>{
                 let rows:Vec<_>=a.wins.iter().filter(|w|w.p==p && w.visible && !w.secretary).collect();
                 text.push(projects::friendly_path(&a.projects[p].1).display().to_string());
@@ -698,7 +720,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                 for win in rows.iter().skip(off).take(cap) {
                     let status = match center::status(a,win){"Unknown"=>"   running".into(),"Exited"=>"   ended".into(),other=>format!("   running / {other}")};
                     let width = usize::from(inside.width).saturating_sub(status.len());
-                    let mut line = conversation_label(&win.name,&win.role,None,width,a.color);
+                    let mut line = conversation_label(a.display_name(win),&win.role,None,width,a.color);
                     line.spans.push(Span::raw(status));
                     conversations.push(line);
                 }
@@ -727,6 +749,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             let label=if t["from"]==a.wins[i].id && t["status"]=="done" && t["auto"]==true{format!("Reply: {}",t["summary"].as_str().unwrap_or(""))}
             else{match t["status"].as_str(){
                 Some("queued") if t["submitting"]==true=>format!("Submitting to {}. No need to resend.",destination(a,t["to"].as_str().unwrap_or(""))),
+                Some("queued") if t["target_hint"]=="codex_occupied"=>format!("Queued for {}. {}",destination(a,t["to"].as_str().unwrap_or("")),crate::occupied::GUIDE),
                 Some("queued") if t["target_hint"]=="update_available"=>format!("Queued: choose Skip in the Codex update menu in {}, then choose Allow next task.",destination(a,t["to"].as_str().unwrap_or(""))),
                 Some(status @ ("queued" | "sent")) if t["target_hint"]=="agy_eligibility_failed"=>{
                     let dst=destination(a,t["to"].as_str().unwrap_or(""));
@@ -788,6 +811,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         let external=a.wins[i].external.is_some();
         let receive_left=a.wins[i].receive_left;
         for (label,action,rect) in toolbar(inside,external,a.wins[i].alive,receive_left!=0,a.waiting_receipt().is_some()){
+            if occupied && action==Click::Ready {continue}
             if external && full && action==Click::Open{continue}
             f.render_widget(Paragraph::new(label).style(themed(a.color,Color::Cyan)),rect);
             offset=rect.bottom()-inside.y;a.buttons.push((rect,action));
@@ -802,6 +826,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         }
     }
     if !full {
+        if occupied && screen {text.insert(0,crate::occupied::GUIDE.into());}
         if let Some(status)=receive_status.take(){text.insert(0,status);}
         if screen && output_unavailable{text.insert(0,"Terminal output unavailable. Showing the last frame.".into());}
     }
@@ -983,6 +1008,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         let win = &a.wins[i];
         ensure!(win.alive && win.external.is_none(), "Select a live, writable conversation");
         ensure!(!a.typing, "Press Ctrl+] to release input before allowing a task");
+        ensure!(center::status(a,win)!="Occupied","{}",crate::occupied::GUIDE);
         a.page = Page::ConfirmX(
             "Allow tasks into this window? The next queued task can run immediately. Only continue at an empty and idle prompt.".into(),
             false,
@@ -1108,6 +1134,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
                 let time=RECEIVE_MINUTES[choice.time];
                 a.page = back;
                 if allowed {
+                    ensure!(!a.wins.iter().any(|w|w.id==id && center::status(a,w)=="Occupied"),"{}",crate::occupied::GUIDE);
                     a.host.receive(&id,count,time)?;
                     let quota=if count==0{"unlimited tasks".into()}else{format!("{count} task(s)")};
                     let ends=if time==0{"until stopped".into()}else{format!("for {time} min")};
@@ -1314,7 +1341,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             K::Char('a'|'A') if a.project().is_some()=>{
                 open_native_history(a)?;
             },
-            K::Delete|K::Char('x'|'X')=>{if let Some(i)=w{a.page=Page::ConfirmX(if a.wins[i].external.is_some(){format!("Unbind {}? The external client remains open.",a.wins[i].name)}else{format!("Close {}? Its process will end.",a.wins[i].name)},false,ConfirmTarget::Conversation(a.wins[i].id.clone()));}else if let Some(p)=a.project(){a.page=Page::ConfirmX(format!("Remove {} from index? Files stay on disk.",a.projects[p].0),false,ConfirmTarget::Project(a.projects[p].0.clone(),a.projects[p].1.clone()));}},
+            K::Delete|K::Char('x'|'X')=>{if let Some(i)=w{a.page=Page::ConfirmX(if a.wins[i].external.is_some(){format!("Unbind {}? The external client remains open.",a.caption(&a.wins[i]))}else{format!("Close {}? Its process will end.",a.caption(&a.wins[i]))},false,ConfirmTarget::Conversation(a.wins[i].id.clone()));}else if let Some(p)=a.project(){a.page=Page::ConfirmX(format!("Remove {} from index? Files stay on disk.",a.projects[p].0),false,ConfirmTarget::Project(a.projects[p].0.clone(),a.projects[p].1.clone()));}},
 
             K::Char('s'|'S')=>a.secretary_setup(),
             K::Char('n'|'N') if a.project().is_some()=>a.page=Page::New(0),
@@ -1420,6 +1447,13 @@ fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Pinned(id,req
         }
         let mut p=vt100::Parser::new(s.rows.max(1),s.cols.max(1),0);
         p.process(&s.data);
+        // Older hosts report Unknown for this prompt. Only inspect live frames.
+        if s.scroll==0 && w.kind=="codex" {
+            let rows=p.screen().rows(0,s.cols).filter(|r|!r.trim().is_empty()).collect::<Vec<_>>();
+            if crate::occupied::codex_lock(rows[rows.len().saturating_sub(10)..].iter().map(String::as_str)){
+                a.hub.occupied.insert(id.clone());
+            }else{a.hub.occupied.remove(&id);}
+        }
         w.screen=Some(p);w.cursor_position=s.cursor_position;w.hide_cursor=s.hide_cursor;
         w.alternate_screen=s.alternate_screen;w.mouse_mode=s.mouse_mode;w.displayed_scroll=s.scroll;
     }}}
@@ -1666,14 +1700,22 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         // Follow the focused viewport, not the input toggle. While looking at
         // history, keep rendering the cached grid and do not resize the PTY.
         let desired=if a.layout.find.is_some(){observed_geometry.clone()}else{a.child_geometry()};
-        if view_owner.as_ref()!=desired.as_ref().map(|(id,_)|id){
+        if matches!(a.page,Page::Home) || view_owner.as_ref()!=desired.as_ref().map(|(id,_)|id){
             if let Some(id)=view_owner.take(){let _=a.host.release_view(&id);}
         }
         if observed_geometry!=desired{observed_geometry=desired.clone();settled_since=Instant::now();}
         if settled_since.elapsed()>=Duration::from_millis(350) && Instant::now()>=retry_resize && a.should_fit_child(){
             if let Some((id,(r,c)))=desired{
                 let ok=if a.host.view_resize{
-                    if a.host.fit_view(&id,r,c).unwrap_or(false){view_owner=Some(id);true}else{false}
+                    if a.host.fit_view(&id,r,c).unwrap_or(false){
+                        // A preview may grow the shared grid, but must not pin
+                        // its dimensions against another focused frontend.
+                        if matches!(a.page,Page::Home) {
+                            let _=a.host.release_view(&id);
+                            view_owner=None;
+                        } else {view_owner=Some(id);}
+                        true
+                    }else{false}
                 }else{a.host.resize(&id,r,c).is_ok()};
                 retry_resize=Instant::now()+Duration::from_millis(if ok{120}else{500});
             }
@@ -1929,6 +1971,24 @@ mod tests{
     }
     fn test_app()->App{App{layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,secretary:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
     #[test]
+    fn occupied_codex_blocks_grants_and_clears_on_live_prompt() {
+        let mut a=test_app();
+        a.wins[0].kind="codex".into();
+        let db=Path::new("unused");
+        let frame=|s:&str|Update::Screen("test".into(),0,crate::host::Snapshot{
+            data:s.as_bytes().to_vec(),rows:24,cols:90,scroll:0,generation:1,
+            hide_cursor:false,cursor_position:None,alternate_screen:false,mouse_mode:false,max_scroll:None
+        });
+        apply(&mut a,db,frame("This conversation is open in another app\r\nClose it there and press R to continue here.")).unwrap();
+        assert_eq!(center::status(&a,&a.wins[0]),"Occupied");
+        let mut t=Terminal::new(TestBackend::new(120,30)).unwrap();
+        t.draw(|f|{draw(f,&mut a);}).unwrap();
+        assert!(!a.buttons.iter().any(|(_,c)|*c==Click::Ready));
+        assert!(click(&mut a,db,Click::Ready).is_err());
+        apply(&mut a,db,frame("\u{203a} Ask Codex to do anything")).unwrap();
+        assert_ne!(center::status(&a,&a.wins[0]),"Occupied");
+    }
+    #[test]
     fn wheel_coordinates_route_tree_content_and_ignore_forms() {
         let mut a=test_app();
         a.viewport=Rect::new(35,6,60,15);
@@ -2181,11 +2241,14 @@ mod tests{
                     assert!(line.contains("resize-marker"), "{width}x{height}: {line}");
                 }
                 if width == 96 { assert_eq!(a.viewport, original); }
-                if !preview && width == 160 && a.wins[0].screen.as_ref().unwrap().screen().size() == (12, 38) {
+                if width == 160 && a.wins[0].screen.as_ref().unwrap().screen().size() == (12, 38) {
                     assert!(a.should_fit_child(), "a larger live view can fit its PTY");
+                    a.scroll=1;
+                    assert!(!a.should_fit_child(), "do not resize while reading history");
+                    a.scroll=0;
                     a.wins[0].screen.as_mut().unwrap().set_size(a.viewport.height, a.viewport.width);
                 }
-                if preview || width < 160 {
+                if width < 160 {
                     // With an already expanded grid, shrinking fits locally.
                     assert!(!a.should_fit_child());
                 }
@@ -2200,7 +2263,7 @@ mod tests{
         a.wins[0].screen=Some(vt100::Parser::new(16,46,0));
         let mut term=Terminal::new(TestBackend::new(48,20)).unwrap();
         term.draw(|f|{draw(f,&mut a);}).unwrap();
-        assert!(!a.should_fit_child(),"the tree preview must not resize a terminal");
+        assert!(!a.should_fit_child(),"a hidden preview must not resize a terminal");
         a.page=Page::Conversation;
         term.backend_mut().resize(140,36);
         term.draw(|f|{draw(f,&mut a);}).unwrap();
@@ -2594,6 +2657,23 @@ mod tests{
         }
     }
     #[test]
+    fn show_numbers_only_for_ambiguous_project_labels() {
+        let mut a = test_app();
+        a.wins[0].name="codex #8".into();
+        a.wins[0].role="Reviewer".into();
+        assert_eq!(a.caption(&a.wins[0]),"codex [Reviewer]");
+        let mut other=test_app().wins.remove(0);
+        other.name="codex #3".into();
+        other.id="second".into();
+        a.wins.push(other);
+        assert_eq!(a.caption(&a.wins[1]),"codex");
+        a.wins[1].role="Reviewer".into();
+        assert_eq!(a.caption(&a.wins[0]),"codex #8 [Reviewer]");
+        a.wins[1].visible=false;
+        assert_eq!(a.caption(&a.wins[0]),"codex [Reviewer]");
+    }
+
+    #[test]
     fn saved_role_appears_in_sidebar_project_summary_and_both_target_selectors() -> Result<()> {
         let scratch = std::env::temp_dir().join(format!("maid-role-badges-{}", std::process::id()));
         std::fs::create_dir(&scratch)?;
@@ -2622,12 +2702,12 @@ mod tests{
                 click(&mut a,&db,Click::Submit)?;
                 assert_eq!(ledger::role(&db,"target")?,role);
             }
-            let label=if role.is_empty() {"shell #2"} else {"shell #2 [Tester]"};
+            let label=if role.is_empty() {"shell"} else {"shell [Tester]"};
             for width in [48,64,80,120] {
                 let sidebar=draw_view(&mut a,Page::Home,Node::Window(1),width,false);
                 let left_width=if width<72 {width} else {panes(Rect::new(0,0,width,24),false,None).0.width};
                 let lines=texts(&sidebar,1,left_width-1);
-                let line=lines.iter().find(|l|l.contains("shell #2")).unwrap();
+                let line=lines.iter().find(|l|l.contains("shell") && !l.contains("#2")).unwrap();
                 assert!(line.contains(label),"{width}: {line}");
                 assert_eq!(line.contains("[Tester]"),!role.is_empty());
                 for (page,node) in [
@@ -2639,7 +2719,7 @@ mod tests{
                     let body=draw_view(&mut a,page,node,width,is_project);
                     let left=if width<72 {0} else {left_width};
                     let lines=texts(&body,left+1,width-1);
-                    let line=lines.iter().find(|l|l.contains("shell #2")).unwrap();
+                    let line=lines.iter().find(|l|l.contains("shell") && !l.contains("#2")).unwrap();
                     assert!(line.contains(label),"{width}: {line}");
                     assert_eq!(line.contains("[Tester]"),!role.is_empty());
                     assert!(!line.contains("unassigned"));

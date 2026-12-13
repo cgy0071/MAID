@@ -1,3 +1,4 @@
+mod occupied;
 mod update;
 mod upgrade;
 mod receipt_tool;
