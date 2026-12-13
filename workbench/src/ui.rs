@@ -45,7 +45,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -699,7 +699,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let mut text=Vec::new(); let mut conversations=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. V reads saved messages; L pins them. Enter resumes. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Esc returns focus to Projects. Q quits from home."].map(String::from));},
+        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. V reads saved messages; L pins them. Enter resumes. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: send a task to another window. Select a target in the tree, then confirm Send.","Allow next task: choose a count and time limit at an empty prompt. Stop receiving cancels future delivery.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Typing: Esc and shortcuts go to the client. Ctrl+] returns to read only, then Esc returns to Projects. Q quits from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -931,8 +931,36 @@ fn wheel(a:&mut App,sidebar:Rect,m:event::MouseEvent)->Result<()>{
     Ok(())
 }
 fn send_key(k:KeyEvent)->Option<Vec<u8>>{
-    let bytes=match k.code{K::Char(c) if k.modifiers.contains(Mod::CONTROL) && c.is_ascii_alphabetic()=>vec![(c.to_ascii_uppercase() as u8)-b'@'],
-        K::Char(c)=>c.to_string().into_bytes(),K::Enter=>vec![13],K::Backspace=>vec![127],K::Tab=>vec![9],K::Up=>b"\x1b[A".to_vec(),K::Down=>b"\x1b[B".to_vec(),K::Left=>b"\x1b[D".to_vec(),K::Right=>b"\x1b[C".to_vec(),K::Home=>b"\x1b[H".to_vec(),K::End=>b"\x1b[F".to_vec(),K::Delete=>b"\x1b[3~".to_vec(),_=>return None};Some(bytes)
+    let shift=k.modifiers.contains(Mod::SHIFT);
+    let alt=k.modifiers.contains(Mod::ALT);
+    let ctrl=k.modifiers.contains(Mod::CONTROL);
+    let m=1+u8::from(shift)+2*u8::from(alt)+4*u8::from(ctrl);
+    let seq=|suffix:char| if m==1 {format!("\x1b[{suffix}")} else {format!("\x1b[1;{m}{suffix}")};
+    let tilde=|n:u8| if m==1 {format!("\x1b[{n}~")} else {format!("\x1b[{n};{m}~")};
+    let value=match k.code {
+        K::Left=>seq('D'), K::Right=>seq('C'), K::Up=>seq('A'), K::Down=>seq('B'),
+        K::Home=>seq('H'), K::End=>seq('F'), K::Insert=>tilde(2), K::Delete=>tilde(3),
+        K::PageUp=>tilde(5), K::PageDown=>tilde(6),
+        K::F(n @ 1..=4)=>{let c=(b'P'+n-1) as char;if m==1{format!("\x1bO{c}")}else{seq(c)}},
+        K::F(n @ 5..=12)=>tilde([15,17,18,19,20,21,23,24][usize::from(n-5)]),
+        K::BackTab=>"\x1b[Z".into(), K::Tab if shift=>"\x1b[Z".into(),
+        _=>{
+            let c=match k.code {
+                K::Char(' ') if ctrl=>'\0',
+                K::Char(c) if ctrl && ('@'..='_').contains(&c.to_ascii_uppercase())=>((c.to_ascii_uppercase() as u8)&31) as char,
+                K::Char(c)=>c,K::Esc=>'\x1b',K::Enter=>'\r',K::Tab=>'\t',
+                K::Backspace=>if ctrl{'\x08'}else{'\x7f'},_=>return None
+            };
+            if alt && !(ctrl && !c.is_control()){format!("\x1b{c}")}else{c.to_string()}
+        }
+    };
+    Some(value.into_bytes())
+}
+#[test]
+fn client_keys_keep_modifiers(){
+    for (code,mods,expected) in [(K::Left,Mod::SHIFT,"\x1b[1;2D"),(K::Right,Mod::CONTROL|Mod::SHIFT,"\x1b[1;6C"),(K::Char('e'),Mod::ALT,"\x1be"),(K::Char('b'),Mod::CONTROL,"\x02"),(K::Esc,Mod::NONE,"\x1b"),(K::PageUp,Mod::NONE,"\x1b[5~")]{
+        assert_eq!(send_key(KeyEvent::new(code,mods)).unwrap(),expected.as_bytes());
+    }
 }
 fn step(i:usize,n:usize,k:K)->usize {
     if n==0{return 0} match k{K::Left|K::Up|K::BackTab=>(i+n-1)%n,_=>(i+1)%n}
@@ -997,6 +1025,13 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
     }
     a.cancel_focus=false;
     if action==Click::Cancel {key(a,KeyEvent::new(K::Esc,Mod::NONE),db,1)?;return Ok(())}
+    if action==Click::OtherFolder {
+        if let Page::Setup(dir,c,_)=&a.page {
+            a.save_focus=false;
+            a.page=sec_browse(if dir.is_dir(){dir.clone()}else{a.index.parent().unwrap_or(dir).to_owned()},dir.clone(),*c)?;
+        }
+        return Ok(())
+    }
     if let Click::Field(i)=action{
         a.save_focus=false;
         match &mut a.page{Page::Setup(_,_,b)|Page::TransferNew(_,_,b,_)=>*b=i==1,Page::Edit(_,j)=>*j=i,_=>{}}
@@ -1035,6 +1070,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         if a.typing{let i=a.window().context("No active conversation")?;a.host.release(&a.wins[i].id)?;a.typing=false;}
         a.folded=false;a.page=Page::Home;
     }
+    if action==Click::SendTask && a.typing {a.release_input()?;}
     let code=match action{Click::Cancel=>K::Esc,Click::Role=>K::Char('e'),Click::Transfer=>K::Char('t'),Click::Close=>K::Delete,Click::SendTask=>K::Char('k'),_=>K::Enter};
     key(a,KeyEvent::new(code,if matches!(action,Click::Role|Click::Transfer){Mod::ALT}else if action==Click::SendTask{Mod::CONTROL}else{Mod::NONE}),db,1)?;Ok(())
 }
@@ -1049,6 +1085,25 @@ fn open_native_history(a:&mut App)->Result<()> {
 }
 
 fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
+    if a.typing && matches!(a.page,Page::Conversation) && a.layout.find.is_none() {
+        if k.kind==KeyEventKind::Release{return Ok(true)}
+        if k.code==K::Char(']') && k.modifiers==Mod::CONTROL {
+            a.release_input()?;
+            a.note.clear();
+        } else if let Some(i)=a.window(){
+            let w=&a.wins[i];
+            if w.alive && !w.output_unavailable && w.external.is_none(){
+                if let Some(bytes)=send_key(k){
+                    if let Err(err)=a.host.input(&w.id,&bytes){
+                        if k.code==K::Esc {let _=a.release_input();a.page=Page::Home;}
+                        return Err(err)
+                    }
+                    a.scroll_to_live()
+                }
+            }
+        }
+        return Ok(true)
+    }
     if k.kind==KeyEventKind::Release || (k.kind==KeyEventKind::Repeat && matches!(k.code,K::Enter|K::Delete)){return Ok(true)}
     if matches!(a.page,Page::Home|Page::Setup(..)|Page::Folder(..)|Page::SecBrowse(..)|Page::Conversation){a.carets=[usize::MAX;5];}
     if workspace::handle(a,k,page)?{return Ok(true)}
@@ -1661,7 +1716,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 Err(_)=>{}
             }
         }else{prev=None}
-        std::thread::park_timeout(Duration::from_millis(75));}});
+        std::thread::park_timeout(Duration::from_millis(if prev.is_some(){24}else{75}));}});
     let mut retry_resize=Instant::now();let mut view_owner:Option<String>=None;let mut observed_geometry:Option<(String,(u16,u16))>=None;let mut settled_since=Instant::now();let mut a=App{layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],auto_return:true,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
 
     if a.hub.load(&a.state).is_err(){a.note="Read markers unavailable. Tasks are unchanged.".into()}
@@ -1683,7 +1738,12 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         }
         dirty|=changes::poll(&mut a);
         if let Some(find)=&mut a.layout.find{dirty|=find.poll();}
-        refresh_layout(&mut term,&mut a,&mut drawn,&mut hit,dirty)?;
+        if dirty || term.size()?!=drawn {
+            crossterm::queue!(term.backend_mut(),BeginSynchronizedUpdate)?;
+            let result=refresh_layout(&mut term,&mut a,&mut drawn,&mut hit,true);
+            execute!(term.backend_mut(),EndSynchronizedUpdate)?;
+            result?;
+        }
         *pinned.lock().unwrap()=a.layout.pinned.clone().filter(|_|!a.layout.area.is_empty()).map(|id|(id,a.layout.offset));
         dirty=false;
         let selection=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
@@ -2327,6 +2387,21 @@ mod tests{
         assert_eq!((a.pan.offset,a.scroll),(4,2));
         wheel(&mut a,Rect::default(),down).unwrap();
         assert_eq!((a.pan.offset,a.scroll),(3,0));
+    }
+    #[test]
+    fn atomic_gradient_frame_and_other_folder(){
+        let mut parser=vt100::Parser::new(4,20,0);
+        parser.process(b"\x1b[?2026h\x1b[2J");
+        assert!(parser.screen().updating());
+        parser.process(b"\x1b[38;2;1;2;3mA\x1b[38;2;4;5;6mB\x1b[?2026l");
+        assert!(!parser.screen().updating());
+        let mut reader=vt100::Parser::new(4,20,0);
+        reader.process(&parser.screen().contents_formatted());
+        assert_eq!(reader.screen().cell(0,1).unwrap().fgcolor(),vt100::Color::Rgb(4,5,6));
+        let mut a=test_app();
+        a.page=Page::Setup(std::env::temp_dir(),0,true);
+        click(&mut a,Path::new("unused"),Click::OtherFolder).unwrap();
+        assert!(matches!(a.page,Page::SecBrowse(..)));
     }
     #[test]
     fn escape_returns_to_the_tree_even_if_the_input_lease_connection_failed(){

@@ -100,7 +100,8 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
         }
         Page::Setup(dir,c,client)=>{
             let i=remember_folder(&mut a.folder_choices,dir);
-            b.value(if i==0{"Working folder (recommended)"}else{"Working folder"},&format!("< {} > ({}/{})",dir.display(),i+1,a.folder_choices.len()),editing && !client,Some(Click::Field(0)));b.gap();
+            b.value(if i==0{"Working folder (recommended)"}else{"Working folder"},&format!("< {} > ({}/{})",dir.display(),i+1,a.folder_choices.len()),editing && !client,Some(Click::Field(0)));
+            b.chips(&[("[Other folder...]",Click::OtherFolder,false)]);b.gap();
             b.value("Client",&choices(&a.clients,*c),editing && *client,Some(Click::Field(1)));
             ("Secretary setup","Save",a.save_focus)
         }

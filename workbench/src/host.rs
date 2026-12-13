@@ -139,6 +139,21 @@ impl UpgradeBlocker {
     }
 }
 
+const BRIEF:&str="?? MAID ??????????????????????????????????????????????????????????????????????????????????????????????????";
+fn secretary_args(kind:&str)->&'static [&'static str]{
+    match kind{
+        "agy"=>&["--prompt-interactive",BRIEF],
+        "codex"|"claude"|"pi"=>&[BRIEF],
+        "opencode"=>&["--prompt",BRIEF],
+        _=>&[],
+    }
+}
+#[test]
+fn secretary_brief_is_interactive(){
+    assert_eq!(secretary_args("agy"),["--prompt-interactive",BRIEF]);
+    assert_eq!(secretary_args("codex"),[BRIEF]);
+    assert!(secretary_args("shell").is_empty());
+}
 fn snapshot_at(parser:&mut vt100::Parser, requested:usize, generation:u64)->Snapshot{
     parser.set_scrollback(4000);
     let max_scroll=parser.screen().scrollback();
@@ -783,7 +798,7 @@ impl Hub{
     let session = Session::spawn_with_args(Path::new(&info.cwd), &info.kind, rows, cols, color,
         &[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),
           ("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],
-        args.as_ref().map_or(&[][..], |a| a.as_slice()))?;
+        args.as_ref().map_or_else(|| if info.secretary {secretary_args(&info.kind)} else {&[][..]}, |a| a.as_slice()))?;
     let grant = (info.kind=="shell").then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
     Ok(Entry { grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None })
  }
@@ -1072,6 +1087,7 @@ impl Hub{
     Ok(json!(lines))
  }
  "snapshot"=>{let mut p=e.session.parser.lock().map_err(|_|anyhow!(TERMINAL_UNAVAILABLE))?;
+ ensure!(!p.screen().updating(),"Frame in progress");
  let s=snapshot_at(&mut p,v["scroll"].as_u64().unwrap_or(0).min(4000) as usize,e.session.generation.load(Ordering::Relaxed));Ok(json!(s))}
  "wheel"=>{
     ensure!(e.writer==Some(conn),"Read only");

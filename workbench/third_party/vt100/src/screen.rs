@@ -73,6 +73,7 @@ pub struct Screen {
     icon_name: String,
 
     modes: u8,
+    sync_start: Option<std::time::Instant>,
     mouse_protocol_mode: MouseProtocolMode,
     mouse_protocol_encoding: MouseProtocolEncoding,
 
@@ -83,6 +84,10 @@ pub struct Screen {
 }
 
 impl Screen {
+    pub fn updating(&self) -> bool {
+        self.sync_start.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(150))
+    }
+
     pub(crate) fn new(
         size: crate::grid::Size,
         scrollback_len: usize,
@@ -100,6 +105,7 @@ impl Screen {
             icon_name: String::default(),
 
             modes: 0,
+            sync_start: None,
             mouse_protocol_mode: MouseProtocolMode::default(),
             mouse_protocol_encoding: MouseProtocolEncoding::default(),
 
@@ -1298,6 +1304,7 @@ impl Screen {
                 &[1006] => {
                     self.set_mouse_encoding(MouseProtocolEncoding::Sgr);
                 }
+                &[2026] => { self.sync_start.get_or_insert_with(std::time::Instant::now); }
                 &[1049] => {
                     self.decsc();
                     self.alternate_grid.clear();
@@ -1358,6 +1365,7 @@ impl Screen {
                 &[1006] => {
                     self.clear_mouse_encoding(MouseProtocolEncoding::Sgr);
                 }
+                &[2026] => self.sync_start = None,
                 &[1049] => {
                     self.exit_alternate_grid();
                     self.decrc();
