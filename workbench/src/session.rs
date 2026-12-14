@@ -316,6 +316,14 @@ fn quit_fixture() -> Result<()> {
     out.flush()?;
     let mut key=[0];
     std::io::stdin().read_exact(&mut key)?;
+    if key==[b'v'] && std::env::var_os("MAID_TEST_INTERRUPT").is_some(){
+        let mut rest=[0;8];
+        std::io::stdin().read_exact(&mut rest)?;
+        ensure!(&rest==b"erified\r","Unexpected delivery");
+        write!(out,"\r\nMESSAGE_RECEIVED\r\n")?;
+        out.flush()?;
+        std::io::stdin().read_exact(&mut key)?;
+    }
     ensure!(key == [4] || (key==[3] && std::env::var_os("MAID_TEST_INTERRUPT").is_some()), "A graceful upgrade must send exactly the native quit key");
     crossterm::terminal::disable_raw_mode()?;
     Ok(())

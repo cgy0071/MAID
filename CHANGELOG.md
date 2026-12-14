@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.11.2 - 2026-12-15
+
+- In a fresh recovery shell for a bound chat, entering the original resume command first restores MAID management and keeps the window's role and input lease. Bare `codex resume` reopens the bound chat without a picker. Other IDs remain unmanaged.
+- Updated both secretary guides with recovery steps for clients already running inside a shell.
+
 ## v0.11.1 - 2026-12-14
 
 - When Ctrl+C exits the client, MAID opens a project shell. Restart resumes a bound conversation. New chat starts fresh while retaining role, task and handoff. Finish any shell work and type exit before restarting.

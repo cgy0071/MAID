@@ -4,6 +4,8 @@
 
 Ctrl+C goes to the active client. If it exits, the window opens a project shell in read-only mode. Click Restart for a bound chat. New chat keeps the role, task and handoff but starts a fresh conversation. After typing in the shell, finish your work and type exit before restarting. During host upgrades leave exited windows intact.
 
+In a fresh recovery shell for a bound Codex chat, the first command `codex resume` reopens the original chat without a picker. You can also specify its original ID. For Claude or AGY use `claude --resume <original-id>` or `agy --conversation <original-id>`. Other IDs, commands after changing directories and already running nested clients remain unmanaged. If the title still says Shell, save work, quit the nested client, type `exit` in the shell and click Restart. Verify the client title and release typing before dispatching work.
+
 ## Check the workspace
 
 Ask the secretary which windows have queued tasks or who holds input. In PowerShell inside the secretary session, run

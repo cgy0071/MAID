@@ -1776,7 +1776,12 @@ fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Catalog(entri
             if items.iter().any(|row|row.id==w.id && row.kind!=w.kind && row.kind.starts_with("recovery-")){
                 a.typing=false;
                 a.scroll_to_live();
-                a.note="Client exited. Shell ready. Enter to type or click the restart action.".into();
+                a.note=if items.iter().any(|row|row.id==a.wins[i].id && row.kind=="recovery-resume-codex"){
+                    "Shell ready. Restart or type codex resume first to reopen this chat."
+                }else{"Client exited. Shell ready. Enter to type or click the restart action."}.into();
+            }else if w.kind.starts_with("recovery-") && items.iter().any(|row|row.id==w.id && row.alive && !row.kind.starts_with("recovery-")){
+                a.scroll_to_live();
+                a.note="Client restarted. MAID management restored.".into();
             }
         }
         // Only leave a live input session once. Reading its final output later

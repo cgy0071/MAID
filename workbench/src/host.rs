@@ -49,7 +49,32 @@ fn set_policy(db:&rusqlite::Connection,e:&mut Entry,policy:Policy)->Result<()>{
 
 #[path="bridge.rs"]
 pub(crate) mod bridge;
-struct Entry{interrupt:Option<Instant>,grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit,resume_claim:Option<pipe::ResumeClaim>,delivery:Option<TrackedDelivery>,exit_frame:Option<u64>}
+struct Entry{first_line:Option<String>,interrupt:Option<Instant>,grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit,resume_claim:Option<pipe::ResumeClaim>,delivery:Option<TrackedDelivery>,exit_frame:Option<u64>}
+
+// Only a fresh recovery shell has a known cwd and an empty command line.
+fn bound_resume(line:&mut Option<String>, key:&crate::history::Key, bytes:&[u8])->bool {
+    let Some(mut text)=line.take() else{return false};
+    for (i,&b) in bytes.iter().enumerate() {
+        match b {
+            b'\r' if i+1==bytes.len() => {
+                let Ok([flag,id])=key.client.args(&key.id) else{return false};
+                let mut words=text.split_ascii_whitespace();
+                let name=key.client.kind();
+                if !words.next().is_some_and(|w|w.eq_ignore_ascii_case(name) || w.eq_ignore_ascii_case(&format!("{name}.exe")))
+                    || words.next()!=Some(flag){return false}
+                return match words.next(){
+                    None=>name=="codex",
+                    Some(arg)=>arg==id && words.next().is_none()
+                }
+            }
+            8|127 if !text.is_empty()=>{text.pop();}
+            b' '..=b'~' if text.len()<128=>text.push(b as char),
+            _=>return false,
+        }
+    }
+    *line=Some(text);
+    false
+}
 
 struct TrackedDelivery{task:String,ack:std::sync::mpsc::Receiver<Submission>,result:Option<Submission>}
 impl Entry{
@@ -844,14 +869,14 @@ impl Hub{
     #[cfg(test)]
     if history.is_some() && std::env::var_os("MAID_TEST_RESUME_SHELL").is_some() {
         let session = Session::spawn(Path::new(&info.cwd), rows, cols)?;
-        return Ok(Entry { grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,interrupt:None });
+        return Ok(Entry { grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,first_line:None,interrupt:None });
     }
     let session = Session::spawn_with_args(Path::new(&info.cwd), &info.kind, rows, cols, color,
         &[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),
           ("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],
         args.as_ref().map_or_else(|| if info.secretary {secretary_args(&info.kind)} else {&[][..]}, |a| a.as_slice()))?;
     let grant = (info.kind=="shell" && info.policy==Policy::Automatic).then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
-    Ok(Entry { grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,interrupt:None })
+    Ok(Entry { grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,first_line:None,interrupt:None })
  }
  fn release_exited_resume_claims(&mut self){
     for entry in self.entries.values_mut(){
@@ -941,6 +966,7 @@ impl Hub{
         let Ok((rows,cols))=entry.session.parser.lock().map(|p|p.screen().size()) else{continue};
         let Ok(shell)=Session::spawn(Path::new(&entry.info.cwd),rows,cols) else{continue};
         entry.session=shell;
+        entry.first_line=entry.history.as_ref().map(|_|String::new());
         entry.token.clear();
         entry.grant=None;
         entry.resume_claim=None;
@@ -1275,6 +1301,18 @@ impl Hub{
     ensure!(e.writer==Some(conn),"Read only");
     let b:Vec<u8>=serde_json::from_value(v["bytes"].clone())?;
     ensure!(b.len()<=65536,"Input too large");
+    if e.info.kind.starts_with("recovery-resume-") && e.history.as_ref().is_some_and(|key|
+        e.info.kind==format!("recovery-resume-{}",key.client.kind()) && bound_resume(&mut e.first_line,key,&b)){
+        // Consume Enter before CMD launches a nested client. Restart validates
+        // the project and claims the original chat with a fresh receipt channel.
+        let id=e.info.id.clone();
+        e.quit.touched=false;
+        let result=self.restart_client(conn,&id,false);
+        let current=self.entries.get_mut(&id).context("Window unavailable")?;
+        if result.is_err(){current.quit.touched=true;}
+        else{current.writer=Some(conn);}
+        return result;
+    }
     let approval_key = matches!(b.as_slice(), b"\r" | b"\x1b[A" | b"\x1b[B" | b"1" | b"2" | b"3");
     let reviewing = approval_key && e.info.kind=="codex" &&
         e.grant.as_ref().is_some_and(|g|g.explicit && g.sent.is_some()) &&
@@ -2555,6 +2593,16 @@ mod tests {
     assert!(server_a.0.wait()?.success() && server_b.0.wait()?.success());
     Ok(())
  }
+ #[test]
+ fn manual_resume_requires_bound_identity(){
+    let key=crate::history::Key{client:crate::history::Client::Codex,id:"22000000-0000-0000-0000-000000000042".into(),log:None};
+    assert!(bound_resume(&mut Some(String::new()),&key,format!("codex resume {}\r",key.id).as_bytes()));
+    for line in ["codex resume 22000000-0000-0000-0000-000000000043\r","claude --resume\r","codex resume --last\r","cd ..\rcodex resume\r","codex resume & echo hello\r"]{
+        let mut first=Some(String::new());
+        assert!(!bound_resume(&mut first,&key,line.as_bytes()));
+        assert!(!bound_resume(&mut first,&key,b"codex resume\r"));
+    }
+ }
  #[cfg(windows)]
  #[test]
  fn interrupted_client_returns_to_shell_then_resumes_same_role()->Result<()>{
@@ -2594,6 +2642,18 @@ mod tests {
     assert!(h.queue(&src.id,&w.id,"echo NEVER",false).is_err());
     h.restart_client(&w.id)?;
     wait("Ask Codex")?;
+    h.acquire(&w.id)?;
+    h.input(&w.id,&[3])?;
+    wait("MAID local shell ready")?;
+    h.acquire(&w.id)?;
+    h.input(&w.id,b"codex res")?;
+    h.input(&w.id,b"ume\r")?;
+    wait("Ask Codex")?;
+    assert!(h.list()?.iter().any(|item|item.id==w.id && item.kind=="codex"));
+    h.release(&w.id)?;
+    h.policy(&w.id,Policy::Automatic)?;
+    h.rpc(json!({"op":"dispatch","from":src.id,"to":w.id,"mode":"message","body":"verified"}))?;
+    wait("MESSAGE_RECEIVED")?;
     h.acquire(&w.id)?;
     h.input(&w.id,&[3])?;
     wait("MAID local shell ready")?;
@@ -2938,7 +2998,7 @@ mod tests {
     session.input(if cfg!(windows){b"exit\r"}else{b"exit\n"})?;
     let info=Info{id:"dead-lease".into(),cwd:state.to_string_lossy().into_owned(),kind:"codex".into(),name:"Codex".into(),secretary:false,alive:false,receive_left:0,policy:Default::default(),activity:String::new()};
     let mut hub=Hub{db:Some(db),..Default::default()};
-    hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default(),resume_claim:None,delivery:None,exit_frame:None,interrupt:None});
+    hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default(),resume_claim:None,delivery:None,exit_frame:None,first_line:None,interrupt:None});
     let deadline=Instant::now()+Duration::from_secs(2);
     while hub.entries["dead-lease"].session.alive() && Instant::now()<deadline {thread::sleep(Duration::from_millis(10));}
     assert!(!hub.entries["dead-lease"].session.alive());
