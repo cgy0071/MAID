@@ -1757,6 +1757,24 @@ fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Catalog(entri
     a.note=if lost{"Background host reconnected. The previous conversation is no longer running. Check Resume."}
         else{"Background host reconnected. Check the conversation or task before retrying an interrupted action."}.into();
 },Update::ConnectionPending=>{},Update::UpgradeBlockers(blockers)=>a.upgrade_blockers=blockers,Update::Roster(items)=>{
+        // Only leave a live input session once. Reading its final output later
+        // must not bounce the user back to the tree on every roster poll.
+        let exited = a.typing && matches!(a.page,Page::Conversation) && a.window().is_some_and(|i|{
+            let w=&a.wins[i];
+            w.alive && w.external.is_none() && items.iter().any(|row|row.id==w.id && !row.alive)
+        });
+        if exited {
+            // The old secretary ID is still available before applying the roster.
+            let _ = a.release_input();
+            a.navigate(a.selected);
+            a.folded=false;
+            a.page=Page::Home;
+            a.note=if a.host.skew {
+                "Exited. Select next window. Avoid Close."
+            } else {
+                "Exited. Select another window or A to resume."
+            }.into();
+        }
         for w in &mut a.wins {
             if w.external.is_none() && !items.iter().any(|row|row.id==w.id) {
                 w.alive=false;
@@ -2185,6 +2203,32 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
 #[cfg(test)]
 mod tests{
     use super::*;use ratatui::backend::TestBackend;
+    #[test]
+    fn client_exit_returns_typing_focus_once() {
+        for secretary in [false,true] {
+            let mut a=test_app();
+            a.wins[0].secretary=secretary;
+            a.wins[0].body="last output".into();
+            if secretary {a.selected=Node::Secretary;}
+            a.page=Page::Conversation;
+            a.typing=true;
+            a.folded=true;
+            let ended=||Update::Roster(vec![Info{
+                id:"test".into(),name:"Shell".into(),cwd:"alpha".into(),
+                kind:"shell".into(),secretary,alive:false,receive_left:0,
+                policy:Default::default(),activity:String::new(),
+            }]);
+            apply(&mut a,Path::new("unused"),ended()).unwrap();
+            assert!(!a.typing && !a.folded && matches!(a.page,Page::Home));
+            assert!(a.note.contains("Exited"));
+            assert_eq!(a.wins[0].body,"last output");
+            if !secretary {
+                a.page=Page::Conversation;
+                apply(&mut a,Path::new("unused"),ended()).unwrap();
+                assert!(matches!(a.page,Page::Conversation));
+            }
+        }
+    }
     #[test]
     fn closed_native_window_disappears_after_host_refresh() {
         let mut a=test_app();

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.1 - 2026-12-14
+
+- Fix stuck keyboard focus when a client exits while typing. Return to the tree and keep the last output available.
+- Fix pending host upgrades for idle saved Codex and AGY conversations. Run `maid --upgrade-host --check` outside MAID to inspect blockers, then `maid --upgrade-host` to switch.
+- Retry the connection when another frontend is replacing the host. Verify restored windows without replaying input.
+
 ## v0.9.0 - 2026-12-14
 
 - Drag across screens to select conversation text. Scroll with the wheel or hold the pointer at an edge, then press Ctrl+C.

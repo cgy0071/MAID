@@ -131,6 +131,12 @@ function Prepare-MaidWorkspaceHost([string]$Destination) {
             if ($check.ExitCode) { Write-Warning 'The host for this workspace could not be checked. Open MAID to inspect it.' }
             elseif ($check.Output -match 'Kept this workspace.s previous host') {
                 Write-Warning 'Host update pending. Closing the workbench leaves clients running.'
+                if ($help.Output -match '--upgrade-host ') {
+                    Write-Host 'Save drafts, finish tasks and release typing (Ctrl+]). In a new PowerShell outside MAID, run'
+                    Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --upgrade-host')
+                    Write-Host 'Add --check for a read-only preview. If blocked, review the listed windows.'
+                    Write-Host 'After switching, open MAID and verify saved chats. Manual steps if needed:'
+                }
                 Write-Host '1. Save drafts and Shell work. Release typing with Ctrl+]. Check tasks (Alt+J) and replies (Alt+I).'
                 Write-Host '2. After work finishes, save history and exit remaining clients from inside each one. Avoid Close, which removes the window.'
                 Write-Host '3. Quit old workbenches. In a new PowerShell outside MAID, run:'

@@ -1,6 +1,7 @@
 mod occupied;
 mod update;
 mod upgrade;
+mod switch_host;
 mod receipt_tool;
 mod startup;
 mod external;
@@ -123,6 +124,15 @@ fn main() -> Result<()> {
         Some("--m2-smoke") => m2_probe::verify(),
         Some("--m2-probe-phase") => m2_probe::phase(&args.next().unwrap_or_default(), std::path::Path::new(&args.next().ok_or_else(||anyhow::anyhow!("Missing state directory"))?)),
         Some("bridge") => host::bridge::cli(),
+        Some("--upgrade-host") => {
+            let check = match args.next().as_deref() {
+                None => false,
+                Some("--check") if args.next().is_none() => true,
+                _ => bail!("Usage: maid --upgrade-host [--check]"),
+            };
+            let index=startup::installed_index(&env::current_exe()?)?;
+            switch_host::run(&startup::installed_host_state(&index)?,check)
+        },
         Some("--prepare-host-upgrade") => {
             let index=startup::installed_index(&env::current_exe()?)?;
             let state=startup::installed_host_state(&index)?;
@@ -181,7 +191,7 @@ fn main() -> Result<()> {
             Ok(())
         },
         Some("--version"|"-V")=>{println!("MAID {}",env!("CARGO_PKG_VERSION"));Ok(())},
-        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --secretary-guide [en|zh-CN] (troubleshooting guide, default zh-CN)\nmaid --clients (local discovery and capabilities)\nmaid --pty-smoke | --version | --diagnose (show active installation and index)\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nmaid bridge (one JSON request on stdin inside MAID: help, role, set_role; workflow operations require resume)\nInstaller maintenance: --prepare-host-upgrade | --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
+        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --secretary-guide [en|zh-CN] (troubleshooting guide, default zh-CN)\nmaid --clients (local discovery and capabilities)\nmaid --pty-smoke | --version | --diagnose (show active installation and index)\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nmaid bridge (one JSON request on stdin inside MAID: help, role, set_role; workflow operations require resume)\nmaid --upgrade-host [--check] (restart idle saved clients for a pending update)\nInstaller maintenance: --prepare-host-upgrade | --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
         first => {
             let mut rest: Vec<_> = first.map(String::from).into_iter().chain(args).collect();
             if let Some(command)=rest.first(){if !command.starts_with("-") || command=="--thread"{return startup::legacy(&env::current_exe()?, &rest);}}

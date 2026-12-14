@@ -2,7 +2,13 @@
 
 When troubleshooting, explain what you verified, what to do next, and how to tell whether it worked. If you cannot see another window, say what information is missing. Check only the status you need and keep private conversations out of reports.
 
+## The client says Exited and stops accepting input
+
+The client has ended. Its last screen can remain visible. Select the next window in the project tree. If an older workbench still holds focus, press Ctrl+] and then Esc. During an upgrade, leave the entry in place. Close removes it. After the switch, check Resume for any saved chat that did not reopen.
+
 ## Update ready still appears after an upgrade
+
+Open PowerShell outside MAID. Preview with `maid --upgrade-host --check`. Save drafts and release input, then use `maid --upgrade-host` to restart idle Codex and AGY clients with bound history and empty prompts. Resolve any listed blockers first. A change during shutdown can leave some clients exited. Keep those entries and check the remaining clients before retrying. For older versions, follow the manual steps below.
 
 1. Run `where.exe maid` and `maid --diagnose` in PowerShell. Check the executable, project index, host warning and live session count. Two builds can share a version number. Closing the workbench can leave sessions running in the background.
 2. Save any drafts and press Ctrl+] in each window that holds input control. From read-only mode or Home, press Alt+J to inspect tasks and Alt+I to check receipts.

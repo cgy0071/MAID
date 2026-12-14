@@ -29,6 +29,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 ### 更新后台宿主
 
+从 v0.9.1 起，先保存草稿、完成任务并按 Ctrl+] 释放输入权。在 MAID 外新开 PowerShell，运行 `maid --upgrade-host --check` 查看阻塞原因，再运行 `maid --upgrade-host` 批量重启已绑定历史且输入框为空的空闲 Codex 和 AGY。中途若暂停，保留已退出的条目，检查剩余窗口后重试。切换后请核对恢复的对话。
+
 安装新版后，旧宿主可能仍在运行。关闭工作台不会结束后台对话。如果 `maid --diagnose` 显示 **Update ready**，或安装器提示因活跃会话而 **Kept**，请按以下步骤切换。
 
 1. 保存草稿和 Shell 中的工作，按 `Ctrl+]` 释放输入权。用 `Alt+J` 查看任务，`Alt+I` 核对回执，等待任务完成。
