@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.9.0 - Unreleased
+## v0.9.0 - 2026-12-14
 
 - Drag across screens to select conversation text. Scroll with the wheel or hold the pointer at an edge, then press Ctrl+C.
 - Use the bridge to initialize a new conversation's role without reopening it. Existing roles and transfers are protected.
