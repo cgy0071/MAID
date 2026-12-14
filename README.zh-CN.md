@@ -27,6 +27,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 用 `maid --diagnose` 查看当前程序、项目索引和宿主，或用 `maid --clients` 检查客户端能力。首页按 `/` 搜索项目、客户端或角色，`Alt+I` 查看待办，`Alt+J` 查看近期任务，Tab 切换视图。在 Resume 页按 `/` 搜索当前项目的历史对话标题。
 
+### 更新后台宿主
+
+安装新版后，旧宿主可能仍在运行。关闭工作台不会结束后台对话。如果 `maid --diagnose` 显示 **Update ready**，或安装器提示因活跃会话而 **Kept**，请按以下步骤切换。
+
+1. 保存草稿和 Shell 中的工作，按 `Ctrl+]` 释放输入权。用 `Alt+J` 查看任务，`Alt+I` 核对回执，等待任务完成。
+2. 空闲的客户端也算活跃会话。对仍在运行的客户端，确认历史已保存，再从客户端内部正常退出。**不要点 Close**，它会移除窗口，可能导致无法自动恢复。Shell 进程无法恢复。
+3. 退出旧工作台，在 MAID 外新开 PowerShell。用 `maid --diagnose` 核对程序路径和项目索引，再运行 `maid --prepare-host-upgrade` 切换默认安装工作区的宿主。若仍提示 **Kept**，先检查阻塞原因。如果宿主版本较新或版本无法验证，请保留宿主。
+4. 运行 `maid`，另开终端执行 `maid --diagnose`，确认显示 **Host: compatible**。核对恢复的窗口和任务，未自动重开的已保存对话可从 Resume 恢复。更多排查步骤见 `maid --secretary-guide`。
+
 ### 界面与视觉分层
 
 工作台采用极简的 **3 对象左树右视口**（置顶秘书 / 项目 / 对话窗口），正文只展示数据与控件，快捷键提示统一收口在最底部 1 行随焦点动态切换：

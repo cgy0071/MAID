@@ -27,6 +27,15 @@ Open a new terminal and run `maid`. Prefer a portable copy? Download `MAID-<vers
 
 Run `maid --diagnose` to identify the executable, project index and host, or `maid --clients` to check client capabilities. On Home, press `/` to find a project, client or role, `Alt+I` for the inbox or `Alt+J` for recent tasks. Switch views with Tab. In Resume, `/` searches saved titles in this project.
 
+### Switching the background host
+
+An update can install the new app while the previous host keeps your clients running. Closing the workbench leaves them running too. If `maid --diagnose` shows **Update ready** or the installer reports **Kept** because sessions are active, follow these steps. [中文说明](README.zh-CN.md#更新后台宿主)
+
+1. Save drafts and Shell work. Press `Ctrl+]` to release input. Check tasks with `Alt+J` and replies with `Alt+I`. Wait for work to finish.
+2. Even idle clients count as live. For clients still running, verify that history is saved and exit from inside each client. **Close** removes the window and can prevent automatic recovery. Shell processes cannot be restored.
+3. Quit old workbenches. In a fresh PowerShell outside MAID, check the binary and index with `maid --diagnose`, then run `maid --prepare-host-upgrade` for the installed workspace. If it reports **Kept**, check the reason before retrying. Leave newer or unverified hosts alone.
+4. Start `maid`. In another terminal run `maid --diagnose` and look for **Host: compatible**. Check restored conversations and tasks. Use Resume for saved chats that did not reopen. See `maid --secretary-guide en` for troubleshooting.
+
 ### Interface and visual hierarchy
 
 The workbench uses a minimal **3-object split layout** (pinned Secretary, Projects, and Conversations). Main panels show only data and controls, while contextual key hints live in a dedicated 1-line footer that updates with focus:

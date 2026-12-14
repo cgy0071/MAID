@@ -129,6 +129,15 @@ function Prepare-MaidWorkspaceHost([string]$Destination) {
             $check = Invoke-MaidInstallerCommand $candidateExe '--prepare-host-upgrade'
             if ($check.Output.Trim()) { Write-Host $check.Output.TrimEnd() }
             if ($check.ExitCode) { Write-Warning 'The host for this workspace could not be checked. Open MAID to inspect it.' }
+            elseif ($check.Output -match 'Kept this workspace.s previous host') {
+                Write-Warning 'Host update pending. Closing the workbench leaves clients running.'
+                Write-Host '1. Save drafts and Shell work. Release typing with Ctrl+]. Check tasks (Alt+J) and replies (Alt+I).'
+                Write-Host '2. After work finishes, save history and exit remaining clients from inside each one. Avoid Close, which removes the window.'
+                Write-Host '3. Quit old workbenches. In a new PowerShell outside MAID, run:'
+                Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --prepare-host-upgrade')
+                Write-Host '4. If Kept persists, check remaining work. Otherwise reopen MAID and verify Host: compatible with --diagnose.'
+                Write-Host 'English / Chinese guide: https://github.com/cgy0071/MAID#switching-the-background-host'
+            }
         }
     } catch {
         Write-Warning 'The host for this workspace could not be checked. Open MAID to inspect it.'
