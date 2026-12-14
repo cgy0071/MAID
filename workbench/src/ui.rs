@@ -57,7 +57,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Reply(String,u16,bool), Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{InboxRead,InboxOpen,ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{Restart,InboxRead,InboxOpen,ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -195,7 +195,7 @@ impl App {
         for p in 0..self.projects.len(){v.push(Node::Project(p));v.extend(self.wins.iter().enumerate().filter(|(_,w)|w.p==p && w.visible && !w.secretary).map(|(i,_)|Node::Window(i)));}
         v.push(Node::AddProject);v
     }
-    fn window(&self)->Option<usize>{match self.selected{Node::Window(i)=>Some(i),Node::Secretary=>self.wins.iter().rposition(|w|w.secretary && w.alive),_=>None}}
+    fn window(&self)->Option<usize>{match self.selected{Node::Window(i)=>Some(i),Node::Secretary=>self.wins.iter().rposition(|w|w.secretary && w.alive).or_else(||self.wins.iter().rposition(|w|w.visible && w.secretary && w.kind.starts_with("recovery-"))),_=>None}}
     fn waiting_receipt(&self)->Option<(&str,&str)>{
         if !self.host.receipt_review{return None}
         let w=self.wins.get(self.window()?)?;
@@ -835,7 +835,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let mut text=Vec::new(); let mut conversations=Vec::new(); let mut screen=false;
     match &a.page{
         Page::Reply(body,..)=>text.push(body.clone()),
-        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. V reads saved messages; L pins them. Enter resumes. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: Message sends text only. Task requests a receipt. Task + return also shows the reply in the source chat.","Send task sends work to another chat. Edit role changes the role, task and notes. Move role transfers them to another chat. Stop waiting ends the receipt wait without stopping the client.","Receiving: Automatic waits for an empty, idle Codex or AGY prompt. Other clients require Allow limited. Manual holds messages. Disabled rejects new messages.","Drag the divider to resize the sidebar.","Copy across screens: hold the left button and scroll or drag to an edge. Release and press Ctrl+C.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Typing: Esc and shortcuts go to the client. Ctrl+] returns to read only, then Esc returns to Projects. Q quits from home."].map(String::from));},
+        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. V reads saved messages; L pins them. Enter resumes. Tab switches lists. R refreshes both lists.","Ctrl+C goes to the client. If it exits, Restart resumes a linked chat. New chat keeps role fields only. Type exit after using the shell.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: Message sends text only. Task requests a receipt. Task + return also shows the reply in the source chat.","Send task sends work to another chat. Edit role changes the role, task and notes. Move role transfers them to another chat. Stop waiting ends the receipt wait without stopping the client.","Receiving: Automatic waits for an empty, idle Codex or AGY prompt. Other clients require Allow limited. Manual holds messages. Disabled rejects new messages.","Drag the divider to resize the sidebar.","Copy across screens: hold the left button and scroll or drag to an edge. Release and press Ctrl+C.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Typing: Esc and shortcuts go to the client. Ctrl+] returns to read only, then Esc returns to Projects. Q quits from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -966,6 +966,11 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         let external=a.wins[i].external.is_some();
         let receive_left=a.wins[i].receive_left;
         for (label,action,rect) in toolbar(inside,external,a.wins[i].alive,receive_left!=0,a.waiting_receipt().is_some()){
+            let recovery=a.wins[i].kind.starts_with("recovery-");
+            if recovery && matches!(action,Click::Ready|Click::StopReceiving){continue}
+            let (label,action)=if !external && action==Click::SendTask && (recovery || !a.wins[i].alive){
+                (if a.wins[i].kind.starts_with("recovery-new-"){"[New chat]"}else{"[Restart]"},Click::Restart)
+            }else{(label,action)};
             if occupied && action==Click::Ready {continue}
             let label=if full && action==Click::Open{"[Projects]"}else{label};
             let rect=Rect::new(rect.x,rect.y,label.len() as u16,1);
@@ -1194,6 +1199,15 @@ fn sidebar_click(a:&mut App,hit:&(Rect,Vec<Option<Node>>),x:u16,y:u16)->Result<(
     Ok(())
 }
 fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
+    if action==Click::Restart{
+        let i=a.window().context("Select a conversation")?;
+        a.host.restart_client(&a.wins[i].id)?;
+        a.wins[i].screen=None;
+        a.scroll_to_live();
+        a.open_conversation(i);
+        a.note="Client restarted. Role and task preserved.".into();
+        return Ok(())
+    }
     if action==Click::ManageTask{return center::manage(a)}
     if action==Click::Inbox{
         center::handle(a,KeyEvent::new(K::Char('i'),Mod::ALT))?;
@@ -1757,6 +1771,14 @@ fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Catalog(entri
     a.note=if lost{"Background host reconnected. The previous conversation is no longer running. Check Resume."}
         else{"Background host reconnected. Check the conversation or task before retrying an interrupted action."}.into();
 },Update::ConnectionPending=>{},Update::UpgradeBlockers(blockers)=>a.upgrade_blockers=blockers,Update::Roster(items)=>{
+        if let Some(i)=a.window(){
+            let w=&a.wins[i];
+            if items.iter().any(|row|row.id==w.id && row.kind!=w.kind && row.kind.starts_with("recovery-")){
+                a.typing=false;
+                a.scroll_to_live();
+                a.note="Client exited. Shell ready. Enter to type or click the restart action.".into();
+            }
+        }
         // Only leave a live input session once. Reading its final output later
         // must not bounce the user back to the tree on every roster poll.
         let exited = a.typing && matches!(a.page,Page::Conversation) && a.window().is_some_and(|i|{
@@ -1794,7 +1816,7 @@ fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Catalog(entri
         apply(a,db,Update::List(items))?;workspace::roster(a);center::refresh(a);
     },Update::Available(version)=>a.available=Some(version),Update::Tasks(v)=>{a.envelopes=v;center::refresh(a)},Update::External(path,items)=>{if let Some(p)=a.projects.iter().position(|(_,root)|root==&path){for w in &mut a.wins{if w.p==p && w.external.is_some(){w.visible=false;}}for(r,body)in items{apply_external(a,db,p,r,body)?;}for w in &mut a.wins{if w.p==p && w.external.is_some() && !w.visible{w.body.clear();}}if let Some(i)=a.window(){if !a.wins[i].visible{a.navigate(Node::Project(p));a.page=Page::Home;a.note="External binding changed. Refresh with A.".into();}}}},Update::Error(e)=>a.note=e,Update::List(items)=>{let previous=if a.selected==Node::Secretary{a.window()}else{None};for row in items{
     a.hub.activity.insert(row.id.clone(),row.activity.clone());
-    if let Some(w)=a.wins.iter_mut().find(|w|w.id==row.id){w.alive=row.alive;w.receive_left=row.receive_left;w.policy=row.policy;continue}
+    if let Some(w)=a.wins.iter_mut().find(|w|w.id==row.id){if w.kind!=row.kind{w.screen=None;w.kind=row.kind.clone();w.body.clear();}w.alive=row.alive;w.receive_left=row.receive_left;w.policy=row.policy;continue}
     let p=if row.secretary{usize::MAX}else if let Some(p)=a.projects.iter().position(|(_,p)|paths_same(p,Path::new(&row.cwd))){p}else{continue};
     let role=ledger::role(db,&row.id)?;a.wins.push(Win{p,name:row.name.replace(" (resumed) #", " #"),id:row.id.clone(),kind:row.kind,role,alive:row.alive,receive_left:row.receive_left,policy:row.policy,secretary:row.secretary,agy_busy:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:0,size:(24,80)});
     }if previous.is_some() && previous!=a.window() && matches!(a.page,Page::Conversation|Page::ConfirmX(..)){a.navigate(Node::Secretary);a.folded=false;a.page=Page::Home;}if let Some(i)=a.wins.iter().position(|w|Some(&w.id)==a.awaiting.as_ref() && w.alive){let sec=a.wins[i].secretary;a.navigate(if sec{Node::Secretary}else{Node::Window(i)});a.awaiting=None;a.page=Page::Conversation;}}
@@ -2203,6 +2225,22 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
 #[cfg(test)]
 mod tests{
     use super::*;use ratatui::backend::TestBackend;
+    #[test]
+    fn recovery_shell_actions_keep_role_and_drop_typing(){
+        let mut a=test_app();
+        a.selected=Node::Window(0);
+        a.page=Page::Conversation;
+        a.typing=true;
+        a.wins[0].role="Reviewer".into();
+        let row=crate::host::Info{id:"test".into(),name:"codex".into(),kind:"recovery-resume-codex".into(),cwd:"alpha".into(),secretary:false,alive:true,policy:Default::default(),receive_left:0,activity:"Shell".into()};
+        apply(&mut a,Path::new("unused"),Update::Roster(vec![row])).unwrap();
+        assert!(!a.typing);
+        assert_eq!(a.wins[0].role,"Reviewer");
+        let mut term=Terminal::new(TestBackend::new(80,24)).unwrap();
+        term.draw(|f|{draw(f,&mut a);}).unwrap();
+        assert!(a.buttons.iter().any(|(_,action)|*action==Click::Restart));
+        assert!(!a.buttons.iter().any(|(_,action)|*action==Click::Ready));
+    }
     #[test]
     fn client_exit_returns_typing_focus_once() {
         for secretary in [false,true] {

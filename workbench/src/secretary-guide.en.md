@@ -1,5 +1,9 @@
 # MAID Secretary Guide
 
+## Client restart
+
+Ctrl+C goes to the active client. If it exits, the window opens a project shell in read-only mode. Click Restart for a bound chat. New chat keeps the role, task and handoff but starts a fresh conversation. After typing in the shell, finish your work and type exit before restarting. During host upgrades leave exited windows intact.
+
 ## Check the workspace
 
 Ask the secretary which windows have queued tasks or who holds input. In PowerShell inside the secretary session, run

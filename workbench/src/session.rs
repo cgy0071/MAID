@@ -151,6 +151,7 @@ impl Session {
         }
         if !fixture { cmd.args(args); }
         match color { Some(true)=>{cmd.env_remove("NO_COLOR");}, Some(false)=>{cmd.env("NO_COLOR","1");}, None=>() }
+        for key in ["MAID_REPLY_TOKEN","MAID_REPLY_STATE","MAID_REPLY_EXE"]{cmd.env_remove(key);}
         for &(k,v) in vars{cmd.env(k,v);}
         cmd.cwd(crate::projects::friendly_path(cwd));
         cmd.env("TERM", "xterm-256color");
@@ -315,7 +316,7 @@ fn quit_fixture() -> Result<()> {
     out.flush()?;
     let mut key=[0];
     std::io::stdin().read_exact(&mut key)?;
-    ensure!(key == [4], "A graceful upgrade must send exactly the native quit key");
+    ensure!(key == [4] || (key==[3] && std::env::var_os("MAID_TEST_INTERRUPT").is_some()), "A graceful upgrade must send exactly the native quit key");
     crossterm::terminal::disable_raw_mode()?;
     Ok(())
 }

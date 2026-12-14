@@ -49,7 +49,7 @@ fn set_policy(db:&rusqlite::Connection,e:&mut Entry,policy:Policy)->Result<()>{
 
 #[path="bridge.rs"]
 pub(crate) mod bridge;
-struct Entry{grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit,resume_claim:Option<pipe::ResumeClaim>,delivery:Option<TrackedDelivery>,exit_frame:Option<u64>}
+struct Entry{interrupt:Option<Instant>,grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit,resume_claim:Option<pipe::ResumeClaim>,delivery:Option<TrackedDelivery>,exit_frame:Option<u64>}
 
 struct TrackedDelivery{task:String,ack:std::sync::mpsc::Receiver<Submission>,result:Option<Submission>}
 impl Entry{
@@ -363,7 +363,7 @@ fn dims(v:&Value)->Result<(u16,u16)>{let r=v["rows"].as_u64().unwrap_or(0);let c
 fn getinfo(e:&Entry)->Info{
     let alive=e.session.alive();
     let receive_left=e.grant.as_ref().filter(|g|alive && g.explicit).map_or(0,|g|g.left(Instant::now()));
-    let activity=if !alive {"Exited"} else {
+    let activity=if !alive {"Exited"} else if e.info.kind.starts_with("recovery-") {"Shell"} else {
         e.session.parser.try_lock().ok().map_or("Unknown",|p| activity_label(&e.info.kind,p.screen()))
     }.to_owned();
     Info{alive,receive_left,activity,..e.info.clone()}
@@ -824,7 +824,7 @@ impl Hub{
     for id in tracked {
         // Explicitly closed or unbound windows are no longer in the roster.
         let Some(entry) = self.entries.get(id) else { continue };
-        if entry.history.is_some() && entry.session.exited_cleanly() {
+        if !entry.info.kind.starts_with("recovery-") && entry.history.is_some() && entry.session.exited_cleanly() {
             checkpoints.push(self.checkpoint(entry)?);
         }
     }
@@ -844,14 +844,14 @@ impl Hub{
     #[cfg(test)]
     if history.is_some() && std::env::var_os("MAID_TEST_RESUME_SHELL").is_some() {
         let session = Session::spawn(Path::new(&info.cwd), rows, cols)?;
-        return Ok(Entry { grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None });
+        return Ok(Entry { grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,interrupt:None });
     }
     let session = Session::spawn_with_args(Path::new(&info.cwd), &info.kind, rows, cols, color,
         &[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),
           ("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],
         args.as_ref().map_or_else(|| if info.secretary {secretary_args(&info.kind)} else {&[][..]}, |a| a.as_slice()))?;
     let grant = (info.kind=="shell" && info.policy==Policy::Automatic).then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
-    Ok(Entry { grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None })
+    Ok(Entry { grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,interrupt:None })
  }
  fn release_exited_resume_claims(&mut self){
     for entry in self.entries.values_mut(){
@@ -931,6 +931,58 @@ impl Hub{
     )?;
     Ok(!has_unfinished)
  }
+ fn recover_interrupts(&mut self){
+    if self.upgrading.is_some(){return}
+    for entry in self.entries.values_mut(){
+        let Some(at)=entry.interrupt else{continue};
+        if at.elapsed()>Duration::from_secs(8){entry.interrupt=None;continue}
+        if entry.quit.in_progress() || !entry.session.tree_exited() || entry.delivery.is_some() || entry.exit_frame.is_none(){continue}
+        entry.interrupt=None;
+        let Ok((rows,cols))=entry.session.parser.lock().map(|p|p.screen().size()) else{continue};
+        let Ok(shell)=Session::spawn(Path::new(&entry.info.cwd),rows,cols) else{continue};
+        entry.session=shell;
+        entry.token.clear();
+        entry.grant=None;
+        entry.resume_claim=None;
+        entry.writer=None;
+        entry.view_owner=None;
+        entry.exit_frame=None;
+        entry.quit=Default::default();
+        entry.info.kind=format!("recovery-{}-{}",if entry.history.is_some(){"resume"}else{"new"},entry.info.kind);
+    }
+ }
+ fn restart_client(&mut self,conn:u64,id:&str,validated:bool)->Result<Value>{
+    ensure!(self.upgrading.is_none(),"Host upgrade pending");
+    ensure!(!self.entries.get(id).is_some_and(|e|e.info.secretary) ||
+        !self.entries.values().any(|e|e.info.secretary && e.info.id!=id && e.session.alive()),"Another secretary is running");
+    let e=self.entries.get_mut(id).context("Window unavailable")?;
+    ensure!(e.writer.is_none()||e.writer==Some(conn),"Release input in the other window first");
+    let mut info=e.info.clone();
+    let recovery=info.kind.starts_with("recovery-");
+    if recovery{
+        ensure!(!e.quit.touched || e.session.tree_exited(),"Finish Shell work and type exit before restarting");
+        info.kind=info.kind.splitn(3,'-').nth(2).context("Invalid client")?.to_owned();
+    }else{
+        ensure!(e.session.tree_exited(),"Exit the client first");
+    }
+    ensure!(e.delivery.is_none()&&!e.session.submitting(),"Delivery pending");
+    if let Some(key)=e.history.as_ref().filter(|_|!validated){
+        ensure!(!crate::external::active_history(Path::new(&self.state),Path::new(&info.cwd),key).unwrap_or(false),"Conversation active in another window");
+        crate::history::validate(key,Path::new(&info.cwd))?;
+    }
+    let (rows,cols)=e.session.parser.lock().map_err(|_|anyhow!(TERMINAL_UNAVAILABLE))?.screen().size();
+    if !recovery{
+        e.record_target_exit(self.db.as_ref().context("Missing registry")?)?;
+        ensure!(e.exit_frame.is_some(),"Waiting for final client output");
+    }
+    e.resume_claim=None;
+    let history=e.history.clone();
+    let color=e.color;
+    let entry=self.spawn_entry(info,history,rows,cols,color)?;
+    self.last_dispatch.remove(id);
+    self.entries.insert(id.to_owned(),entry);
+    Ok(Value::Null)
+ }
  fn pump(&mut self)->Result<()>{
     let Some(db)=&self.db else{return Ok(())};
     bridge::check_pending(self,db)?;
@@ -939,7 +991,7 @@ impl Hub{
         if !e.session.alive() { e.record_target_exit(db)?; continue; }
         let now=Instant::now();
         if e.grant.as_ref().is_some_and(|g|g.left(now)==0) {e.grant=None;}
-        if e.quit.in_progress(){continue}
+        if e.quit.in_progress() || e.info.kind.starts_with("recovery-"){continue}
         if e.writer.is_some() || e.session.submitting() || e.delivery.is_some(){continue}
         use rusqlite::OptionalExtension;
         let kind=e.info.kind.as_str();
@@ -1009,12 +1061,22 @@ impl Hub{
  }
  fn op(&mut self,conn:u64,v:Value)->Result<Value>{
  let op=v["op"].as_str().unwrap_or("");
+ if op=="list" && self.entries.values().any(|e|e.interrupt.is_some() && !e.session.alive()){
+    if let Some(db)=&self.db{
+        for e in self.entries.values_mut().filter(|e|e.interrupt.is_some() && !e.session.alive()){
+            e.commit_delivery_result(db)?;
+            e.record_target_exit(db)?;
+        }
+    }
+    self.recover_interrupts();
+ }
  match op{
  #[cfg(test)]
  "upgrade-blockers" if std::env::var_os("MAID_OLD_PROTOCOL_FIXTURE").is_some()=>bail!("Unknown host operation"),
  "upgrade-blockers"=>Ok(serde_json::to_value(self.upgrade_blockers()?)?),
  "watch-upgrade"=>{self.track_upgrade(v["build"].as_str().context("Missing replacement build")?)?;Ok(Value::Null)}
  "upgrade-recovery"=>Ok(json!(crate::upgrade::needs_review(self.db()?)?)),
+ "restart-client"=>self.restart_client(conn,v["id"].as_str().context("Missing window")?,false),
  "bridge"=>bridge::handle(self,&v),
  "tasks"=>{
  let mut query=self.db()?.prepare("WITH recent AS (SELECT rowid FROM tasks ORDER BY rowid DESC LIMIT 256),
@@ -1068,6 +1130,7 @@ impl Hub{
  let mode=if op=="queue"{"legacy"}else{match v["mode"].as_str(){Some(m @ ("message"|"task"))=>m,_=>bail!("Unknown delivery mode")}};
  let src=v["from"].as_str().context("Missing source")?;let dst=v["to"].as_str().context("Missing target")?;
  ensure!(src!=dst && self.entries.contains_key(src),"Select another native conversation");ensure!(self.entries.get(dst).is_some_and(|e|e.session.alive()),"Target is external, closed or unavailable");
+ ensure!(!self.entries[dst].info.kind.starts_with("recovery-"),"Restart the client before sending messages");
  ensure!(self.entries[dst].info.policy!=Policy::Disabled,"Receiving is disabled in this window. Nothing queued.");
  ensure!(!self.entries[src].quit.in_progress() && !self.entries[dst].quit.in_progress(),
      "A conversation is saving for the upgrade. Task was not queued.");
@@ -1156,7 +1219,7 @@ impl Hub{
  if sec {if let Some(e)=self.entries.values().find(|e|e.info.secretary&&e.session.alive()){ensure!(e.info.kind==kind && Path::new(&e.info.cwd)==cwd,"A different secretary is already running");return Ok(json!(getinfo(e)));}}
  if let Some(key)=&history{
      key.client.args(&key.id)?;
-     if let Some(existing)=self.entries.values().find(|e|e.session.alive() && e.history.as_ref().is_some_and(|h|h.client==key.client && h.id==key.id)){
+     if let Some(existing)=self.entries.values().find(|e|e.session.alive() && !e.info.kind.starts_with("recovery-") && e.history.as_ref().is_some_and(|h|h.client==key.client && h.id==key.id)){
          ensure!(Path::new(&existing.info.cwd)==cwd,"Conversation is already open in another project");
          return Ok(json!(getinfo(existing)));
      }
@@ -1170,6 +1233,13 @@ impl Hub{
      crate::history::validate(key,&cwd)?;
      }
  };
+ if let Some(key)=&history {
+    if let Some(id)=self.entries.iter().find(|(_,e)|Path::new(&e.info.cwd)==cwd && (!e.session.alive() || e.info.kind.starts_with("recovery-")) &&
+        e.history.as_ref().is_some_and(|h|h.client==key.client && h.id==key.id)).map(|(id,_)|id.clone()){
+        self.restart_client(conn,&id,true)?;
+        return Ok(json!(getinfo(&self.entries[&id])))
+    }
+ }
  ensure!(self.entries.len()<256,"Session history limit reached");let (r,c)=dims(&v)?;
  self.next+=1;let n=self.next;let id=format!("native-{:x}-{:x}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),n);
  let name=format!("{kind} #{n}");let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true,receive_left:0,policy:Default::default(),activity:String::new()};
@@ -1214,7 +1284,9 @@ impl Hub{
         e.session.parser.lock().is_ok_and(|p|target_hint("codex",p.screen())==Some("approval_prompt"));
     if !reviewing {e.grant=None;}
     e.quit.touched = true;
-    e.session.input(&b)?;Ok(Value::Null)}
+    e.session.input(&b)?;
+    e.interrupt=(b==[3] && e.info.kind!="shell" && !e.info.kind.starts_with("recovery-")).then(Instant::now);
+    Ok(Value::Null)}
  "resize"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Size belongs to another window");let (r,c)=dims(&v)?;e.session.resize(r,c)?;Ok(Value::Null)}
  "fit-view"=>{
     let typing=e.writer==Some(conn);
@@ -1364,7 +1436,7 @@ impl Host{
     let timeout=match op{
         "resize"|"fit-view"|"release-view"=>350,
         "acquire"|"release"|"input"|"wheel"=>750,
-        "create"|"resume"|"close"=>5000,
+        "create"|"resume"|"close"|"restart-client"=>5000,
         _=>2000,
     };
     let mut slot=self.pipe.lock().map_err(|_|anyhow!("Host connection unavailable"))?;
@@ -1377,7 +1449,7 @@ impl Host{
             *slot=None;
             self.connected.store(false,Ordering::Release);
             return Err(err.context(match op{
-                "create"|"resume"|"close"|"queue"|"dispatch"|"cancel-queued"|"input"|"reply"|"receive-grant"|"receive-stop"|"receive-policy"|"close-receipt-wait"=>
+                "create"|"resume"|"close"|"restart-client"|"queue"|"dispatch"|"cancel-queued"|"input"|"reply"|"receive-grant"|"receive-stop"|"receive-policy"|"close-receipt-wait"=>
                     "Session host connection lost. Check the conversation or task before retrying",
                 _=>"Session host connection lost",
             }));
@@ -1468,6 +1540,9 @@ impl Host{
     Ok(serde_json::from_value(self.rpc(json!({"op":"retained-lines","id":id}))?)?)
  }
  pub fn snapshot(&self,id:&str,scroll:usize)->Result<Snapshot>{Ok(serde_json::from_value(self.rpc(json!({"op":"snapshot","id":id,"scroll":scroll}))?)?)}
+ pub fn restart_client(&self,id:&str)->Result<()>{
+    self.rpc(json!({"op":"restart-client","id":id}))?;Ok(())
+ }
  pub fn close(&self,id:&str)->Result<()>{self.rpc(json!({"op":"close","id":id}))?;Ok(())}
  pub fn stop_if_idle(&self)->Result<()>{self.rpc(json!({"op":"stop-if-idle"}))?;Ok(())}
  pub(crate) fn retire_if_safe(&self,state:&Path,rows:&[Info])->Result<bool>{
@@ -1551,7 +1626,7 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  else if c.1.elapsed()>=idle_timeout() && h.can_stop_if_idle().unwrap_or(false) && h.checkpoint_upgrade().is_ok(){std::process::exit(0)}drop(c);
  h.release_exited_resume_claims();
  if let Err(e)=h.advance_upgrade(){eprintln!("Upgrade shutdown: {e}");}
- if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}}});let next=AtomicU64::new(1);
+ if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}h.recover_interrupts();}});let next=AtomicU64::new(1);
  loop{let connected=pipe::accept(&listener)?;let mut f=listener;if connected{clients.lock().unwrap().0+=1;}listener=pipe::listener(&name,false)?;if !connected{continue}
  let active=clients.clone();
  let data=hub.clone();let id=next.fetch_add(1,Ordering::Relaxed);thread::spawn(move ||{
@@ -2480,6 +2555,65 @@ mod tests {
     assert!(server_a.0.wait()?.success() && server_b.0.wait()?.success());
     Ok(())
  }
+ #[cfg(windows)]
+ #[test]
+ fn interrupted_client_returns_to_shell_then_resumes_same_role()->Result<()>{
+    struct Guard(std::process::Child);
+    impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+    let dir=std::env::temp_dir().join(format!("maid-interrupt-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+    let state=dir.join("state");
+    let home=dir.join("home");
+    let logs=home.join("sessions/2026/12/10");
+    std::fs::create_dir_all(&logs)?;
+    let id="22000000-0000-0000-0000-000000000042";
+    let file=format!("rollout-2026-12-10T00-00-00-{id}.jsonl");
+    let meta=json!({"type":"session_meta","payload":{"id":id,"cwd":dir,"source":"cli"}});
+    std::fs::write(logs.join(&file),format!("{meta}\n"))?;
+    let key=crate::history::Key{client:crate::history::Client::Codex,id:id.into(),log:Some(Path::new("2026/12/10").join(file))};
+    let _guard=Guard(std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact","host::tests::serve_fixture","--nocapture"]).env("MAID_TEST_PIPE_STATE",&state)
+        .env("CODEX_HOME",&home).env("MAID_TEST_INTERRUPT","1").env("MAID_TEST_AUTO_QUIT","1").spawn()?);
+    let h=ready(&state);
+    let w=h.resume(&dir,&key,24,80)?;
+    let fields=["Reviewer".to_string(),"test".into(),"next".into()];
+    let db=dir.join("roles.sqlite3");
+    crate::ledger::edit_fields(&db,&w.id,&Default::default(),&fields)?;
+    let wait=|needle:&str|->Result<()>{
+        for _ in 0..150{
+            if String::from_utf8_lossy(&h.snapshot(&w.id,0)?.data).contains(needle){return Ok(())}
+            thread::sleep(Duration::from_millis(30));
+        }
+        bail!("missing {needle}")
+    };
+    wait("Ask Codex")?;
+    h.acquire(&w.id)?;
+    h.input(&w.id,&[3])?;
+    wait("MAID local shell ready")?;
+    assert!(h.input(&w.id,b"unexpected").is_err());
+    let src=h.create(&dir,"shell",false,24,80)?;
+    assert!(h.queue(&src.id,&w.id,"echo NEVER",false).is_err());
+    h.restart_client(&w.id)?;
+    wait("Ask Codex")?;
+    h.acquire(&w.id)?;
+    h.input(&w.id,&[3])?;
+    wait("MAID local shell ready")?;
+    h.acquire(&w.id)?;
+    h.input(&w.id,b"echo SHELL_ACTIVE\r")?;
+    wait("SHELL_ACTIVE")?;
+    assert!(h.restart_client(&w.id).is_err());
+    h.input(&w.id,b"exit\r")?;
+    for _ in 0..100{
+        if h.list()?.iter().any(|e|e.id==w.id && !e.alive){break}
+        thread::sleep(Duration::from_millis(25));
+    }
+    h.restart_client(&w.id)?;
+    wait("Ask Codex")?;
+    assert_eq!(h.resume(&dir,&key,24,80)?.id,w.id);
+    assert_eq!(crate::ledger::snapshot(&db,&w.id)?,fields);
+    h.close(&src.id)?;
+    h.close(&w.id)?;
+    Ok(())
+ }
  #[test] fn serve_fixture(){if let Some(p)=std::env::var_os("MAID_TEST_PIPE_STATE"){serve(Path::new(&p)).unwrap();}}
  fn fixture(state:&Path,old:bool)->std::process::Child{
     let mut cmd=std::process::Command::new(std::env::current_exe().unwrap());
@@ -2804,7 +2938,7 @@ mod tests {
     session.input(if cfg!(windows){b"exit\r"}else{b"exit\n"})?;
     let info=Info{id:"dead-lease".into(),cwd:state.to_string_lossy().into_owned(),kind:"codex".into(),name:"Codex".into(),secretary:false,alive:false,receive_left:0,policy:Default::default(),activity:String::new()};
     let mut hub=Hub{db:Some(db),..Default::default()};
-    hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default(),resume_claim:None,delivery:None,exit_frame:None});
+    hub.entries.insert(info.id.clone(),Entry{grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default(),resume_claim:None,delivery:None,exit_frame:None,interrupt:None});
     let deadline=Instant::now()+Duration::from_secs(2);
     while hub.entries["dead-lease"].session.alive() && Instant::now()<deadline {thread::sleep(Duration::from_millis(10));}
     assert!(!hub.entries["dead-lease"].session.alive());

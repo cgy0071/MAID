@@ -291,18 +291,29 @@ fn report(h:&Hub,owner:&str,q:&Value)->Result<Value>{
 
 pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
     let token=field(v,"token")?;
-    let src=h.entries.values().find(|e|e.token==token&&e.session.alive()).context("Expired window credential")?;
+    let src=h.entries.values().find(|e|!e.token.is_empty()&&e.token==token&&e.session.alive()).context("Expired window credential")?;
     let owner=src.info.id.clone();
     let q=&v["request"];
     ensure!(q.to_string().len()<=65536,"Request too large");
     let db=h.db()?;
     // Window-local metadata requires the live credential, not a resumed chat ID.
     match field(q,"op")?{
-        "help"=>return Ok(json!({"window":["help","role","set_role"],
+        "help"=>return Ok(json!({"window":["help","role","set_role","window_context"],
             "example":{"op":"set_role","role":"Reviewer"},
             "scope":"Role edits affect only this window. Existing roles are preserved. Use Alt+E to edit.",
             "management":if src.info.secretary {vec!["workspace_status"]} else {vec![]},
             "verified_resume":identity(db,src).is_ok()})),
+        "window_context"=>{
+            ensure!(q.as_object().is_some_and(|o|o.len()==1),"Only the current window can be queried");
+            let [role,task,handoff]=crate::ledger::snapshot(&role_path(&h.state)?,&owner)?;
+            let verified=identity(db,src).is_ok();
+            let mut capabilities=vec!["role","window_context"];
+            if src.info.secretary{capabilities.push("workspace_status");}
+            if verified && supported(src){capabilities.extend(["contacts","message","lookup"]);}
+            return Ok(json!({"project":Path::new(&src.info.cwd).file_name().and_then(|p|p.to_str()),
+                "client":src.info.kind,"secretary":src.info.secretary,"role":role,"task":task,"handoff":handoff,
+                "verified_resume":verified,"capabilities":capabilities}))
+        }
         "workspace_status"=>{
             ensure!(src.info.secretary,"Only the workspace secretary can inspect workspace status");
             let mut windows=Vec::new();
@@ -331,7 +342,7 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
     let who=identity(db,src)?;
     match field(q,"op")?{
         "caller"=>Ok(who),
-        "agents"=>Ok(Value::Array(h.entries.values().filter(|e|e.info.cwd==src.info.cwd&&e.history.is_some()&&e.session.alive()).map(|e|agent(h,e)).collect::<Result<Vec<_>>>()?)),
+        "agents"=>Ok(Value::Array(h.entries.values().filter(|e|e.info.cwd==src.info.cwd&&supported(e)&&e.history.is_some()&&e.session.alive()).map(|e|agent(h,e)).collect::<Result<Vec<_>>>()?)),
         "contacts"=>Ok(Value::Array(h.entries.keys().filter(|id|contact(h,&owner,id))
             .filter_map(|id|binding(h,id).ok()).collect())),
         "message"|"queue_checked"|"queue"|"notify"=>enqueue(h,&owner,q,q["op"]=="notify"),
@@ -651,6 +662,22 @@ mod tests{
         let rows=result["windows"].as_array().unwrap();
         assert!(rows.iter().any(|r|r["role"]=="draw" && r["queued"]==0));
         assert!(rows.iter().all(|r|r.get("token").is_none() && r.get("body").is_none() && r.get("cwd").is_none()));
+        Ok(())
+    }
+    #[test]
+    fn window_context_reads_own_current_fields()->Result<()>{
+        let(mut h,a,b)=fixture("window-context")?;
+        let id=a["session_id"].as_str().unwrap();
+        h.entries.get_mut(id).unwrap().history=None;
+        let path=role_path(&h.state)?;
+        let old=crate::ledger::snapshot(&path,id)?;
+        crate::ledger::edit_fields(&path,id,&old,&["lead".into(),"review".into(),"verify".into()])?;
+        let row=call(&mut h,&a,json!({"op":"window_context"}))?;
+        assert_eq!(row["task"],"review");
+        assert_eq!(row["handoff"],"verify");
+        assert_eq!(row["verified_resume"],false);
+        assert!(row.get("token").is_none());
+        assert!(call(&mut h,&a,json!({"op":"window_context","to":b})).is_err());
         Ok(())
     }
     #[test]

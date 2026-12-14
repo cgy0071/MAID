@@ -49,6 +49,8 @@ def verify_content(data, name, roots):
 def package_contents(exe, app, dependencies):
     for source, name in (
         (exe, "maid.exe"),
+        (ROOT / "skills/maid-workbench/SKILL.md", "skills/maid-workbench/SKILL.md"),
+        (ROOT / "skills/maid-workbench/agents/openai.yaml", "skills/maid-workbench/agents/openai.yaml"),
         (ROOT / "workbench/src/secretary-guide.en.md", "secretary-guide.en.md"),
         (ROOT / "workbench/src/secretary-guide.zh-CN.md", "secretary-guide.zh-CN.md"),
         (ROOT / "LICENSE", "LICENSE"),

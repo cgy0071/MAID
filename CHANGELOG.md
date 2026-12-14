@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.11.1 - 2026-12-14
+
+- When Ctrl+C exits the client, MAID opens a project shell. Restart resumes a bound conversation. New chat starts fresh while retaining role, task and handoff. Finish any shell work and type exit before restarting.
+- Managed windows can inspect their own context through the bridge and MCP. Eligible windows can list contacts, send ordinary messages and check delivery.
+- The Windows ZIP includes the optional maid-workbench skill. Pass -InstallSkill to the latest installer to install it without overwriting an existing skill.
+
 ## v0.10.0 - 2026-12-14
 
 - The pinned secretary can check host version, activity, input leases and task counts across managed windows with a read-only workspace_status query.

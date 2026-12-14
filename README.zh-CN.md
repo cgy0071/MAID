@@ -29,6 +29,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 用 `maid --diagnose` 查看当前程序、项目索引和宿主，或用 `maid --clients` 检查客户端能力。首页按 `/` 搜索项目、客户端或角色，`Alt+I` 查看待办，`Alt+J` 查看近期任务，Tab 切换视图。在 Resume 页按 `/` 搜索当前项目的历史对话标题。
 
+### 窗口自查与重启
+
+安装时可通过 `-InstallSkill` 选装 [MAID Skill](skills/maid-workbench/SKILL.md)。在托管窗口内向 `maid bridge` 传入 `{"op":"window_context"}`，或使用同名 MCP 工具读取本窗口角色、任务和交接备注。Ctrl+C 使客户端退出后，点击项目 Shell 上方的 Restart 可恢复已绑定对话。New chat 会开始新对话并保留角色等字段。若使用过 Shell，请先完成工作，再输入 `exit`。Close chat 会移除窗口。
+
 ### 让秘书检查工作区
 
 按 S 设置秘书，选择可执行命令的 AI 客户端，然后问“哪些项目有任务积压？哪些窗口正在等回执？”秘书可只读查询当前宿主管理的窗口、角色、活动状态和输入权占用。查询结果不含聊天正文。普通窗口改名为秘书不会获得权限。

@@ -3,6 +3,7 @@ param(
     [string]$Version,
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'MAID\workbench'),
     [string]$DataDir,
+    [switch]$InstallSkill,
     [switch]$NoPath
 )
 
@@ -87,7 +88,7 @@ function Expand-MaidPackage([string]$Archive, [string]$Destination) {
     try {
         foreach ($entry in $zip.Entries) {
             $name = $entry.FullName
-            if ($name -cnotin @('maid.exe', 'LICENSE', 'START-HERE.md', 'START-HERE.zh-CN.md', 'secretary-guide.en.md', 'secretary-guide.zh-CN.md') -and
+            if ($name -cnotin @('maid.exe', 'LICENSE', 'START-HERE.md', 'START-HERE.zh-CN.md', 'secretary-guide.en.md', 'secretary-guide.zh-CN.md', 'skills/maid-workbench/SKILL.md', 'skills/maid-workbench/agents/openai.yaml') -and
                 $name -cnotmatch '^licenses/[A-Za-z0-9][A-Za-z0-9_.+\-]*/[A-Za-z0-9][A-Za-z0-9_.+ -]*$') {
                 throw "Unexpected path in the MAID release package: $name"
             }
@@ -272,6 +273,18 @@ exit /b %errorlevel%
         }
         if (-not $NoPath) { Add-MaidToUserPath $bin }
 
+        if ($InstallSkill) {
+            $skillSource = Join-Path $destination 'skills\maid-workbench'
+            $skillsRoot = Join-Path $env:USERPROFILE '.agents\skills'
+            $skillTarget = Join-Path $skillsRoot 'maid-workbench'
+            if (Test-Path -LiteralPath $skillTarget) {
+                Write-Warning "Existing skill preserved at $skillTarget"
+            } elseif (Test-Path -LiteralPath (Join-Path $skillSource 'SKILL.md')) {
+                [void][IO.Directory]::CreateDirectory($skillsRoot)
+                Copy-Item -LiteralPath $skillSource -Destination $skillTarget -Recurse
+                Write-Host "Installed MAID skill at $skillTarget"
+            } else { Write-Warning 'This release has no bundled skill.' }
+        }
         Prepare-MaidWorkspaceHost $destination
         Write-Host "Installed MAID $number."
         Write-Host "Launcher: $launcher"

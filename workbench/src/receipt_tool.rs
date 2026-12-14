@@ -16,12 +16,25 @@ pub fn serve() -> Result<()> {
         let result=match req["method"].as_str(){
           Some("initialize")=>json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"maid-receipts","version":"1"}}),
           Some("ping")=>json!({}),
-          Some("tools/list")=>json!({"tools":[{"name":"reply","description":"Record a completion summary for the MAID task delivered to this window.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"},"summary":{"type":"string"}},"required":["task_id","summary"],"additionalProperties":false}},
+          Some("tools/list")=>json!({"tools":[{"name":"window_context","description":"Read this MAID window's project, role, task, handoff and available capabilities.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+            {"name":"contacts","description":"List permitted MAID message recipients in a verified resumed window.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+            {"name":"message","description":"Send an authorized ordinary message. Use the exact contact identity and reuse the key for retries.","inputSchema":{"type":"object","properties":{"key":{"type":"string"},"to":{"type":"object"},"body":{"type":"string"}},"required":["key","to","body"],"additionalProperties":false}},
+            {"name":"lookup","description":"Check an outgoing delivery by its original key.","inputSchema":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"],"additionalProperties":false}},
+            {"name":"reply","description":"Record a completion summary for the MAID task delivered to this window.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"},"summary":{"type":"string"}},"required":["task_id","summary"],"additionalProperties":false}},
             {"name":"awo_report","description":"Submit a structured AWO report for the delivery assigned to this window.",
              "inputSchema":{"type":"object","properties":{"delivery":{"type":"string"},"summary":{"type":"string"},
                 "paths":{"type":"array","items":{"type":"string"}},"checks":{"type":"string"},
                 "issues":{"type":"array","items":{"type":"string"}}},
                 "required":["delivery","summary","paths","checks","issues"],"additionalProperties":false}}]}),
+          Some("tools/call") if matches!(req["params"]["name"].as_str(),Some("window_context"|"contacts"|"message"|"lookup"))=>{
+            let mut request=req["params"]["arguments"].clone();
+            if !request.is_object(){request=json!({});}
+            request["op"]=req["params"]["name"].clone();
+            let result=crate::host::bridge::submit(&state,&token,request);
+            let failed=result.is_err();
+            let text=match result{Ok(value)=>value.to_string(),Err(error)=>error.to_string()};
+            json!({"content":[{"type":"text","text":text}],"isError":failed})
+          }
           Some("tools/call") if req["params"]["name"]=="awo_report"=>{
             let a=&req["params"]["arguments"];
             let report=json!({"summary":a["summary"],"paths":a["paths"],"checks":a["checks"],"issues":a["issues"]});

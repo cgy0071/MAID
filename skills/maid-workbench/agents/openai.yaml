@@ -1,0 +1,3 @@
+interface:
+  display_name: "MAID Workbench"
+  short_description: "Check MAID roles, messages and session recovery"

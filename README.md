@@ -29,6 +29,10 @@ Open a new terminal and run `maid`. Prefer a portable copy? Download `MAID-<vers
 
 Run `maid --diagnose` to identify the executable, project index and host, or `maid --clients` to check client capabilities. On Home, press `/` to find a project, client or role, `Alt+I` for the inbox or `Alt+J` for recent tasks. Switch views with Tab. In Resume, `/` searches saved titles in this project.
 
+### Window context and restart
+
+Use the [optional skill](skills/maid-workbench/SKILL.md) with the installer switch `-InstallSkill`. In a managed client, send `{"op":"window_context"}` to `maid bridge` or call the MCP tool of the same name. It returns your current role, task and handoff. After Ctrl+C exits a client, click Restart in the project shell to resume a bound chat. New chat starts fresh with the same role fields. If you used the shell, type `exit` after finishing your work. Close chat removes the window.
+
 ### Ask the secretary to check the workspace
 
 Press S, choose an AI client that can run commands and ask "Which projects have queued tasks? Which windows are waiting for receipts?" The pinned secretary can check window roles, activity and input leases on the current host. The read-only query excludes chat text. Renaming a regular window does not grant access.
