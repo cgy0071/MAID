@@ -1,6 +1,6 @@
 # MAID - Multi-Agent Inter-harness Dispatch
 
-English | [Chinese](README.zh-CN.md)
+English | [中文](README.zh-CN.md)
 
 [Secretary guide](workbench/src/secretary-guide.en.md) covers workspace status, upgrades and task delivery.
 

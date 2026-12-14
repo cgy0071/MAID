@@ -2,7 +2,7 @@
 
 [Back to overview](../README.md)
 
-English | [Chinese](setup.zh-CN.md)
+English | [中文](setup.zh-CN.md)
 
 **Multi-Agent Inter-harness Dispatch** is a project secretary for people managing several projects. Tell your secretary which project you mean and what you want to achieve. It drafts a task that spells out the goal, the files that may change and how the result will be checked. If the scope is wrong, ask for a revision. Only dispatch when you approve the draft.
 
