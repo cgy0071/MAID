@@ -1,5 +1,7 @@
 # MAID host bridge for AWO
 
+The pinned secretary can also send `{"op":"workspace_status"}` through `maid bridge` without resuming a chat. Check `management` in the help response first. The reply contains `host_version` and `windows` with folder basename, name, role, secretary, alive, activity, input_held, queued and sent. Counts cover incoming tasks per window. Folder names may repeat. This read-only operation grants no AWO dispatch rights. See the [secretary guide](../workbench/src/secretary-guide.en.md).
+
 Run the matching native executable inside a MAID-resumed Codex or AGY conversation. Pass one UTF-8 JSON object on standard input (65,536 bytes maximum). The command writes one JSON value to stdout. Treat nonzero exit as unavailable or rejected. On rejection, read the JSON error fields `code`, `retryable` and `message` from stderr. Retry transient failures with the original key and identical payload. Never log the child environment or include credentials in a packet.
 
 ```python

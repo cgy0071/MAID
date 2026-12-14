@@ -300,8 +300,24 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
     match field(q,"op")?{
         "help"=>return Ok(json!({"window":["help","role","set_role"],
             "example":{"op":"set_role","role":"Reviewer"},
-            "scope":"Own window only. Existing roles are preserved. Use Alt+E to edit.",
+            "scope":"Role edits affect only this window. Existing roles are preserved. Use Alt+E to edit.",
+            "management":if src.info.secretary {vec!["workspace_status"]} else {vec![]},
             "verified_resume":identity(db,src).is_ok()})),
+        "workspace_status"=>{
+            ensure!(src.info.secretary,"Only the workspace secretary can inspect workspace status");
+            let mut windows=Vec::new();
+            for entry in h.entries.values(){
+                let info=getinfo(entry);
+                let (queued,sent):(i64,i64)=db.query_row(
+                    "SELECT count(CASE WHEN status='queued' THEN 1 END),count(CASE WHEN status='sent' THEN 1 END) FROM tasks WHERE to_window=?1",
+                    [&info.id],|row|Ok((row.get(0)?,row.get(1)?)))?;
+                windows.push(json!({"folder":Path::new(&info.cwd).file_name().and_then(|n|n.to_str()),
+                    "name":info.name,"secretary":info.secretary,"role":role(&h.state,entry)?,
+                    "alive":info.alive,"activity":info.activity,"input_held":entry.writer.is_some(),
+                    "queued":queued,"sent":sent}));
+            }
+            return Ok(json!({"host_version":env!("CARGO_PKG_VERSION"),"windows":windows}))
+        }
         "role"=>return Ok(json!({"role":role(&h.state,src)?})),
         "set_role"=>{
             ensure!(q.as_object().unwrap().len()==2,"Invalid set_role fields");
@@ -620,6 +636,21 @@ mod tests{
             }
             pause(3000);
         }
+        Ok(())
+    }
+    #[test]
+    fn secretary_status_is_scoped_and_excludes_private_content()->Result<()>{
+        let(mut h,a,b)=fixture("secretary-status")?;
+        let request=json!({"op":"workspace_status","secretary":true});
+        assert!(call(&mut h,&b,request.clone()).is_err());
+        let src=h.entries.get_mut(a["session_id"].as_str().unwrap()).unwrap();
+        src.info.secretary=true;
+        src.history=None;
+        assert_eq!(call(&mut h,&a,json!({"op":"help"}))?["management"][0],"workspace_status");
+        let result=call(&mut h,&a,request)?;
+        let rows=result["windows"].as_array().unwrap();
+        assert!(rows.iter().any(|r|r["role"]=="draw" && r["queued"]==0));
+        assert!(rows.iter().all(|r|r.get("token").is_none() && r.get("body").is_none() && r.get("cwd").is_none()));
         Ok(())
     }
     #[test]

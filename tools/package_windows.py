@@ -49,6 +49,8 @@ def verify_content(data, name, roots):
 def package_contents(exe, app, dependencies):
     for source, name in (
         (exe, "maid.exe"),
+        (ROOT / "workbench/src/secretary-guide.en.md", "secretary-guide.en.md"),
+        (ROOT / "workbench/src/secretary-guide.zh-CN.md", "secretary-guide.zh-CN.md"),
         (ROOT / "LICENSE", "LICENSE"),
         (ROOT / "docs/windows-workbench.md", "START-HERE.md"),
         (ROOT / "docs/windows-workbench.zh-CN.md", "START-HERE.zh-CN.md"),

@@ -2,6 +2,8 @@
 
 [English](README.md) | 中文
 
+[秘书管理手册](workbench/src/secretary-guide.zh-CN.md)介绍工作区状态查询、宿主升级与任务投递排查。
+
 **轻量级多项目 AI 终端工作台与项目秘书。**
 
 同时推进多个代码或科研项目时，你不必在十几个终端窗口间来回切换、反复核对每个 AI 改了什么。MAID 提供两种可独立使用、也可组合的形态：
@@ -26,6 +28,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 3. 详细说明见 [Windows 入门指南](docs/windows-workbench.zh-CN.md)，也可从本仓库 [Rust 源码](workbench/) 自行构建。
 
 用 `maid --diagnose` 查看当前程序、项目索引和宿主，或用 `maid --clients` 检查客户端能力。首页按 `/` 搜索项目、客户端或角色，`Alt+I` 查看待办，`Alt+J` 查看近期任务，Tab 切换视图。在 Resume 页按 `/` 搜索当前项目的历史对话标题。
+
+### 让秘书检查工作区
+
+按 S 设置秘书，选择可执行命令的 AI 客户端，然后问“哪些项目有任务积压？哪些窗口正在等回执？”秘书可只读查询当前宿主管理的窗口、角色、活动状态和输入权占用。查询结果不含聊天正文。普通窗口改名为秘书不会获得权限。
+
+```mermaid
+flowchart LR
+    A[置顶秘书] -->|只读查询| B[当前宿主]
+    B --> C[排队中] --> E[Alt+J 检查投递]
+    B --> D[已投递] --> F[Alt+I 核对回执]
+```
+
+升级后，若安装器提示宿主兼容，可保留现有对话。若秘书查不到状态，先核对宿主是否已更新。离线手册可运行 `maid --secretary-guide` 查看。
 
 ### 更新后台宿主
 

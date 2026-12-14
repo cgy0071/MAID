@@ -87,7 +87,7 @@ function Expand-MaidPackage([string]$Archive, [string]$Destination) {
     try {
         foreach ($entry in $zip.Entries) {
             $name = $entry.FullName
-            if ($name -cnotin @('maid.exe', 'LICENSE', 'START-HERE.md', 'START-HERE.zh-CN.md') -and
+            if ($name -cnotin @('maid.exe', 'LICENSE', 'START-HERE.md', 'START-HERE.zh-CN.md', 'secretary-guide.en.md', 'secretary-guide.zh-CN.md') -and
                 $name -cnotmatch '^licenses/[A-Za-z0-9][A-Za-z0-9_.+\-]*/[A-Za-z0-9][A-Za-z0-9_.+ -]*$') {
                 throw "Unexpected path in the MAID release package: $name"
             }
@@ -143,6 +143,15 @@ function Prepare-MaidWorkspaceHost([string]$Destination) {
                 Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --prepare-host-upgrade')
                 Write-Host '4. If Kept persists, check remaining work. Otherwise reopen MAID and verify Host: compatible with --diagnose.'
                 Write-Host 'English / Chinese guide: https://github.com/cgy0071/MAID#switching-the-background-host'
+            }
+            elseif (-not $check.Output.Trim()) {
+                # Older installers received empty output for both a matching host and no host.
+                $diagnosis = Invoke-MaidInstallerCommand $candidateExe '--diagnose'
+                if ($diagnosis.ExitCode -eq 0 -and $diagnosis.Output -match '(?m)^Host: compatible \| (\d+) live\s*$') {
+                    Write-Host "Background host compatible ($($Matches[1]) live). No restart needed, even if the running version differs."
+                } else {
+                    Write-Host 'No compatible host confirmed. Open MAID, then run maid --diagnose to check the host.'
+                }
             }
         }
     } catch {

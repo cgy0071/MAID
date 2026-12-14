@@ -1,5 +1,18 @@
 # MAID Secretary Guide
 
+## Check the workspace
+
+Ask the secretary which windows have queued tasks or who holds input. In PowerShell inside the secretary session, run
+
+```powershell
+'{"op":"help"}' | maid bridge
+'{"op":"workspace_status"}' | maid bridge
+```
+
+Look for `workspace_status` under `management`. Only the designated secretary can query this host. An ordinary window named Secretary has no such access. If unavailable, check the active installation with `where.exe maid` and `maid --diagnose`. Do not interpret a failed query as an empty workspace.
+
+Group windows by folder and role. Report the host version, running clients, input leases and incoming queued or sent tasks. A lease does not identify the person typing. Unknown activity does not imply idle. Check Alt+J for tasks and Alt+I for replies. This query cannot change windows or tasks.
+
 When troubleshooting, explain what you verified, what to do next, and how to tell whether it worked. If you cannot see another window, say what information is missing. Check only the status you need and keep private conversations out of reports.
 
 ## The client says Exited and stops accepting input
@@ -24,6 +37,8 @@ If you see `Update the host before cancelling queued messages`, an older fronten
 The old host registered a different upgrade target. Keep the original installation and recovery records. Save the output of `maid --diagnose` and the original window list. Have a maintainer back up roles, tasks, layout and recovery records and check both builds. Avoid editing the database or repeatedly running the installer.
 
 In this incident the maintainer waited for each client to become idle with an empty draft, exiting the conversation managing the upgrade last. Ctrl+D closed Codex. AGY stayed idle after two Ctrl+D presses. Ctrl+C worked, with a second press only after the client explicitly requested exit confirmation. Ctrl+C can interrupt active work. After the old host stopped, the maintainer matched every checkpoint to its original conversation and handed the pending records to the current build.
+
+When the installer reports a compatible host, keep your conversations open. Two releases can share the same host build, so the running executable may still show the previous version.
 
 Run `maid --diagnose` again and look for `Host: compatible`. Verify each original window and task. This recovery restored 12/12 conversations. If counts or identities differ, retain logs and backups and investigate missing entries before retrying.
 

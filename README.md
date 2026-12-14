@@ -2,6 +2,8 @@
 
 English | [Chinese](README.zh-CN.md)
 
+[Secretary guide](workbench/src/secretary-guide.en.md) covers workspace status, upgrades and task delivery.
+
 **A lightweight multi-project AI terminal workbench and project secretary.**
 
 When juggling multiple coding or research projects, you should not have to hop across a dozen terminals to track what each AI changed. MAID offers two modes that work independently or together:
@@ -26,6 +28,19 @@ Open a new terminal and run `maid`. Prefer a portable copy? Download `MAID-<vers
 3. See the [Windows guide](docs/windows-workbench.md) for details, or build from the [Rust source](workbench/).
 
 Run `maid --diagnose` to identify the executable, project index and host, or `maid --clients` to check client capabilities. On Home, press `/` to find a project, client or role, `Alt+I` for the inbox or `Alt+J` for recent tasks. Switch views with Tab. In Resume, `/` searches saved titles in this project.
+
+### Ask the secretary to check the workspace
+
+Press S, choose an AI client that can run commands and ask "Which projects have queued tasks? Which windows are waiting for receipts?" The pinned secretary can check window roles, activity and input leases on the current host. The read-only query excludes chat text. Renaming a regular window does not grant access.
+
+```mermaid
+flowchart LR
+    A[Pinned secretary] -->|Read only| B[Current host]
+    B --> C[Queued] --> E[Alt+J Check delivery]
+    B --> D[Sent] --> F[Alt+I Check receipts]
+```
+
+If the installer reports a compatible host, keep your conversations open. If the query is unavailable, check the running host version. Run `maid --secretary-guide en` for offline help.
 
 ### Switching the background host
 

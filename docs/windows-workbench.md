@@ -1,6 +1,12 @@
 # MAID for Windows x64
 
-## Compare and search conversations (candidate)
+## Ask the secretary to check the workspace
+
+Press S, choose an AI client that can run commands and ask "Which projects have queued tasks? Which windows are waiting for receipts?" The pinned secretary can check window roles, activity and input leases on the current host. The read-only query excludes chat text. Renaming a regular window does not grant access.
+
+If the installer reports a compatible host, keep your conversations open. If the query is unavailable, check the running host version. Run `maid --secretary-guide en` for offline help.
+
+## Compare and search conversations
 
 On a managed conversation in preview or read-only mode, press Alt+V to pin it. Select another conversation to see both. Tab or a click on the lower pane swaps them. The lower pane cannot type or resize its client. Scroll each pane independently. Alt+V removes the pin. Below 72 columns or 17 rows the second pane hides automatically.
 

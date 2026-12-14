@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.10.0 - 2026-12-14
+
+- The pinned secretary can check host version, activity, input leases and task counts across managed windows with a read-only workspace_status query.
+- English and Chinese secretary guides ship in the portable ZIP and remain available through maid --secretary-guide.
+- The installer explains when a compatible background host can keep running.
+
 ## v0.9.1 - 2026-12-14
 
 - Fix stuck keyboard focus when a client exits while typing. Return to the tree and keep the last output available.
