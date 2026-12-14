@@ -57,7 +57,7 @@ flowchart LR
 
 工作台采用极简的 **3 对象左树右视口**（置顶秘书 / 项目 / 对话窗口），正文只展示数据与控件，快捷键提示统一收口在最底部 1 行随焦点动态切换：
 
-![MAID v0.6.0 Windows 原生终端工作台实机截图](docs/images/workbench-overview.png)
+![MAID v0.10.0 Windows 原生终端工作台实机截图](docs/images/workbench-overview.png)
 
 截图来自 Windows 下实际运行的 MAID，使用示例项目和对话。
 
@@ -74,7 +74,7 @@ flowchart LR
 
 - **跨窗口消息与任务**：按 `Ctrl+K` 或点击 `[Send message]`，再点左栏选择目标。`Message` 不要求回执，`Task` 请求回执，`Task + return` 还会在源窗口显示摘要。Codex 和 AGY 默认在空闲且输入框为空时接收新消息。其他客户端请在目标窗口的 `[Receiving]` 中选择 `Allow limited`。升级前已排队的任务沿用原规则。
 
-![跨窗口任务派发：三段式 Send task 表单、直接点选左栏目标窗口与 Auto-return 自动回传](docs/images/workbench-send-task.png)
+![跨窗口消息与任务：Send message 表单、直接点选左栏目标与 Message / Task / Task + return 模式](docs/images/workbench-send-task.png)
 
 - **角色台账与跨项目交接**：按 `Alt+E` 打开三段式角色表单编辑 `Role / Task / Handoff note`（含直观示例占位提示），已分配角色会直接以标签显示在左侧边栏和目标选择器中；按 `Alt+T` 跨项目交接给已有或新建会话（拒绝静默覆盖已有资料）。
 

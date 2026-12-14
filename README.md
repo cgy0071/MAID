@@ -57,7 +57,7 @@ An update can install the new app while the previous host keeps your clients run
 
 The workbench uses a minimal **3-object split layout** (pinned Secretary, Projects, and Conversations). Main panels show only data and controls, while contextual key hints live in a dedicated 1-line footer that updates with focus:
 
-![MAID v0.6.0 Windows Native Terminal Workbench live screenshot](docs/images/workbench-overview.png)
+![MAID v0.10.0 Windows Native Terminal Workbench live screenshot](docs/images/workbench-overview.png)
 
 The screenshots show MAID running in Windows with sample projects and conversations.
 
@@ -74,7 +74,7 @@ Three border styles distinguish MAID controls from live terminal output:
 
 - **Send messages across windows** with `Ctrl+K` or `[Send message]`. Click a target in the sidebar. Choose `Message` for plain text, `Task` for a receipt or `Task + return` to see the summary in the source window. Codex and AGY receive new messages automatically at an empty, idle prompt. For other clients, choose `Allow limited` under `[Receiving]` in the target window. Tasks queued before upgrading keep their original rules.
 
-![Cross-window Send task 3-section form with click-to-select target and Auto-return](docs/images/workbench-send-task.png)
+![Cross-window Send message form with click-to-select target and Message, Task, and Task + return modes](docs/images/workbench-send-task.png)
 
 - **Roles and cross-project handoff**: press `Alt+E` to edit `Role`, `Task`, and `Handoff note` in a clean 3-section form with concrete example placeholders; assigned roles appear directly as badges in the sidebar and target pickers, and `Alt+T` transfers them across projects to an existing or newly created window (refusing silent overwrites).
 
