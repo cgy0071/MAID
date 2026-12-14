@@ -54,6 +54,7 @@ fn main() {
     // Only code that changes the background session service participates here.
     // Frontend-only releases can then reuse a healthy host and its live PTYs.
     let mut host_paths = [
+        "src/model_gate.rs", "src/ledger.rs",
         "src/occupied.rs", "src/adapters.rs", "src/host.rs", "src/bridge.rs", "src/upgrade.rs", "src/session.rs", "src/history.rs", "src/external.rs",
         "src/external/live.rs", "src/projects.rs", "src/update.rs", "src/receipt_tool.rs", "src/dsh_receipts.yml",
     ].into_iter().map(PathBuf::from).collect::<Vec<_>>();

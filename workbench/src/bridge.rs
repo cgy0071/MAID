@@ -1,11 +1,14 @@
 //! Window-authenticated local JSON API. The caller never supplies its own credential.
 use super::*;
+#[path="model_gate.rs"]
+pub(crate) mod gate;
 use rusqlite::{params, Connection, OptionalExtension};
 
 pub(crate) fn cli() -> Result<()> {
     if let Err(error)=run_cli(){
         let message=error.to_string();
         let code=match message.as_str(){
+            m @ ("model_unknown"|"model_mismatch"|"reasoning_unknown"|"reasoning_mismatch")=>m,
             "Idempotency conflict"|"Conflicting report"|"Target binding changed"|"Not awaiting report"=>"conflict",
             "Run inside a MAID conversation"|"Missing window credential"|"Expired window credential"|"Wrong caller or target"|"Wrong reviewer"|"Different projects"|"No verified resume identity"=>"unauthorized",
             "Bridge request exceeds 65536 bytes"|"Request too large"|"Unknown bridge operation"|"Incomplete task"=>"invalid_request",
@@ -44,6 +47,8 @@ pub(super) fn init(db:&Connection)->Result<()>{
         UNIQUE(owner,notice,external_key));
         CREATE TABLE IF NOT EXISTS bridge_reports(
         seq INTEGER PRIMARY KEY AUTOINCREMENT, delivery TEXT UNIQUE NOT NULL, report TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS bridge_pins(delivery TEXT PRIMARY KEY, observed TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS bridge_observations(delivery TEXT PRIMARY KEY, observed TEXT NOT NULL, at INTEGER NOT NULL);
         CREATE TEMP TABLE IF NOT EXISTS bridge_instance(id TEXT);
         INSERT INTO bridge_instance SELECT lower(hex(randomblob(16))) WHERE NOT EXISTS(SELECT 1 FROM bridge_instance);")?;
     Ok(())
@@ -67,30 +72,59 @@ pub(super) fn configure_child(cmd:&mut std::process::Command){
     if let Some(path)=LEDGER.get(){cmd.env("MAID_HOST_ROLES_DB",path);}
 }
 
-fn role(state:&str,e:&Entry)->Result<String>{
-    if let Some(path)=LEDGER.get(){return crate::ledger::role(path,&e.info.id)}
+fn role_path(state:&str)->Result<std::path::PathBuf>{
+    if let Some(path)=LEDGER.get(){return Ok(path.clone())}
     let root=Path::new(state).parent().context("Missing workspace")?;
-    crate::ledger::role(&root.join("roles.sqlite3"),&e.info.id)
+    Ok(root.join("roles.sqlite3"))
+}
+fn role(state:&str,e:&Entry)->Result<String>{
+    crate::ledger::role(&role_path(state)?,&e.info.id)
 }
 
-fn blocker(db:&Connection,e:&Entry)->Result<&'static str>{
+fn blocker(db:&Connection,e:&Entry,message:bool)->Result<&'static str>{
     if !e.session.alive(){return Ok("exited")}
     if !supported(e){return Ok("unsupported_client")}
     if e.quit.in_progress(){return Ok("upgrading")}
     if e.writer.is_some(){return Ok("input_held")}
     if e.delivery.is_some() || e.session.submitting(){return Ok("submitting")}
-    if db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=? AND status='sent' AND mode='awo')",[&e.info.id],|r|r.get::<_,bool>(0))?{return Ok("awaiting_receipt")}
+    if !message && db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=? AND status='sent' AND mode='awo')",[&e.info.id],|r|r.get::<_,bool>(0))?{return Ok("awaiting_receipt")}
     if e.info.policy==Policy::Disabled{return Ok("disabled")}
-    if getinfo(e).receive_left==0{return Ok("awaiting_grant")}
+    if !(message && e.info.policy.automatic(&e.info.kind)) && getinfo(e).receive_left==0{return Ok("awaiting_grant")}
     let Ok(parser)=e.session.parser.try_lock() else{return Ok("busy")};
     if !e.session.manual_input_observed()||!empty_dispatch_prompt(&e.info.kind,parser.screen()){return Ok("busy")}
     Ok("")
 }
 
+fn observation(e:&Entry)->Value{
+    e.session.parser.lock().map(|p|gate::observe(&e.info.kind,p.screen())).unwrap_or(json!({"model_source":"unavailable"}))
+}
+pub(super) fn preflight(db:&Connection,id:&str,kind:&str,screen:&vt100::Screen)->Result<Option<Value>>{
+    let rule:Option<String>=db.query_row("SELECT json_extract(request,'$.constraint') FROM bridge WHERE delivery=?",[id],|r|r.get(0))?;
+    let obs=gate::observe(kind,screen);
+    db.execute("INSERT OR REPLACE INTO bridge_observations VALUES(?,?,unixepoch())",params![id,obs.to_string()])?;
+    if let Some(rule)=rule{
+        let rule:Value=serde_json::from_str(&rule)?;
+        let pinned:String=db.query_row("SELECT observed FROM bridge_pins WHERE delivery=?",[id],|r|r.get(0))?;
+        let original:Value=serde_json::from_str(&pinned)?;
+        let check=gate::check(&rule,&obs).and_then(|_|{
+            ensure!(obs["model"]==original["model"],"model_changed");
+            ensure!(obs["reasoning"]==original["reasoning"],"reasoning_changed");
+            Ok(())
+        });
+        if let Err(err)=check{
+            db.execute("UPDATE tasks SET status='failed',failure_reason=? WHERE task_id=?",params![err.to_string(),id])?;
+            return Ok(None)
+        }
+        return Ok(Some(obs))
+    }
+    Ok(Some(Value::Null))
+}
+
 fn agent(h:&Hub,e:&Entry)->Result<Value>{
     let id=identity(h.db()?,e)?;
-    let reason=blocker(h.db()?,e)?;
-    Ok(json!({"role":role(&h.state,e)?,"identity":id,"readonly":!supported(e)||!e.session.alive(),
+    let reason=blocker(h.db()?,e,false)?;
+    let model=observation(e);
+    Ok(json!({"model":model["model"],"reasoning":model["reasoning"],"model_source":model["model_source"],"role":role(&h.state,e)?,"identity":id,"readonly":!supported(e)||!e.session.alive(),
         "available":reason.is_empty(),"reason":reason,"activity":getinfo(e).activity}))
 }
 
@@ -113,12 +147,17 @@ fn lookup(h:&Hub,owner:&str,key:&str,notice:bool,request:Option<&Value>)->Result
     let reason=if status=="queued" && reason.is_empty(){
         let dst=field(&pair[1]["identity"],"session_id")?;
         match h.entries.get(dst){
-            Some(e)=>blocker(db,e)?.to_string(),
+            Some(e)=>blocker(db,e,serde_json::from_str::<Value>(&saved)?["op"]=="message")?.to_string(),
             None=>"target_closed".into()
         }
     }else{reason};
     if notice{return Ok(json!({"status":if status=="done"{"sent"}else{&status},"reason":reason}))}
     let mut result=json!({"key":key,"id":id,"from":pair[0]["identity"],"to":pair[1]["identity"],"status":status,"reason":reason});
+    if let Some((obs,at))=db.query_row("SELECT observed,at FROM bridge_observations WHERE delivery=?",[&id],
+        |r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).optional()?{
+        result["preflight"]=serde_json::from_str(&obs)?;
+        result["preflight"]["observed_at"]=json!(at);
+    }
     if let Some(report)=report {
         result["seq"]=json!(seq);
         result["report"]=serde_json::from_str(&report)?;
@@ -139,6 +178,18 @@ fn binding(h:&Hub,id:&str)->Result<Value>{
     ensure!(!role.is_empty(),"Assign a MAID role first");
     Ok(json!({"identity":identity(h.db()?,e)?,"role":role}))
 }
+fn contact(h:&Hub,src:&str,dst:&str)->bool{
+    if src==dst{return false}
+    if h.entries.get(src).zip(h.entries.get(dst)).is_some_and(|(a,b)|a.info.cwd==b.info.cwd){return true}
+    std::fs::read(Path::new(&h.state).join("message-contacts.json")).ok()
+        .and_then(|b|serde_json::from_slice::<Vec<[String;2]>>(&b).ok())
+        .is_some_and(|pairs|pairs.iter().any(|[a,b]|(a==src&&b==dst)||(a==dst&&b==src)))
+}
+fn message_pair(h:&Hub,src:&str,dst:&str)->Result<Value>{
+    ensure!(contact(h,src,dst),"Different projects");
+    ensure!(h.entries.get(dst).is_some_and(|e|e.info.policy!=Policy::Disabled),"Receiving disabled");
+    Ok(json!([binding(h,src)?,binding(h,dst)?]))
+}
 fn pair(h:&Hub,src:&str,dst:&str)->Result<Value>{
     let a=binding(h,src)?;
     let b=binding(h,dst)?;
@@ -149,12 +200,13 @@ fn pair(h:&Hub,src:&str,dst:&str)->Result<Value>{
 // This runs under the host mutex before any PTY write. A stale binding
 // becomes terminal, even if a future window acquires the same display name.
 pub(super) fn check_pending(h:&Hub,db:&Connection)->Result<()>{
-    let mut stmt=db.prepare_cached("SELECT delivery,from_window,to_window,snapshot FROM bridge JOIN tasks ON delivery=task_id WHERE status='queued' AND delivery_started=0")?;
-    let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?;
+    let mut stmt=db.prepare_cached("SELECT delivery,from_window,to_window,snapshot,mode FROM bridge JOIN tasks ON delivery=task_id WHERE status='queued' AND delivery_started=0")?;
+    let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?)))?;
     for row in rows{
-        let (id,src,dst,snapshot)=row?;
+        let (id,src,dst,snapshot,mode)=row?;
         let old:Value=serde_json::from_str(&snapshot)?;
-        if !pair(h,&src,&dst).is_ok_and(|p|p==old){
+        let current=if mode=="message"{message_pair(h,&src,&dst)}else{pair(h,&src,&dst)};
+        if !current.is_ok_and(|p|p==old){
             db.execute("UPDATE tasks SET status='failed',failure_reason='binding_changed' WHERE task_id=?",[id])?;
         }
     }
@@ -167,10 +219,21 @@ fn enqueue(h:&Hub,owner:&str,q:&Value,notice:bool)->Result<Value>{
     let prior=lookup(h,owner,key,notice,Some(q))?;
     if !prior.is_null(){return Ok(prior)}
     let target=if notice {owner} else {field(&q["to"],"session_id")?};
-    let snap=pair(h,owner,target)?;
+    let message=q["op"]=="message";
+    let snap=if message{message_pair(h,owner,target)?}else{pair(h,owner,target)?};
+    let pin=if q["op"]=="queue_checked"{
+        let obs=observation(&h.entries[target]);
+        gate::check(&q["constraint"],&obs)?;
+        Some(obs)
+    }else{ensure!(q.get("constraint").is_none(),"Invalid constraint operation");None};
     let tx=db.unchecked_transaction()?;
     let id:String=tx.query_row("SELECT lower(hex(randomblob(16)))",[],|r|r.get(0))?;
-    let body=if notice{
+    let body=if message{
+        ensure!(q["to"]==snap[1]["identity"],"Wrong caller or target");
+        let text=q["body"].as_str().context("Invalid message")?;
+        ensure!(!text.trim().is_empty(),"Invalid message");
+        format!("[MAID message from {}] {}",snap[0]["role"].as_str().unwrap(),text)
+    }else if notice{
         let task=field(q,"task")?;
         ensure!([task,key].iter().all(|s|s.bytes().all(|c|c.is_ascii_alphanumeric()||b"_.:-".contains(&c))),"Invalid task or event ID");
         ensure!(snap[0]["identity"]==q["lead"],"Wrong reviewer");
@@ -192,7 +255,10 @@ fn enqueue(h:&Hub,owner:&str,q:&Value,notice:bool)->Result<Value>{
         }
     };
     ensure!(body.len()<=16000&&!body.chars().any(char::is_control),"Invalid or oversized delivery");
-    tx.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,mode) VALUES(?,?,?,?,0,?)",params![id,owner,target,body,if notice{"notice"}else{"awo"}])?;
+    tx.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,mode) VALUES(?,?,?,?,0,?)",params![id,owner,target,body,if notice{"notice"}else if message{"message"}else{"awo"}])?;
+    if let Some(pin)=pin{
+        tx.execute("INSERT INTO bridge_pins VALUES(?,?)",params![id,pin.to_string()])?;
+    }
     tx.execute("INSERT INTO bridge(delivery,owner,external_key,notice,request,snapshot) VALUES(?,?,?,?,?,?)",params![id,owner,key,notice,q.to_string(),snap.to_string()])?;
     tx.commit()?;
     lookup(h,owner,key,notice,None)
@@ -208,7 +274,7 @@ fn report(h:&Hub,owner:&str,q:&Value)->Result<Value>{
         &&(obj["checks"].is_string()||obj["checks"].is_array())&&obj["issues"].is_array()
         &&obj.to_string().len()<=32000,"Invalid report");
     let tx=db.unchecked_transaction()?;
-    let snapshot:String=tx.query_row("SELECT snapshot FROM bridge JOIN tasks ON delivery=task_id WHERE delivery=? AND notice=0 AND to_window=?",params![id,owner],|r|r.get(0))?;
+    let snapshot:String=tx.query_row("SELECT snapshot FROM bridge JOIN tasks ON delivery=task_id WHERE delivery=? AND notice=0 AND mode='awo' AND to_window=?",params![id,owner],|r|r.get(0))?;
     ensure!(serde_json::from_str::<Value>(&snapshot)?[1]==binding(h,owner)?,"Target binding changed");
     let old:Option<(i64,String)>=tx.query_row("SELECT seq,report FROM bridge_reports WHERE delivery=?",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     let seq=if let Some((seq,old))=old{
@@ -230,11 +296,43 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
     let q=&v["request"];
     ensure!(q.to_string().len()<=65536,"Request too large");
     let db=h.db()?;
+    // Window-local metadata requires the live credential, not a resumed chat ID.
+    match field(q,"op")?{
+        "help"=>return Ok(json!({"window":["help","role","set_role"],
+            "example":{"op":"set_role","role":"Reviewer"},
+            "scope":"Own window only. Existing roles are preserved. Use Alt+E to edit.",
+            "verified_resume":identity(db,src).is_ok()})),
+        "role"=>return Ok(json!({"role":role(&h.state,src)?})),
+        "set_role"=>{
+            ensure!(q.as_object().unwrap().len()==2,"Invalid set_role fields");
+            let name=field(q,"role")?.trim();
+            let saved=crate::ledger::seed_role(&role_path(&h.state)?,&owner,name)?;
+            ensure!(saved==name,"Role already assigned or transferred. Use Alt+E to edit.");
+            return Ok(json!({"role":saved}))
+        }
+        _=>{}
+    }
     let who=identity(db,src)?;
     match field(q,"op")?{
         "caller"=>Ok(who),
         "agents"=>Ok(Value::Array(h.entries.values().filter(|e|e.info.cwd==src.info.cwd&&e.history.is_some()&&e.session.alive()).map(|e|agent(h,e)).collect::<Result<Vec<_>>>()?)),
-        "queue"|"notify"=>enqueue(h,&owner,q,q["op"]=="notify"),
+        "contacts"=>Ok(Value::Array(h.entries.keys().filter(|id|contact(h,&owner,id))
+            .filter_map(|id|binding(h,id).ok()).collect())),
+        "message"|"queue_checked"|"queue"|"notify"=>enqueue(h,&owner,q,q["op"]=="notify"),
+        "dismiss_notice"=>{
+            let event=field(q,"event")?;
+            let task=field(q,"task")?;
+            let current=binding(h,&owner)?;
+            ensure!(current["identity"]==q["lead"],"Wrong reviewer");
+            let (id,request,snapshot):(String,String,String)=db.query_row(
+                "SELECT delivery,request,snapshot FROM bridge WHERE owner=? AND external_key=? AND notice=1",
+                params![owner,event],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            ensure!(serde_json::from_str::<Value>(&request)?["task"]==task
+                && serde_json::from_str::<Value>(&snapshot)?[0]==current,"Wrong reviewer");
+            db.execute("UPDATE tasks SET status='cancelled',failure_reason='already_reviewed'
+                WHERE task_id=? AND mode='notice' AND status='queued' AND delivery_started=0",[id])?;
+            lookup(h,&owner,event,true,None)
+        },
         "lookup"=>lookup(h,&owner,field(q,"key")?,false,None),
         "events"=>{
             let after=q["after"].as_i64().filter(|n|*n>=0).context("Invalid event cursor")?;
@@ -281,6 +379,268 @@ mod tests{
         let envelope=json!({"op":"bridge","token":token,"request":req});
         h.op(1,envelope)
     }
+    #[test]
+    #[ignore = "requires AWO_ROOT and AWO_PYTHON"]
+    fn awo_two_round_contract() -> Result<()> {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+        let (mut h, lead, draw) = fixture("awo-rounds")?;
+        let root = Path::new(lead["launch_cwd"].as_str().unwrap());
+        crate::ledger::edit_fields(&root.join("roles.sqlite3"), lead["session_id"].as_str().unwrap(),
+            &["lead".into(), String::new(), String::new()], &["PaperLead".into(), String::new(), String::new()])?;
+        let lead_id = lead["session_id"].as_str().unwrap();
+        let mut child = Command::new(std::env::var("AWO_PYTHON")?)
+            .args(["-I", "-B", "-X", "utf8", "tests/awo_rounds.py"])
+            .arg(std::env::var("AWO_ROOT")?).arg(root)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let mut input = child.stdin.take().unwrap();
+        for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+            let q: Value = serde_json::from_str(&line?)?;
+            if matches!(q["op"].as_str(),Some("queue_checked"|"agents")){
+                h.entries[draw["session_id"].as_str().unwrap()].session.parser.lock().unwrap()
+                    .process("\x1b[2J\x1b[H› Ask Codex to do anything\r\ngpt-test high · 90% left".as_bytes());
+            }
+            let who = if q["op"]=="report" { &draw } else { &lead };
+            if q["op"]=="notify" && call(&mut h, who, q.clone())?["status"]=="queued" {
+                h.op(2,json!({"op":"acquire","id":lead_id}))?;
+                let blocked = call(&mut h, who, q.clone())?;
+                assert_eq!(blocked["reason"],"input_held");
+                h.pump()?;
+                assert_eq!(call(&mut h,who,q.clone())?["status"],"queued");
+                h.op(2,json!({"op":"release","id":lead_id}))?;
+            }
+            let reply = call(&mut h, who, q.clone())?;
+            // Simulate terminal acknowledgement only, never send to real clients.
+            let notices:i64=h.db()?.query_row("SELECT count(*) FROM bridge WHERE notice=1",[],|r|r.get(0))?;
+            // Leave the second reminder queued until the controller records the verdict.
+            if (q["op"]=="queue_checked" || (q["op"]=="notify" && notices==1)) && reply["status"]=="queued" {
+                let notice = q["op"]=="notify";
+                let key = if notice { &q["event"] } else { &q["key"] };
+                let id: String = h.db()?.query_row(
+                    "SELECT delivery FROM bridge WHERE external_key=? AND notice=?",
+                    params![key.as_str().unwrap(), notice], |r|r.get(0))?;
+                let dst = if notice { &lead } else { &draw };
+                h.db()?.execute("UPDATE tasks SET delivery_started=1 WHERE task_id=?", [&id])?;
+                let (tx, ack) = std::sync::mpsc::channel();
+                h.entries.get_mut(dst["session_id"].as_str().unwrap()).unwrap().delivery =
+                    Some(TrackedDelivery { task:id, ack, result:None });
+                tx.send(Submission::Submitted).unwrap();
+                h.pump()?;
+            }
+            writeln!(input, "{reply}")?;
+            input.flush()?;
+        }
+        ensure!(child.wait()?.success(), "AWO workflow failed");
+        for notice in [false,true] {
+            let n:i64=h.db()?.query_row("SELECT count(*) FROM bridge JOIN tasks ON delivery=task_id WHERE notice=? AND status='done'",[notice],|r|r.get(0))?;
+            assert_eq!(n,if notice {1} else {2});
+        }
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE mode='notice' AND status='cancelled' AND failure_reason='already_reviewed'",[],|r|r.get::<_,i64>(0))?,1);
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_message_contacts_and_revocation()->Result<()>{
+        let(mut h,a,b)=fixture("contacts")?;
+        let dst=b["session_id"].as_str().unwrap();
+        h.entries.get_mut(dst).unwrap().info.cwd.push_str("-other");
+        let b=identity(h.db()?,&h.entries[dst])?;
+        let q=json!({"op":"message","to":b,"key":"discussion","body":"接口讨论"});
+        assert!(call(&mut h,&a,q.clone()).is_err());
+        let path=Path::new(&h.state).join("message-contacts.json");
+        std::fs::write(&path,json!([[a["session_id"],dst]]).to_string())?;
+        assert_eq!(call(&mut h,&a,json!({"op":"contacts"}))?[0]["identity"],b);
+        assert!(call(&mut h,&a,request(&a,&b)).is_err());
+        h.op(2,json!({"op":"acquire","id":dst}))?;
+        let row=call(&mut h,&a,q.clone())?;
+        assert_eq!(row["reason"],"input_held");
+        assert_eq!(call(&mut h,&a,q)?["id"],row["id"]);
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE mode='message' AND auto_return=0",[],|r|r.get::<_,i64>(0))?,1);
+        std::fs::write(path,"[]")?;
+        h.pump()?;
+        assert_eq!(call(&mut h,&a,json!({"op":"lookup","key":"discussion"}))?["reason"],"binding_changed");
+        Ok(())
+    }
+
+    #[test]
+    fn message_delivered_without_receipt()->Result<()>{
+        let(mut h,a,b)=fixture("msg-delivery")?;
+        let dst=b["session_id"].as_str().unwrap();
+        let entry=h.entries.get_mut(dst).unwrap();
+        entry.info.policy=Policy::Automatic;
+        let parser=entry.session.parser.clone();
+        h.op(3,json!({"op":"acquire","id":dst}))?;
+        let q=json!({"op":"message","key":"update","to":b,"body":"integration check"});
+        let row=call(&mut h,&a,q.clone())?;
+        assert_eq!(row["reason"],"input_held");
+        std::thread::sleep(Duration::from_millis(300));
+        parser.lock().unwrap().process("\x1b[2J\x1b[H› Ask Codex to do anything".as_bytes());
+        h.op(3,json!({"op":"release","id":dst}))?;
+        for _ in 0..100{
+            h.pump()?;
+            if call(&mut h,&a,json!({"op":"lookup","key":"update"}))?["status"]=="delivered"{
+                assert_eq!(call(&mut h,&a,q)?["id"],row["id"]);
+                return Ok(())
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        bail!("message did not reach the isolated PTY")
+    }
+
+    #[test]
+    fn checked_model_queue()->Result<()>{
+        let(mut h,a,b)=fixture("model")?;
+        let mut q=request(&a,&b);
+        q["op"]=json!("queue_checked");
+        q["constraint"]=json!({"models":["gpt-primary","gpt-test"],"reasoning":"high"});
+        assert_eq!(call(&mut h,&a,q.clone()).unwrap_err().to_string(),"model_unknown");
+        let dst=b["session_id"].as_str().unwrap();
+        let set=|h:&Hub,level:&str|{
+            let mut p=h.entries[dst].session.parser.lock().unwrap();
+            p.process(format!("\x1b[2J\x1b[H› Ask Codex to do anything\r\ngpt-test {level} · 90% left").as_bytes());
+        };
+        set(&h,"high");
+        let row=call(&mut h,&a,q.clone())?;
+        q["constraint"]["models"]=json!(["gpt-test"]);
+        assert_eq!(call(&mut h,&a,q).unwrap_err().to_string(),"Idempotency conflict");
+        set(&h,"low");
+        {
+            let p=h.entries[dst].session.parser.lock().unwrap();
+            assert!(preflight(h.db()?,row["id"].as_str().unwrap(),"codex",p.screen())?.is_none());
+        }
+        let result=call(&mut h,&a,json!({"op":"lookup","key":"digest"}))?;
+        assert_eq!(result["reason"],"reasoning_mismatch");
+        assert_eq!(result["preflight"]["model"],"gpt-test");
+        assert!(result["preflight"]["observed_at"].is_number());
+        let mut p=vt100::Parser::new(10,100,0);
+        p.process(">\r\n? for shortcuts    auto · Gemini 4 Hydrogen · medium".as_bytes());
+        assert_eq!(gate::observe("agy",p.screen())["model"],"Gemini 4 Hydrogen");
+        Ok(())
+    }
+
+    #[test]
+    fn queued_model_switch_even_to_allowed_alternative_fails()->Result<()>{
+        let (mut h,a,b)=fixture("drift")?;
+        let dst=b["session_id"].as_str().unwrap();
+        let parser=h.entries[dst].session.parser.clone();
+        let mut q=request(&a,&b);
+        q["op"]=json!("queue_checked");
+        q["constraint"]=json!({"models":["gpt-a","gpt-b","gpt-c"]});
+        let set=|model:&str|parser.lock().unwrap().process(format!("\x1b[2J\x1b[H› Ask Codex to do anything\r\n{model} high · 80% left").as_bytes());
+        std::thread::sleep(Duration::from_millis(350));
+        for model in ["gpt-a","gpt-c","unknown"]{
+            set("gpt-b");
+            q["key"]=json!(model);
+            let row=call(&mut h,&a,q.clone())?;
+            assert_eq!(row["status"],"queued");
+            set(model);
+            h.entries.get_mut(dst).unwrap().grant=Some(ReceiveGrant{left:1,expires:None,explicit:true,sent:None});
+            h.pump()?;
+            let r=call(&mut h,&a,json!({"op":"lookup","key":model}))?;
+            assert_eq!(r["id"],row["id"]);
+            assert_eq!(r["status"],"failed");
+            assert_eq!(r["reason"],if model=="unknown"{"model_unknown"}else{"model_changed"});
+            assert!(h.entries[dst].delivery.is_none() && !h.entries[dst].session.submitting());
+            assert!(h.entries[dst].grant.as_ref().unwrap().sent.is_none());
+            assert_eq!(call(&mut h,&a,q.clone())?["id"],row["id"]);
+            println!("{model} {} {} {}",r["status"],r["reason"],r["preflight"]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore="Starts real Codex and AGY in isolated directories; requires explicit opt-in"]
+    fn live_m03()->Result<()>{
+        let root=std::path::PathBuf::from(std::env::var("MAID_M03_ROOT")?).join(format!("probe-{}",std::process::id()));
+        std::fs::create_dir(&root)?;
+        std::fs::create_dir(root.join("state"))?;
+        let db=Connection::open_in_memory()?;
+        init_task_ledger(&db)?;
+        let mut h=Hub{db:Some(db),state:root.join("state").display().to_string(),..Default::default()};
+        let mut ids=vec![];
+        for client in [Client::Agy,Client::Codex]{
+            let kind=client.kind();
+            let cwd=root.join(kind);
+            std::fs::create_dir(&cwd)?;
+            let row=h.op(1,json!({"op":"create","kind":kind,"cwd":cwd,"rows":32,"cols":160}))?;
+            let id=row["id"].as_str().unwrap();
+            let e=h.entries.get_mut(id).unwrap();
+            e.history=Some(Key{client,id:kind.into(),log:None});
+            e.info.policy=Policy::Automatic;
+            crate::ledger::edit_fields(&root.join("roles.sqlite3"),id,&Default::default(),&[kind.into(),String::new(),String::new()])?;
+            ids.push(identity(h.db()?,&h.entries[id])?);
+        }
+        let pause=|ms|std::thread::sleep(Duration::from_millis(ms));
+        pause(4500);
+        for who in &ids{
+            let id=who["session_id"].as_str().unwrap();
+            let e=&h.entries[id];
+            let screen=||e.session.parser.lock().unwrap().screen().contents();
+            let initial=screen();
+            if initial.contains("Yes, I trust this folder") || initial.contains("Yes, continue") && initial.contains("trust"){
+                println!("trust {}",e.info.kind);
+                e.session.input(b"\r")?;
+                pause(3500);
+            }
+            println!("{} idle {}",e.info.kind,observation(e));
+            if empty_dispatch_prompt(&e.info.kind,e.session.parser.lock().unwrap().screen()){
+                e.session.input(b"/model")?;
+                pause(700);
+                assert!(observation(e)["model"].is_null());
+                println!("menu {} {}",e.info.kind,observation(e));
+                e.session.input(b"\x1b")?;
+                pause(400);
+                if screen().contains("/model"){e.session.input(b"\x15")?;pause(400);}
+            }
+        }
+        if std::env::var("MAID_M03_SEND").is_ok(){
+            std::fs::write(root.join("state/message-contacts.json"),json!([[ids[0]["session_id"],ids[1]["session_id"]]]).to_string())?;
+            for i in 0..2{
+                let dst=ids[i]["session_id"].as_str().unwrap();
+                let src=&ids[1-i];
+                let q=json!({"op":"message","key":"ping","to":ids[i],"body":"M03 isolated test. Reply only OK. Do not use tools."});
+                let r=call(&mut h,src,q)?;
+                println!("{} queued {}",ids[i]["kind"],r["reason"]);
+                let mut status=Value::Null;
+                let mut busy=false;
+                for _ in 0..120{
+                    h.pump()?;
+                    pause(120);
+                    status=call(&mut h,src,json!({"op":"lookup","key":"ping"}))?["status"].clone();
+                    let e=&h.entries[dst];
+                    let screen=||e.session.parser.lock().unwrap().screen().contents();
+                    if (screen().contains("esc to interrupt") || screen().contains("esc to cancel") || format!("{:?}",getinfo(e).activity)=="Working") && !busy{
+                        assert!(observation(e)["model"].is_null());
+                        println!("busy {} {}",e.info.kind,observation(e));busy=true;
+                    }
+                    if status=="delivered" && busy{break}
+                }
+                println!("{} {status}",ids[i]["kind"]);
+                assert_eq!(status,"delivered");
+            }
+            pause(3000);
+        }
+        Ok(())
+    }
+    #[test]
+    fn new_window_can_label_only_itself()->Result<()>{
+        let(mut h,a,b)=fixture("local-role")?;
+        let id=a["session_id"].as_str().unwrap();
+        h.entries.get_mut(id).unwrap().history=None;
+        let db=role_path(&h.state)?;
+        Connection::open(&db)?.execute("DELETE FROM notes WHERE identity=?",[id])?;
+        assert_eq!(call(&mut h,&a,json!({"op":"help"}))?["verified_resume"],false);
+        assert!(call(&mut h,&a,json!({"op":"agents"})).is_err());
+        assert!(call(&mut h,&a,json!({"op":"set_role","role":"bad","to":b})).is_err());
+        for _ in 0..2{
+            assert_eq!(call(&mut h,&a,json!({"op":"set_role","role":"设计文档负责人"}))?["role"],"设计文档负责人");
+        }
+        assert!(call(&mut h,&a,json!({"op":"set_role","role":"replacement"})).is_err());
+        assert_eq!(call(&mut h,&a,json!({"op":"role"}))?["role"],"设计文档负责人");
+        assert_eq!(call(&mut h,&b,json!({"op":"role"}))?["role"],"draw");
+        Ok(())
+    }
+
     fn request(a:&Value,b:&Value)->Value{
         json!({"op":"queue","key":"digest","from":a,"to":b,"packet":{"task_id":"round","nonce":"nonce","maid":{},"completion":{}}})
     }
@@ -293,7 +653,12 @@ mod tests{
         let who=|h:&Hub,w:&Value|identity(h.db().unwrap(),&h.entries[w["session_id"].as_str().unwrap()]);
         let a=who(&h,&a)?;
         let b=who(&h,&b)?;
-        let q=request(&a,&b);
+        let mut q=request(&a,&b);
+        q["op"]=json!("queue_checked");
+        q["constraint"]=json!({"models":["gpt-b"]});
+        std::thread::sleep(Duration::from_millis(300));
+        h.entries[b["session_id"].as_str().unwrap()].session.parser.lock().unwrap()
+            .process("\x1b[2J\x1b[H› Ask Codex to do anything\r\ngpt-b high · 80% left".as_bytes());
         h.db()?.execute_batch("CREATE TEMP TRIGGER fail_insert BEFORE INSERT ON bridge BEGIN SELECT RAISE(ABORT,'test'); END;")?;
         assert!(call(&mut h,&a,q.clone()).is_err());
         assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,0);
@@ -308,6 +673,8 @@ mod tests{
         let record=call(&mut h,&a,json!({"op":"lookup","key":"digest"}))?;
         assert_eq!(record["id"],saved["id"]);
         assert_eq!(record["status"],"failed");
+        assert_eq!(record["reason"],"binding_changed");
+        assert!(record.get("preflight").is_none());
         Ok(())
     }
 
@@ -330,6 +697,27 @@ mod tests{
         h.entries.get_mut(id).unwrap().history.as_mut().unwrap().id="changed".into();
         h.pump()?;
         assert_eq!(call(&mut h,&a,q)?["reason"],"binding_changed");
+        Ok(())
+    }
+
+    #[test]
+    fn only_owner_can_dismiss_matching_unsent_notice()->Result<()> {
+        let (mut h,a,b)=fixture("dismiss")?;
+        let task=call(&mut h,&a,request(&a,&b))?;
+        h.db()?.execute("UPDATE tasks SET status='sent' WHERE task_id=?",[task["id"].as_str().unwrap()])?;
+        call(&mut h,&b,json!({"op":"report","delivery":task["id"],"report":{"summary":"ok","paths":["drawing"],"issues":[],"checks":"ok"}}))?;
+        let notice=json!({"op":"notify","task":"round","event":"event","lead":a});
+        let mut dismiss=json!({"op":"dismiss_notice","task":"wrong","event":"event","lead":a});
+        call(&mut h,&a,notice.clone())?;
+        assert!(call(&mut h,&a,dismiss.clone()).is_err());
+        dismiss["task"]=json!("round");
+        assert!(call(&mut h,&b,dismiss.clone()).is_err());
+        h.db()?.execute("UPDATE tasks SET delivery_started=1 WHERE mode='notice'",[])?;
+        assert_eq!(call(&mut h,&a,dismiss.clone())?["status"],"queued");
+        h.db()?.execute("UPDATE tasks SET delivery_started=0 WHERE mode='notice'",[])?;
+        assert_eq!(call(&mut h,&a,dismiss.clone())?["status"],"cancelled");
+        assert_eq!(call(&mut h,&a,dismiss)?["reason"],"already_reviewed");
+        assert_eq!(call(&mut h,&a,notice)?["status"],"cancelled");
         Ok(())
     }
 

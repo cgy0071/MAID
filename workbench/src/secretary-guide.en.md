@@ -1,0 +1,45 @@
+# MAID Secretary Guide
+
+When troubleshooting, explain what you verified, what to do next, and how to tell whether it worked. If you cannot see another window, say what information is missing. Check only the status you need and keep private conversations out of reports.
+
+## Update ready still appears after an upgrade
+
+1. Run `where.exe maid` and `maid --diagnose` in PowerShell. Check the executable, project index, host warning and live session count. Two builds can share a version number. Closing the workbench can leave sessions running in the background.
+2. Save any drafts and press Ctrl+] in each window that holds input control. From read-only mode or Home, press Alt+J to inspect tasks and Alt+I to check receipts.
+3. Let active clients finish. If a window still needs a checkpoint, verify that its history is saved and exit from inside the client. Close removes the window and may prevent automatic recovery. Save shell work separately.
+4. When the user requests a switch, run `maid --prepare-host-upgrade`. If the output says Kept, the previous host is still running. Avoid killing processes, clearing queues or deleting locks. Reopen MAID and run `maid --diagnose` again. Check that the warning has cleared and verify projects, windows and tasks.
+
+### Cancelling a queued message blocks an upgrade
+
+If you see `Update the host before cancelling queued messages`, an older frontend may be blocking cancellation solely because the builds differ. Reopen the updated frontend and check the target and task with Alt+J. Choose Remove only if the user wants to withdraw it. The host checks that the destination matches and delivery has not started. If delivery has started or the host lacks cancellation support, refresh and check the recipient before resending.
+
+### A different replacement host is already planned
+
+The old host registered a different upgrade target. Keep the original installation and recovery records. Save the output of `maid --diagnose` and the original window list. Have a maintainer back up roles, tasks, layout and recovery records and check both builds. Avoid editing the database or repeatedly running the installer.
+
+In this incident the maintainer waited for each client to become idle with an empty draft, exiting the conversation managing the upgrade last. Ctrl+D closed Codex. AGY stayed idle after two Ctrl+D presses. Ctrl+C worked, with a second press only after the client explicitly requested exit confirmation. Ctrl+C can interrupt active work. After the old host stopped, the maintainer matched every checkpoint to its original conversation and handed the pending records to the current build.
+
+Run `maid --diagnose` again and look for `Host: compatible`. Verify each original window and task. This recovery restored 12/12 conversations. If counts or identities differ, retain logs and backups and investigate missing entries before retrying.
+
+## A message is queued or waiting for a receipt
+
+- queued means delivery is pending. Check whether the target is online, has a draft, needs approval or sign-in, or restricts incoming messages. Automatic waits for a supported client to become idle. Manual requires permission. Disabled pauses delivery. A queued message may go through immediately when allowed. Avoid sending it twice.
+- sent means MAID has delivered the task and is waiting for a receipt. Check the task ID and target window first. To acknowledge the task, the recipient can run `maid reply TASK_ID "result summary"` inside the receiving session, replacing TASK_ID with the original ID.
+- If the work is complete and a receipt is unnecessary, Stop waiting ends the wait while the client continues running. Remove drops a queued task. Let the user decide whether to give up a task or receipt.
+- done means the receipt arrived. Verify the deliverables separately. For failed tasks, check the failure reason and whether the target already acted before retrying.
+
+## A project or conversation is missing
+
+- Press ? to check the project index. P registers a folder and N starts a conversation. Select a project and press A for its history. Use / to search, R to refresh, V to read saved messages and Enter to resume.
+- For Busy, check other terminals, Herdr and background clients. If the source is unknown, avoid guessing who holds the lock. Type in only one window at a time. Unbind leaves the external client open.
+- In read-only mode, scroll with the wheel or PgUp/PgDn. Enter enables typing. While typing, Esc goes to the client. Press Ctrl+] to return to read-only mode, then Esc to return to Projects.
+
+## AWO reminder after a review
+
+Check the task ID and review event in AWO. If accepted or returned for repair, ignore the old reminder and track repairs under the new task ID. If review is pending, continue the review even if the reminder was cancelled.
+
+already_reviewed means the host withdrew the reminder before delivery started. With notice_already_submitting the reminder may still arrive. For notice_dismissal_unconfirmed, run maid --diagnose and check the host version and connection. Keep the recorded verdict and do not resend the task.
+
+## Assigning a role in a new chat
+
+Inside the MAID conversation, send one UTF-8 JSON line to maid bridge on stdin. Use {"op":"help"} for capabilities and {"op":"role"} for the current role. When requested, use {"op":"set_role","role":"Documentation lead"} to initialize this window. For an existing role, a previous transfer or an older host returning unauthorized, use Alt+E without closing the chat.

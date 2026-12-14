@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.9.0 - Unreleased
+
+- Drag across screens to select conversation text. Scroll with the wheel or hold the pointer at an edge, then press Ctrl+C.
+- Use the bridge to initialize a new conversation's role without reopening it. Existing roles and transfers are protected.
+- Send ordinary messages between authorized contacts. Workflow dispatch remains limited to the same project.
+- Pin a visible model and reasoning level for checked AWO deliveries. Unknown or changed models block input. A status line cannot verify which backend executed a request.
+- Withdraw queued review reminders when a verdict has already been recorded.
+- Add English and Chinese troubleshooting guides through `maid --secretary-guide`.
+
 ## v0.8.0 - 2026-12-14
 
 - Restore conversation sizing when switching between two MAID terminals without taking input away from the writer.

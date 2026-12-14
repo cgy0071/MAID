@@ -17,6 +17,7 @@ pub(super) struct Layout {
 
 type Point = (u16, u16); // row, column, in screen coordinates
 struct Selection {
+    track:Track,
     bounds: Rect,
     click: bool,
     id: String,
@@ -41,33 +42,120 @@ impl Selection {
             }
         }
     }
-    fn span(&self, row:u16) -> std::ops::Range<u16> {
-        let (lo,hi) = (self.anchor.min(self.end),self.anchor.max(self.end));
-        if row < lo.0 || row > hi.0 {return 0..0}
-        let mut left = if row==lo.0 {lo.1} else {self.bounds.x};
-        if left > self.bounds.x && self.wide(left-1,row) {left-=1}
-        let right = if row==hi.0 {hi.1+1} else {self.bounds.right()};
+    fn range(&self)->((i32,u16),(i32,u16)){
+        let a=(i32::from(self.anchor.0),self.anchor.1);
+        let b=(i32::from(self.end.0)+self.track.top,self.end.1);
+        (a.min(b),a.max(b))
+    }
+    fn span(&self, row:i32) -> std::ops::Range<u16> {
+        let (lo,hi)=self.range();
+        if row<lo.0 || row>hi.0{return 0..0}
+        let mut left=if row==lo.0{lo.1}else{self.bounds.x};
+        if left>self.bounds.x && self.symbol(row,left-1).is_some_and(|s|Span::raw(s).width()>1){left-=1}
+        let right=if row==hi.0{hi.1+1}else{self.bounds.right()};
         left..right
     }
-    fn wide(&self,x:u16,y:u16)->bool {
-        self.frozen.as_ref().is_some_and(|b|Span::raw(b[(x,y)].symbol()).width()>1)
+    fn symbol(&self,row:i32,x:u16)->Option<&str>{
+        if let Some(line)=self.track.lines.get(&row){return Some(&line[usize::from(x-self.bounds.x)])}
+        let y=u16::try_from(row).ok()?;
+        self.frozen.as_ref().filter(|b|b.area.contains((x,y).into())).map(|b|b[(x,y)].symbol())
     }
     fn text(&self)->String {
-        let Some(b)=&self.frozen else{return String::new()};
+        let (lo,hi)=self.range();
         let mut lines=Vec::new();
-        for y in self.anchor.0.min(self.end.0)..=self.anchor.0.max(self.end.0) {
+        for y in lo.0..=hi.0{
             let mut line=String::new();
             let mut span=self.span(y);
-            while let Some(x)=span.next() {
-                line.push_str(b[(x,y)].symbol());
-                if self.wide(x,y){span.next();}
+            while let Some(x)=span.next(){
+                let Some(symbol)=self.symbol(y,x) else{return String::new()};
+                line.push_str(symbol);
+                if Span::raw(symbol).width()>1{span.next();}
             }
             lines.push(line.trim_end_matches(' ').to_owned());
         }
         lines.join("\r\n")
     }
+    fn active(&self)->bool{self.track.top!=0 || self.anchor!=self.end}
+    fn capture(&mut self,image:ratatui::buffer::Buffer,offset:i32){
+        let rows:Vec<Vec<String>>=(self.area.y..self.area.bottom()).map(|y|
+            (self.bounds.x..self.bounds.right()).map(|x|image[(x,y)].symbol().to_owned()).collect()).collect();
+        let mut fixed=vec![false;rows.len()];
+        if let Some(prev)=self.track.offset{
+            let mut delta=prev-offset;
+            // Alternate-screen programs scroll their own content. Ignore stationary headers and footers.
+            if delta==0 {
+                let Some(down)=self.track.client else{return};
+                let n=rows.len() as i32;
+                let score=|d:i32|rows.iter().enumerate().filter(|(i,row)|{
+                    let at=self.track.top+i32::from(self.area.y)+*i as i32;
+                    self.track.lines.get(&(at+d))==Some(*row) && self.track.lines.get(&at)!=Some(*row)
+                        && row.iter().any(|s|!s.trim().is_empty())
+                }).count();
+                delta=(1..n).map(|i|if down{i}else{-i}).max_by_key(|d|score(*d)).unwrap_or(0);
+                if score(delta)<2{return}
+                let base=self.track.top+i32::from(self.area.y);
+                for i in (0..rows.len()).rev(){
+                    if self.track.lines.get(&(base+i as i32))!=Some(&rows[i]){break}
+                    fixed[i]=true;
+                }
+                for i in 0..rows.len(){
+                    if self.track.lines.get(&(base+i as i32))!=Some(&rows[i]){break}
+                    fixed[i]=true;
+                }
+            }
+            self.track.top+=delta;
+            self.track.client=None;
+        }
+        self.track.offset=Some(offset);
+        for (i,line) in rows.into_iter().enumerate(){
+            let at=self.track.top+i32::from(self.area.y)+i as i32;
+            if fixed[i] && self.track.lines.contains_key(&at){continue}
+            self.track.lines.insert(at,line);
+        }
+        self.frozen=Some(image);
+    }
 }
 
+#[derive(Default)]
+struct Track{
+    top:i32,
+    offset:Option<i32>,
+    lines:std::collections::BTreeMap<i32,Vec<String>>,
+    client:Option<bool>,
+    edge:Option<(bool,Instant)>,
+    released:bool,
+}
+
+fn step(a:&mut App,down:bool){
+    let Some(i)=a.window() else{return};
+    let w=&a.wins[i];
+    let Some(s)=a.layout.selection.as_mut() else{return};
+    if s.id!=w.id || w.output_unavailable{return}
+    s.click=false;
+    if w.external.is_none() && w.displayed_scroll!=a.scroll{return}
+    if w.external.is_none() && w.alive && w.mouse_mode && a.scroll==0 && a.pan.limit==0{
+        let (y,x)=(s.end.0-s.area.y,s.end.1-s.area.x);
+        s.track.client=Some(down);
+        let result=if a.typing{a.host.wheel(&w.id,y,x,!down)}
+            else if client_history(w){browse_client(&a.host,w,y,x,!down,1)}
+            else{return};
+        if let Err(e)=result{a.note=e.to_string()}
+    }else{
+        let n=3.min(usize::from(s.area.height.saturating_sub(1).max(1)));a.slide(down,n);
+    }
+}
+
+pub(super) fn stop_drag(a:&mut App){
+    if let Some(s)=&mut a.layout.selection{s.track.edge=None;s.track.released=true;}
+}
+
+pub(super) fn tick(a:&mut App)->bool{
+    let Some((down,next))=a.layout.selection.as_ref().and_then(|s|s.track.edge) else{return false};
+    if Instant::now()<next{return false}
+    a.layout.selection.as_mut().unwrap().track.edge=Some((down,Instant::now()+Duration::from_millis(120)));
+    step(a,down);
+    true
+}
 pub(super) fn select_text(a:&mut App,input:&Event)->bool {
     use event::MouseButton::Left;
     use MouseEventKind::*;
@@ -77,15 +165,24 @@ pub(super) fn select_text(a:&mut App,input:&Event)->bool {
             && matches!(a.page,Page::Home|Page::Conversation) && r.contains((m.column,m.row).into())=>{
             let Some(w)=a.window().and_then(|i|a.wins.get(i)) else{return false};
             let anchor=(m.row,m.column);
-            a.layout.selection=Some(Selection{bounds:r,click:m.modifiers.is_empty(),id:w.id.clone(),area:r,anchor,end:anchor,frozen:None});
+            a.layout.selection=Some(Selection{track:Track::default(),bounds:r,click:m.modifiers.is_empty(),id:w.id.clone(),area:r,anchor,end:anchor,frozen:None});
+            true
+        }
+        Event::Mouse(m) if matches!(m.kind,ScrollUp|ScrollDown) && a.layout.selection.as_ref().is_some_and(|s|!s.track.released)=>{
+            step(a,m.kind==ScrollDown);
             true
         }
         Event::Mouse(m) if matches!(m.kind,Drag(Left)|Up(Left))=>{
             let Some(s)=&mut a.layout.selection else{return false};
             let area=s.area;
             s.end=(m.row.clamp(area.y,area.bottom()-1),m.column.clamp(s.bounds.x,s.bounds.right()-1));
-            if m.kind==Drag(Left){s.click=false;}
-            if m.kind==Up(Left) && s.anchor==s.end {
+            s.track.released=m.kind==Up(Left);
+            if !s.track.released{s.click=false;}
+            let edge=if m.row<=area.y{Some(false)}else if m.row>=area.bottom()-1{Some(true)}else{None};
+            if s.track.released || edge.is_none(){s.track.edge=None}
+            else if s.track.edge.map(|v|v.0)!=edge{s.track.edge=edge.map(|d|(d,Instant::now()+Duration::from_millis(250)))}
+
+            if m.kind==Up(Left) && !s.active() {
                 let s=a.layout.selection.take().unwrap();
                 if s.click && m.modifiers.is_empty() && r==area && s.anchor==(m.row,m.column)
                     && matches!(a.page,Page::Home|Page::Conversation) {
@@ -108,10 +205,14 @@ pub(super) fn select_text(a:&mut App,input:&Event)->bool {
             true
         }
         Event::Key(k) if k.kind==KeyEventKind::Release=>false,
-        Event::Key(k) if a.layout.selection.as_ref().is_some_and(|s|s.anchor!=s.end)
+        Event::Key(k) if a.layout.selection.as_ref().is_some_and(Selection::active)
             && k.modifiers==Mod::CONTROL && matches!(k.code,K::Char('c'|'C'))=>{
             let text=a.layout.selection.as_ref().unwrap().text();
-            if !text.is_empty() {
+            if text.is_empty(){
+                a.note="No continuous text available. Select again.".into();
+                a.layout.selection=None;
+                return true
+            }else {
                 if let Err(e)=copy(&text){a.note=e.to_string();return true}
                 a.note="Copied".into();
             }
@@ -130,31 +231,69 @@ pub(super) fn draw_selection(f:&mut Frame,a:&mut App){
         a.layout.selection=None;
         return
     }
+    let w=&a.wins[a.window().unwrap()];
+    let offset=if w.external.is_some(){a.scroll}else{w.displayed_scroll+a.pan.offset};
     let s=a.layout.selection.as_mut().unwrap();
     // Capture once, on pointer down. A streaming reply must not move the text under the pointer.
     let b=f.buffer_mut();
-    if s.frozen.is_none(){
+    if s.track.offset!=Some(offset as i32) || s.track.client.is_some(){
         let mut image=ratatui::buffer::Buffer::empty(s.area);
         for y in s.area.y..s.area.bottom(){
             for x in s.area.x..s.area.right(){image[(x,y)].clone_from(&b[(x,y)]);}
         }
-        s.set_bounds(&image);
+        if s.frozen.is_none(){s.set_bounds(&image); }
         s.end.1=s.end.1.clamp(s.bounds.x,s.bounds.right()-1);
-        s.frozen=Some(image);
+        s.capture(image,offset as i32);
     }
     let frozen=s.frozen.as_ref().unwrap();
     for y in s.area.y..s.area.bottom(){
-        let span=s.span(y);
+        let span=s.span(i32::from(y)+s.track.top);
         for x in s.area.x..s.area.right(){
             b[(x,y)].clone_from(&frozen[(x,y)]);
             if span.contains(&x){b[(x,y)].modifier.toggle(Modifier::REVERSED);}
         }
     }
-    if s.end!=s.anchor {
+    if s.active() {
         let r=f.area();
         let bar=Rect::new(r.x,r.bottom()-1,r.width,1);
         f.render_widget(ratatui::widgets::Clear,bar);
-        footer(f,bar,&[("Ctrl+C","Copy"),("Esc","Cancel")],a.color);
+        footer(f,bar,&[("Ctrl+C","Copy"),("Esc","Cancel"),("Drag+wheel","Extend")],a.color);
+    }
+}
+
+#[test]
+fn fixed_client_footer_does_not_replace_scrolled_rows(){
+    let area=Rect::new(0,0,12,6);
+    let mut s=Selection{track:Track::default(),bounds:area,click:false,id:String::new(),area,anchor:(4,4),end:(0,0),frozen:None};
+    for start in [2,0]{
+        let mut b=ratatui::buffer::Buffer::empty(area);
+        for i in 0..5{b.set_string(0,i,format!("row {}",i+start),Style::default());}
+        b.set_string(0,5,"footer",Style::default());
+        s.track.client=Some(false);
+        s.capture(b,0);
+    }
+    assert_eq!(s.text(),(0..7).map(|i|format!("row {i}")).collect::<Vec<_>>().join("\r\n"));
+}
+
+#[test]
+fn across_pages_in_both_directions(){
+    let area=Rect::new(4,2,12,5);
+    let frame=|start:u16|{
+        let mut b=ratatui::buffer::Buffer::empty(area);
+        for i in 0..5 {b.set_string(4,2+i,format!("行{}",start+i),Style::default());}
+        b
+    };
+    for client in [false,true]{
+        let mut s=Selection{track:Track::default(),bounds:area,click:false,id:String::new(),area,anchor:(6,7),end:(2,4),frozen:None};
+        s.capture(frame(6),0);
+        for n in [3,6]{
+            if client{s.track.client=Some(false)}
+            s.capture(frame(6-n),if client{0}else{i32::from(n)});
+        }
+        assert_eq!(s.text(),(0..=10).map(|i|format!("行{i}")).collect::<Vec<_>>().join("\r\n"));
+        if client{s.track.client=Some(true)}
+        s.capture(frame(3),if client{0}else{3});
+        assert!(s.text().starts_with("行3\r\n行4"));
     }
 }
 
@@ -164,7 +303,7 @@ fn copy_only_the_originating_codex_pane(){
     let mut b=ratatui::buffer::Buffer::empty(area);
     for y in 2..7 { b.set_string(4,y,"Left│中文│Right",Style::default()); }
     for (x,end,expected) in [(4,7,"Left"),(9,12,"中文"),(14,18,"Right")] {
-        let mut s=Selection{bounds:area,click:false,id:String::new(),area,anchor:(4,end),end:(2,x),frozen:None};
+        let mut s=Selection{track:Track::default(),bounds:area,click:false,id:String::new(),area,anchor:(4,end),end:(2,x),frozen:None};
         s.set_bounds(&b);
         s.frozen=Some(b.clone());
         assert_eq!(s.text(),[expected;3].join("\r\n"));
@@ -177,7 +316,7 @@ fn reverse_selection_preserves_unicode_and_excludes_panel_padding(){
     let mut b=ratatui::buffer::Buffer::empty(area);
     b.set_string(4,2,"a中文",Style::default());
     b.set_string(4,3,"b文c",Style::default());
-    let s=Selection{bounds:area,click:false,id:String::new(),area,anchor:(3,5),end:(2,6),frozen:Some(b)};
+    let s=Selection{track:Track::default(),bounds:area,click:false,id:String::new(),area,anchor:(3,5),end:(2,6),frozen:Some(b)};
     assert_eq!(s.text(),"中文\r\nb文");
 }
 

@@ -16,14 +16,14 @@ fn geometry(rows: u16, cols: u16) -> PtySize {
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 enum Input {
     Raw(Vec<u8>, PendingManualInput),
-    Task { bytes:Vec<u8>, client:Option<String>, pending:PendingSubmit, result:mpsc::Sender<Submission> },
+    Task { expected:Option<serde_json::Value>, bytes:Vec<u8>, client:Option<String>, pending:PendingSubmit, result:mpsc::Sender<Submission> },
     UpgradeQuit(std::time::Instant, u64),
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum Submission { Submitted, BlockedBeforeInput, TransportClosed, ClientPrompt, ScreenUnavailable }
+pub(crate) enum Submission { ModelChanged, Submitted, BlockedBeforeInput, TransportClosed, ClientPrompt, ScreenUnavailable }
 
 fn write_submission(writer:&mut impl Write,parser:&Mutex<vt100::Parser>,generation:&std::sync::atomic::AtomicU64,
-    bytes:&[u8],client:Option<&str>)->Submission{
+    bytes:&[u8],client:Option<&str>,expected:Option<&serde_json::Value>)->Submission{
     use std::time::{Duration,Instant};
     let check=|kind| match parser.lock(){
         Ok(p) if crate::host::client_blocks_submission(kind, p.screen())=>Some(Submission::ClientPrompt),
@@ -32,6 +32,10 @@ fn write_submission(writer:&mut impl Write,parser:&Mutex<vt100::Parser>,generati
     };
     // Only the initial check can prove that nothing reached the terminal.
     if client.and_then(check).is_some() { return Submission::BlockedBeforeInput; }
+    if let (Some(kind),Some(obs))=(client,expected){
+        let Ok(p)=parser.lock() else{return Submission::ScreenUnavailable};
+        if crate::host::bridge::gate::observe(kind,p.screen())!=*obs{return Submission::ModelChanged}
+    }
     if writer.write_all(bytes).and_then(|_|writer.flush()).is_err(){return Submission::TransportClosed}
     if let Some(kind)=client {
         // Burst-aware clients can interpret Enter in the text burst as a pasted
@@ -208,8 +212,8 @@ impl Session {
                         if written.is_err() { break; }
                         continue;
                     },
-                    Input::Task{bytes,client,pending,result}=>{
-                        let status=write_submission(&mut writer,&state_for_input,&input_generation,&bytes,client.as_deref());
+                    Input::Task{bytes,client,pending,result,expected}=>{
+                        let status=write_submission(&mut writer,&state_for_input,&input_generation,&bytes,client.as_deref(),expected.as_ref());
                         drop(pending);
                         let _=result.send(status);
                         if status==Submission::TransportClosed{break}
@@ -254,16 +258,22 @@ impl Session {
     }
 
     pub fn prompt(&self, client:&str,text:&str)->Result<mpsc::Receiver<Submission>> {
+        self.checked_prompt(client,text,None)
+    }
+    pub fn checked_prompt(&self, client:&str,text:&str,expected:Option<serde_json::Value>)->Result<mpsc::Receiver<Submission>> {
         let parser=self.parser.lock().map_err(|_|anyhow!("Terminal state unavailable"))?;
         let bytes=prompt_frame(text, parser.screen().bracketed_paste())?;
         drop(parser);
-        self.submit_task(bytes,Some(client.to_owned()))
+        self.submit_checked(bytes,Some(client.to_owned()),expected)
     }
 
     pub fn submit_task(&self, bytes:Vec<u8>, client:Option<String>)->Result<mpsc::Receiver<Submission>> {
+        self.submit_checked(bytes,client,None)
+    }
+    fn submit_checked(&self,bytes:Vec<u8>,client:Option<String>,expected:Option<serde_json::Value>)->Result<mpsc::Receiver<Submission>> {
         ensure!(!self.submitting.swap(true,Ordering::AcqRel),"Task delivery is still submitting");
         let (result,receipt)=mpsc::channel();
-        self.enqueue(Input::Task{bytes,client,pending:PendingSubmit(self.submitting.clone()),result})?;
+        self.enqueue(Input::Task{bytes,client,expected,pending:PendingSubmit(self.submitting.clone()),result})?;
         Ok(receipt)
     }
 
@@ -434,6 +444,14 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
     #[test]
+    fn model_changed_before_input_writes_zero_bytes(){
+        let parser=Mutex::new(vt100::Parser::new(8,90,0));
+        let mut bytes=Vec::new();
+        let observed=serde_json::json!({"model":"gpt-test","reasoning":"high","model_source":"live_footer"});
+        assert_eq!(write_submission(&mut bytes,&parser,&AtomicU64::new(0),b"test",Some("codex"),Some(&observed)),Submission::ModelChanged);
+        assert!(bytes.is_empty());
+    }
+    #[test]
     fn a_prompt_appearing_during_paste_never_receives_enter(){
         for (client,menu) in [
             ("codex","Update available!\r\n1. Update now\r\n2. Skip"),
@@ -448,10 +466,10 @@ mod tests {
             let parser=Mutex::new(vt100::Parser::new(8,80,0));
             let generation=std::sync::atomic::AtomicU64::new(0);
             let mut writer=OpensMenu{bytes:vec![],parser:&parser,menu};
-            assert_eq!(write_submission(&mut writer,&parser,&generation,b"synthetic text",Some(client)),Submission::ClientPrompt);
+            assert_eq!(write_submission(&mut writer,&parser,&generation,b"synthetic text",Some(client),None),Submission::ClientPrompt);
             assert_eq!(writer.bytes,b"synthetic text");
             writer.bytes.clear();
-            assert_eq!(write_submission(&mut writer,&parser,&generation,b"never type into the menu",Some(client)),Submission::BlockedBeforeInput);
+            assert_eq!(write_submission(&mut writer,&parser,&generation,b"never type into the menu",Some(client),None),Submission::BlockedBeforeInput);
             assert!(writer.bytes.is_empty());
         }
     }

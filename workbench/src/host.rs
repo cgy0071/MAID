@@ -89,6 +89,7 @@ impl Entry{
             Submission::BlockedBeforeInput=>("queued","submission_deferred"),
             Submission::TransportClosed=>("failed","submission_uncertain"),
             Submission::ClientPrompt=>("failed","submission_blocked"),
+            Submission::ModelChanged=>("failed","model_changed_before_input"),
             Submission::ScreenUnavailable=>("failed","submission_screen_unavailable"),
         };
         // A fast, authenticated reply may already have finalized this task.
@@ -165,7 +166,7 @@ impl UpgradeBlocker {
     }
 }
 
-const BRIEF:&str="你是 MAID 的跨项目秘书。用中文协助用户整理任务、明确优先级与负责人、跟踪进度、汇总回执和待决事项。只依据已提供的信息，不假设能看到其他窗口。启动时简短询问今天的首要任务，等待指示，不自行派发任务或修改文件。";
+const BRIEF:&str="你是 MAID 的跨项目秘书。用中文协助用户整理任务、明确优先级与负责人、跟踪进度、汇总回执和待决事项。只依据已提供的信息，不假设能看到其他窗口。启动时简短询问今天的首要任务，等待指示，不自行派发任务或修改文件。遇到 MAID 管理问题时可运行 maid --secretary-guide 查阅中文手册，或用 maid --secretary-guide en 查阅英文手册，使用 maid --diagnose 核对本机状态。启动时无需排查。";
 fn secretary_args(kind:&str)->&'static [&'static str]{
     match kind{
         "agy"=>&["--prompt-interactive",BRIEF],
@@ -959,6 +960,7 @@ impl Hub{
             if previous.is_some_and(|(sent,generation)|
                 now.saturating_duration_since(sent)<Duration::from_secs(1) ||
                 e.session.generation.load(Ordering::Relaxed)==generation){continue}
+            let mut expected=None;
             let checks_startup = matches!(kind, "codex" | "agy" | "pi" | "claude");
             if checks_startup || needs_empty_dispatch_prompt(kind) {
                 let Ok(parser) = e.session.parser.try_lock() else { continue };
@@ -969,6 +971,10 @@ impl Hub{
                 }
                 if (needs_empty_dispatch_prompt(kind) || automatic) &&
                     (!e.session.manual_input_observed() || !empty_dispatch_prompt(kind, screen)) { continue; }
+                if mode=="awo" {
+                    let Some(obs)=bridge::preflight(db,&task,kind,screen)? else{continue};
+                    if !obs.is_null(){expected=Some(obs)}
+                }
             }
             // Persist the one-shot attempt before sending bytes. Only the PTY
             // writer or the authenticated target receipt can confirm delivery.
@@ -979,7 +985,7 @@ impl Hub{
                 if grant.left!=u64::MAX {grant.left-=1;}
                 grant.sent=Some(stamp);
             }
-            let delivery=if matches!(mode.as_str(),"awo"|"notice"){e.session.prompt(kind,&body)}else if mode=="message"{
+            let delivery=if matches!(mode.as_str(),"awo"|"notice"){e.session.checked_prompt(kind,&body,expected)}else if mode=="message"{
                 if kind=="shell"{e.session.submit_task(format!("{body}\r").into_bytes(),None)}
                 else{e.session.prompt(kind,&body)}
             }else if e.info.kind=="codex"{
@@ -1433,8 +1439,14 @@ impl Host{
  pub fn receive(&self,id:&str,count:u64,minutes:u64)->Result<()>{ensure!(!self.skew,SKEW_NOTE);self.rpc(json!({"op":"receive-grant","id":id,"count":count,"minutes":minutes}))?;Ok(())}
  pub fn stop_receiving(&self,id:&str)->Result<()>{ensure!(!self.skew,SKEW_NOTE);self.rpc(json!({"op":"receive-stop","id":id}))?;Ok(())}
  pub fn cancel_queued(&self,id:&str,task:&str)->Result<()>{
-    ensure!(!self.skew,"Update the host before cancelling queued messages.");
-    self.rpc(json!({"op":"cancel-queued","id":id,"task":task}))?;Ok(())
+    // A queued task itself blocks upgrades. Let the connected host atomically
+    // check the destination and delivery state, even across different builds.
+    match self.rpc(json!({"op":"cancel-queued","id":id,"task":task})) {
+        Ok(_) => Ok(()),
+        Err(e) if e.to_string()=="Unknown host operation" =>
+            bail!("This host cannot cancel queued messages. The message remains queued."),
+        Err(e) => Err(e),
+    }
  }
  pub fn close_receipt_wait(&self,id:&str,task:&str)->Result<()>{ensure!(self.receipt_review,"The background host cannot review receipts. Update it first.");self.rpc(json!({"op":"close-receipt-wait","id":id,"task":task}))?;Ok(())}
  pub fn reply(&self,id:&str,msg:&str,token:&str)->Result<()>{self.rpc(json!({"op":"reply","task":id,"summary":msg,"token":token}))?;Ok(())}
@@ -2744,7 +2756,10 @@ mod tests {
         assert_eq!(host.upgrade_blockers()?.get("b"),Some(&UpgradeBlocker::UnfinishedTask));
         assert!(!host.retire_if_safe(&state,&host.list()?)?);
         assert_eq!(db.query_row("SELECT status FROM tasks WHERE task_id='pending-legacy'",[],|row|row.get::<_,String>(0))?,"queued");
-        db.execute("UPDATE tasks SET status='failed' WHERE task_id='pending-legacy'",[])?;
+        assert!(host.cancel_queued("wrong","pending-legacy").is_err());
+        host.cancel_queued("b","pending-legacy")?;
+        assert!(host.cancel_queued("b","pending-legacy").is_err());
+        assert_eq!(db.query_row("SELECT status FROM tasks WHERE task_id='pending-legacy'",[],|row|row.get::<_,String>(0))?,"cancelled");
         assert!(host.retire_if_safe(&state,&host.list()?)?);
         Ok(())
     })();

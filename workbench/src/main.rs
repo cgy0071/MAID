@@ -169,8 +169,19 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some("--secretary-guide") => {
+            let language = args.next().unwrap_or_else(|| "zh-CN".into());
+            let guide = match language.to_ascii_lowercase().as_str() {
+                "en" => include_str!("secretary-guide.en.md"),
+                "zh" | "zh-cn" => include_str!("secretary-guide.zh-CN.md"),
+                _ => bail!("Usage: maid --secretary-guide [en|zh-CN]"),
+            };
+            if args.next().is_some() { bail!("Usage: maid --secretary-guide [en|zh-CN]") }
+            print!("{guide}");
+            Ok(())
+        },
         Some("--version"|"-V")=>{println!("MAID {}",env!("CARGO_PKG_VERSION"));Ok(())},
-        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --clients (local discovery and capabilities)\nmaid --pty-smoke | --version | --diagnose (show active installation and index)\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nmaid bridge (one JSON request on stdin inside a resumed MAID session)\nInstaller maintenance: --prepare-host-upgrade | --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
+        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --secretary-guide [en|zh-CN] (troubleshooting guide, default zh-CN)\nmaid --clients (local discovery and capabilities)\nmaid --pty-smoke | --version | --diagnose (show active installation and index)\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nmaid bridge (one JSON request on stdin inside MAID: help, role, set_role; workflow operations require resume)\nInstaller maintenance: --prepare-host-upgrade | --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
         first => {
             let mut rest: Vec<_> = first.map(String::from).into_iter().chain(args).collect();
             if let Some(command)=rest.first(){if !command.starts_with("-") || command=="--thread"{return startup::legacy(&env::current_exe()?, &rest);}}

@@ -25,3 +25,59 @@ Only live resumed windows in the same launch directory participate. Use the host
 - Use `call("notify", event=event_id, lead=lead, task=task_id)["status"]` for a completed AWO task. Repeat with the same event until sent or failed. The status changes to sent only after terminal submission. Notifications consume the same receive grants and do not wait for a reply.
 
 On restart, stop and revalidate the host identity. Outstanding work fails closed. Never match a replacement conversation by display name. The bridge does not migrate authorization between host instances.
+
+## Two-round integration test on Windows
+
+Set AWO_ROOT to the absolute path of an AWO checkout containing scripts/awo_agent.py
+and docs/maid-isolated-svg.json. Set AWO_PYTHON to the absolute Python executable.
+Run from the MAID repository root.
+
+```powershell
+cargo test --locked --manifest-path workbench/Cargo.toml awo_two_round_contract -- --ignored
+```
+
+The test runs the AWO Python controller against the Rust host in a temporary
+project. It verifies duplicate reports, review notifications under an input lease,
+repair and acceptance, and rejection of altered first-round evidence. Window
+identities and terminal acknowledgements are simulated. It does not validate
+live client startup, credential inheritance or model execution.
+
+A queued message removed in MAID returns cancelled. AWO records a terminal
+delivery failure with the cancellation reason. Cancelling a review notification
+leaves the review pending. Neither action triggers automatic redelivery.
+
+## Review completed before notification
+
+After recording a verdict, AWO calls `dismiss_notice` with the original event, task and lead identity. The host checks the caller and frozen reviewer binding. Only queued notices with delivery_started=0 change to cancelled with reason already_reviewed. Repeating the call returns the current state. An unsupported operation or timeout leaves the verdict intact.
+
+In the isolated AGY and Codex run, AGY requested a unit and accepted the revised SVG. The late reminder surfaced in that run. The two-round contract test covers its withdrawal with simulated terminal acknowledgements.
+
+## M03 messages and model checks
+
+Run `maid bridge` with one UTF-8 JSON object on stdin from a resumed, role-assigned Codex or AGY window. Call `{"op":"contacts"}` first. Match exactly one contact and pass its entire identity object as `to`. The host derives the sender. The Python adapter exposes the same operations.
+
+```python
+from maid_rpc import MaidRPC
+host = MaidRPC()
+target, = [c for c in host.contacts() if c["role"] == "AWO manager"]
+result = host.message("design-m03-01", target["identity"], "Please review the M03 contract.")
+status = host.lookup("design-m03-01")
+```
+
+The wire request is `{"op":"message","key":"design-m03-01","to":{},"body":"Please review M03."}`. Replace the empty object with the selected identity. Reuse the key only for an identical retry. Send printable single-line text. The 16000-byte limit includes the sender label. Delivered means terminal submission completed. No report is expected.
+
+Same-project contacts are visible by default. To enable one cross-project pair, put `[["session-id-A","session-id-B"]]` in `message-contacts.json` inside the host state directory. Each party can get its own session_id with `{"op":"caller"}`. This allows messages in either direction. Removing the pair invalidates pending cross-project messages before submission. Workflow tasks remain project-local.
+
+For constrained tasks use `queue_checked` with all queue fields and `"constraint":{"models":["gpt-primary","gpt-test"],"reasoning":"high"}`. Older hosts reject the operation. Never retry with an unconstrained queue. AWO pins the selected approved model. The host checks the idle footer at admission, before submission and at the PTY writer. A changed or unverifiable model blocks input. Lookup exposes preflight with observed_at in Unix seconds. This records the last preflight attempt, including failed attempts. No execution model is asserted.
+
+Synthetic examples of agent fields outside identity:
+
+```json
+[
+  {"model":"gpt-test","reasoning":"high","model_source":"live_footer"},
+  {"model":"Gemini 4 Hydrogen","reasoning":"medium","model_source":"live_footer"},
+  {"model":null,"reasoning":null,"model_source":"unverified"}
+]
+```
+
+Only recognized idle status lines are supported. Busy, ambiguous, truncated or customized footers may return unknown. Display labels cannot verify the backend provider.

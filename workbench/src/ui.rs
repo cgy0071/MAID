@@ -57,7 +57,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Reply(String,u16,bool), Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{InboxRead,InboxOpen,ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -762,7 +762,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         footer(f,foot,tree_actions(a),a.color);
         return (inner,shown)
     }
-    let w=a.window();let title=if matches!(a.page,Page::Center(_)){" MAID | Search / Inbox / Tasks ".into()}else{match a.selected{Node::AddProject=>" Add project ".into(),Node::Secretary=>" Secretary ".into(),Node::Project(p)=>format!(" {} ",a.projects[p].0),Node::Window(i)=>format!(" {} / {} ",a.projects[a.wins[i].p].0,a.caption(&a.wins[i]))}};
+    let w=a.window();let title=if let Page::Center(v)=&a.page{v.title().into()}else{match a.selected{Node::AddProject=>" Add project ".into(),Node::Secretary=>" Secretary ".into(),Node::Project(p)=>format!(" {} ",a.projects[p].0),Node::Window(i)=>format!(" {} / {} ",a.projects[a.wins[i].p].0,a.caption(&a.wins[i]))}};
     let live=w.is_some_and(|i|a.wins[i].alive);
     let external=w.is_some_and(|i|a.wins[i].external.is_some());
     let output_unavailable=w.is_some_and(|i|a.wins[i].output_unavailable);
@@ -822,7 +822,11 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             f.render_widget(Paragraph::new(label).style(style), hit);
             a.buttons.push((hit, Click::ReopenRefresh));
         }
-        let hints = if primary.width < 41 && !picker.busy() && picker.len()>0 {
+        let hints = if picker.searching() {
+            &[("Enter","Apply"),("Esc","Clear")][..]
+        } else if !picker.busy() && picker.section==Section::Resume && !picker.occupied() {
+            &[("Enter","Resume"),("Esc","Back"),("/","Search"),("V","Read"),("L",picker.pin_label()),("Tab","List")][..]
+        } else if primary.width < 41 && !picker.busy() && picker.len()>0 {
             &[("Enter","Open"),("Esc","Back"),("Tab","List")][..]
         } else { actions(&a.page, a.selected, false, false, false) };
         footer(f, primary, hints, a.color);
@@ -831,7 +835,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let mut text=Vec::new(); let mut conversations=Vec::new(); let mut screen=false;
     match &a.page{
         Page::Reply(body,..)=>text.push(body.clone()),
-        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. V reads saved messages; L pins them. Enter resumes. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: Message sends text only. Task requests a receipt. Task + return also shows the reply in the source chat.","Send task sends work to another chat. Edit role changes the role, task and notes. Move role transfers them to another chat. Stop waiting ends the receipt wait without stopping the client.","Receiving: Automatic waits for an empty, idle Codex or AGY prompt. Other clients require Allow limited. Manual holds messages. Disabled rejects new messages.","Drag the divider to resize the sidebar.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Typing: Esc and shortcuts go to the client. Ctrl+] returns to read only, then Esc returns to Projects. Q quits from home."].map(String::from));},
+        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. V reads saved messages; L pins them. Enter resumes. Tab switches lists. R refreshes both lists.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: Message sends text only. Task requests a receipt. Task + return also shows the reply in the source chat.","Send task sends work to another chat. Edit role changes the role, task and notes. Move role transfers them to another chat. Stop waiting ends the receipt wait without stopping the client.","Receiving: Automatic waits for an empty, idle Codex or AGY prompt. Other clients require Allow limited. Manual holds messages. Disabled rejects new messages.","Drag the divider to resize the sidebar.","Copy across screens: hold the left button and scroll or drag to an edge. Release and press Ctrl+C.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Typing: Esc and shortcuts go to the client. Ctrl+] returns to read only, then Esc returns to Projects. Q quits from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -1073,7 +1077,7 @@ fn wheel(a:&mut App,sidebar:Rect,m:event::MouseEvent)->Result<()>{
     if let Some(find)=&mut a.layout.find{find.shift(down,3);return Ok(())}
     if a.layout.area.contains((m.column,m.row).into()){a.layout.wheel(down);return Ok(())}
     if let Page::Changes(v)=&mut a.page{v.scroll(down,3);return Ok(())}
-    if let Page::Center(v)=&mut a.page {v.shift(down);return Ok(())}
+    if let Page::Center(v)=&mut a.page {v.wheel(m.column,m.row,down);return Ok(())}
     let pos=(m.column,m.row).into();
     if sidebar.contains(pos) {
         if !matches!(a.page,Page::Home|Page::Conversation){return Ok(())}
@@ -1206,7 +1210,12 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         return Ok(())
     }
     if matches!(a.page,Page::Changes(_)){return Ok(())}
-    if let Page::Center(v)=&mut a.page {if let Click::CenterRow(i)=action{v.selected=i;}return Ok(())}
+    if let Page::Center(v)=&mut a.page {match action {
+        Click::CenterRow(i)=>v.select(i),
+        Click::InboxOpen=>{center::handle(a,KeyEvent::new(K::Enter,Mod::NONE))?;},
+        Click::InboxRead=>center::mark_read(a)?,
+        _=>{}
+    }return Ok(())}
     if let Page::Reopen(picker) = &mut a.page {
         match action {
             Click::ReopenSection(section) => picker.select_section(section),
@@ -1363,9 +1372,12 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             K::Char('l'|'L') if picker.section==Section::Resume=>{
                 let project=picker.project.clone();
                 let row=picker.pin(&a.state)?;
+                let hint=picker.role_hint(None);
                 a.scroll_to_live();a.note.clear();
                 let p=a.projects.iter().position(|(_,path)|path==&project).context("Project selection changed")?;
                 let i=upsert_external(a,db,p,row)?;
+                let id=a.wins[i].id.clone();
+                attach_role(a,db,&id,hint);
                 a.navigate(Node::Window(i));
                 a.page=Page::Conversation;
             }
@@ -1373,10 +1385,13 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             K::Enter if picker.section == Section::External => {
                 if let Some(mut row) = picker.external_row() {
                     let project = picker.project.clone();
+                    let hint=picker.role_hint(Some(&row));
                     external::claim(&a.state, &row)?;
                     row.claimed = true;
                     let p = a.projects.iter().position(|(_, path)| path == &project).context("Project selection changed")?;
                     let i = upsert_external(a, db, p, row)?;
+                    let id=a.wins[i].id.clone();
+                    attach_role(a,db,&id,hint);
                     a.navigate(Node::Window(i));
                     a.page = Page::Conversation;
                 }
@@ -1669,6 +1684,13 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
 }
 struct Guard;
 impl Drop for Guard{fn drop(&mut self){let _=execute!(io::stdout(),DisableMouseCapture,event::DisableFocusChange,event::DisableBracketedPaste,crossterm::cursor::Show,LeaveAlternateScreen);let _=disable_raw_mode();}}
+fn attach_role(a:&mut App,db:&Path,id:&str,hint:Option<String>){
+    let Some(name)=hint else{return};
+    match ledger::seed_role(db,id,&name){
+        Ok(role)=>if let Some(w)=a.wins.iter_mut().find(|w|w.id==id){w.role=role},
+        Err(err)=>a.note=format!("Could not save role: {err}"),
+    }
+}
 fn upsert_external(a:&mut App,db:&Path,p:usize,r:external::Row)->Result<usize>{let body="Reading saved messages...".into();apply_external(a,db,p,r,Some(body))}
 fn apply_external(a:&mut App,db:&Path,p:usize,r:external::Row,body:Option<String>)->Result<usize>{let id=format!("external:{}",serde_json::to_string(&(&r.project,&r.source,&r.id,&r.instance))?);
     if let Some(i)=a.wins.iter().position(|w|w.id==id){a.wins[i].visible=true;
@@ -2021,11 +2043,19 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             let (updated, launched) = picker.poll();
             dirty |= updated;
             match launched {
-                Some(Ok(info)) => { a.awaiting = Some(info.id.clone()); a.page = Page::Home; apply(&mut a, db, Update::List(vec![info]))?; }
+                Some(Ok(info)) => {
+                    let hint=picker.launch_role.take();
+                    let id=info.id.clone();
+                    a.awaiting=Some(id.clone());
+                    a.page=Page::Home;
+                    apply(&mut a,db,Update::List(vec![info]))?;
+                    attach_role(&mut a,db,&id,hint);
+                }
                 Some(Err(error)) => picker.error = Some(error.to_string()),
                 None => {},
             }
         }
+        if focused{dirty|=workspace::tick(&mut a);}
         dirty|=changes::poll(&mut a);
         if let Some(find)=&mut a.layout.find{dirty|=find.poll();}
         if term.size()?!=drawn {claim_view=focused;dirty=true;}
@@ -2081,7 +2111,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
             collect_paste(input,&mut pending,|wait|Ok(if event::poll(wait)?{Some(event::read()?)}else{None}))?
         }else{input};
         match &input {
-            Event::FocusLost=>{focused=false;claim_view=false;continue}
+            Event::FocusLost=>{workspace::stop_drag(&mut a);focused=false;claim_view=false;continue}
             Event::FocusGained=>{focused=true;claim_view=true;dirty=true;retry_resize=Instant::now();continue}
             Event::Key(_) | Event::Mouse(event::MouseEvent{kind:MouseEventKind::Down(_),..})=>{
                 if !focused {focused=true;dirty=true;}
@@ -2265,6 +2295,36 @@ mod tests{
             key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),Path::new("unused"),1)?;
             assert!(matches!(a.page,Page::Center(_)));
             assert_eq!(a.envelopes[0]["status"],status);
+        }
+        Ok(())
+    }
+    #[test]
+    fn inbox_reads_long_multilingual_replies_and_keeps_selection() -> Result<()> {
+        for width in [48,80,120] {
+            let mut a=test_app();
+            a.color=width!=48;
+            a.state=std::env::temp_dir().join(format!("maid-read-{}-{width}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+            std::fs::create_dir(&a.state)?;
+            let reply=serde_json::json!({"task_id":"r","to":"test","status":"done","summary":format!("{}END OF REPLY","一段中文内容 reply\n".repeat(50))});
+            a.envelopes=vec![reply.clone()];
+            let mut term=Terminal::new(TestBackend::new(width,24))?;
+            center::handle(&mut a,KeyEvent::new(K::Char('i'),Mod::ALT))?;
+            term.draw(|f|{draw(f,&mut a);})?;
+            let screen=|t:&Terminal<TestBackend>|t.backend().buffer().content().iter().map(|c|c.symbol()).collect::<String>();
+            assert!(screen(&term).contains("1 unread"));
+            assert!(!screen(&term).contains("END OF REPLY"));
+            center::handle(&mut a,KeyEvent::new(K::End,Mod::NONE))?;
+            apply(&mut a,Path::new("unused"),Update::Tasks(vec![serde_json::json!({"task_id":"new","status":"failed"}),reply]))?;
+            term.draw(|f|{draw(f,&mut a);})?;
+            assert!(screen(&term).contains("END OF REPLY"));
+            assert!(center::unread(&a,&a.envelopes[1]));
+            let action=a.buttons.iter().find(|(_,c)|*c==Click::InboxRead).unwrap().1;
+            click(&mut a,Path::new("unused"),action)?;
+            assert!(!center::unread(&a,&a.envelopes[1]));
+            assert!(center::unread(&a,&a.envelopes[0]));
+            assert!(matches!(a.page,Page::Center(_)));
+            std::fs::remove_file(a.state.join("attention.sqlite3"))?;
+            std::fs::remove_dir(a.state)?;
         }
         Ok(())
     }

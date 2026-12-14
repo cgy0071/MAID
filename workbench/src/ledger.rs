@@ -37,6 +37,17 @@ pub fn edit_fields(db: &Path, id: &str, expected: &Fields, next: &Fields) -> Res
     Ok(())
 }
 
+// A concurrent edit or a role cleared during handoff takes precedence.
+pub fn seed_role(db:&Path,id:&str,name:&str)->Result<String>{
+    ensure!(!id.is_empty() && !name.trim().is_empty() && !name.chars().any(char::is_control),"Invalid conversation name");
+    let c=Connection::open(db)?;
+    c.execute_batch(NOTES)?;
+    c.execute_batch(TRANSFERS)?;
+    c.execute("INSERT OR IGNORE INTO notes(identity,field,value)
+               SELECT ?1,'role',?2 WHERE NOT EXISTS(SELECT 1 FROM transfers WHERE source=?1)",params![id,name.trim()])?;
+    read(&c,id,"role")
+}
+
 pub fn role_labels(db: &Path) -> Result<std::collections::HashMap<String,String>> {
     let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     c.busy_timeout(std::time::Duration::ZERO)?;

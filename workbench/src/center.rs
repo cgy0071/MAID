@@ -1,5 +1,7 @@
 //! Local navigation only. Never starts a client or acquires a writer lease.
 use super::*;
+#[path="inbox.rs"] mod inbox;
+use inbox::draw_inbox;
 use std::collections::{HashMap,HashSet};
 use rusqlite::Connection;
 use serde_json::Value;
@@ -40,7 +42,7 @@ pub(super) fn status<'a>(a:&'a App,w:&Win)->&'a str{
 #[derive(Clone,PartialEq)]
 struct Row{key:String,node:Option<Node>,label:String,receipt:Option<String>}
 #[derive(Clone,PartialEq)]
-pub(super) struct View{origin:Option<String>,tab:usize,query:String,rows:Vec<Row>,pub selected:usize}
+pub(super) struct View{origin:Option<String>,tab:usize,query:String,rows:Vec<Row>,pub selected:usize,reader:Rect,offset:u16,limit:u16}
 impl View{
     fn new(a:&App,tab:usize)->Self{
         let mut rows=vec![];
@@ -81,14 +83,27 @@ impl View{
             Page::Center(v)=>v.origin.clone(),
             _=>None,
         };
-        Self{origin,tab,query:String::new(),rows,selected:0}
+        Self{origin,tab,query:String::new(),rows,selected:0,reader:Rect::default(),offset:0,limit:0}
     }
     fn matches(&self)->Vec<&Row>{
         let q=self.query.to_lowercase();
         self.rows.iter().filter(|r|q.is_empty()||r.label.to_lowercase().contains(&q)).collect()
     }
+    pub fn title(&self)->&'static str {[" Search "," Inbox "," Tasks "][self.tab]}
+    pub fn select(&mut self,i:usize){
+        if self.selected!=i {self.offset=0;self.limit=0;}
+        self.selected=i;
+    }
+    fn scroll(&mut self,down:bool,n:u16){
+        self.offset=if down{self.offset.saturating_add(n).min(self.limit)}else{self.offset.saturating_sub(n)};
+    }
+    pub fn wheel(&mut self,x:u16,y:u16,down:bool){
+        if self.reader.contains((x,y).into()) && self.limit>0 {self.scroll(down,3)}else{self.shift(down)}
+    }
     pub fn shift(&mut self,down:bool){
+        let old=self.selected;
         self.selected=if down{(self.selected+1).min(self.matches().len().saturating_sub(1))}else{self.selected.saturating_sub(1)};
+        if old!=self.selected{self.offset=0;self.limit=0;}
     }
 }
 // Keep the highlighted identity when the host reorders tasks.
@@ -100,6 +115,9 @@ pub(super) fn refresh(a:&mut App){
     let filtered=next.matches();
     next.selected=filtered.iter().position(|row|Some(&row.key)==key.as_ref())
         .unwrap_or_else(||old.selected.min(filtered.len().saturating_sub(1)));
+    if key.is_some() && next.matches().get(next.selected).map(|r|&r.key)==key.as_ref(){
+        next.reader=old.reader;next.offset=old.offset;next.limit=old.limit;
+    }
     a.page=Page::Center(next);
 }
 fn manageable<'a>(a:&'a App,v:&View)->Option<(&'a Value,bool)>{
@@ -120,6 +138,16 @@ pub(super) fn manage(a:&mut App)->Result<()>{
     a.page=Page::ConfirmX(label,false,ConfirmTarget::Manage{id,task,queued,back:Box::new(v.clone())});
     Ok(())
 }
+pub(super) fn mark_read(a:&mut App)->Result<()>{
+    let Page::Center(v)=&a.page else{return Ok(())};
+    if v.tab==1 {
+        if let Some(id)=v.matches().get(v.selected).and_then(|r|r.receipt.as_ref()){
+            a.hub.mark(&a.state,id)?;
+            refresh(a);
+        }
+    }
+    Ok(())
+}
 pub(super) fn handle(a:&mut App,k:KeyEvent)->Result<bool>{
     if matches!(a.page,Page::Home|Page::Conversation) && !a.typing{
         let tab=match k.code{K::Char('/') if !k.modifiers.intersects(Mod::CONTROL|Mod::ALT)=>0,K::Char('i') if k.modifiers==Mod::ALT=>1,K::Char('j') if k.modifiers==Mod::ALT=>2,_=>return Ok(false)};
@@ -128,6 +156,10 @@ pub(super) fn handle(a:&mut App,k:KeyEvent)->Result<bool>{
     if matches!(a.page,Page::Center(_)) && k.code==K::Delete{manage(a)?;return Ok(true)}
     let Page::Center(v)=&mut a.page else{return Ok(false)};
     match k.code{
+        K::Char('m'|'M') if v.tab==1 && k.modifiers==Mod::ALT=>mark_read(a)?,
+        K::PageDown|K::PageUp if v.tab==1=>v.scroll(k.code==K::PageDown,v.reader.height.saturating_sub(2).max(1)),
+        K::Home if v.tab==1=>v.offset=0,
+        K::End if v.tab==1=>v.offset=v.limit,
         K::Esc=>{
             let origin=v.origin.clone();
             let restore=a.window().is_some_and(|i|a.wins[i].visible && origin.as_ref()==Some(&a.wins[i].id));
@@ -136,8 +168,8 @@ pub(super) fn handle(a:&mut App,k:KeyEvent)->Result<bool>{
         },
         K::Tab|K::BackTab=>{let tab=(v.tab+if k.code==K::Tab{1}else{2})%3;a.page=Page::Center(View::new(a,tab));a.note.clear()},
         K::Up|K::Down=>v.shift(k.code==K::Down),
-        K::Backspace=>{v.query.pop();v.selected=0},
-        K::Char(c) if !c.is_control() && !k.modifiers.intersects(Mod::CONTROL|Mod::ALT)=>{v.query.push(c);v.selected=0},
+        K::Backspace=>{v.query.pop();v.selected=0;v.offset=0;v.limit=0},
+        K::Char(c) if !c.is_control() && !k.modifiers.intersects(Mod::CONTROL|Mod::ALT)=>{v.query.push(c);v.selected=0;v.offset=0;v.limit=0},
         K::Enter=>{
             let Some(row)=v.matches().get(v.selected).copied().cloned() else{return Ok(true)};
             if let Some(id)=row.receipt{a.hub.mark(&a.state,&id)?;}
@@ -213,6 +245,7 @@ fn draw_search(f:&mut Frame,a:&App,r:Rect,rows:&[&Row],selected:usize,buttons:&m
 }
 pub(super) fn draw(f:&mut Frame,a:&mut App,r:Rect,foot:Rect){
     let Page::Center(v)=&a.page else{return};
+    if v.tab==1{return draw_inbox(f,a,r,foot)}
     let rows=v.matches();
     let title=["Search","Inbox","Tasks"][v.tab];
     let line=|y|Rect::new(r.x,y,r.width,1);

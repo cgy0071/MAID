@@ -1,4 +1,4 @@
-use super::{themed, Click};
+use super::{fit_label, themed, Click};
 use crate::{external, history::{self, Availability, Catalog}, host::{Host, Info}};
 use anyhow::{anyhow, Context, Result};
 use ratatui::{layout::Rect, style::{Color, Modifier, Style}, text::{Line, Span}, widgets::{Paragraph, Wrap}, Frame};
@@ -23,6 +23,7 @@ pub(super) struct Picker {
     inbox: Receiver<Discovery>,
     scanning: bool,
     launch: Option<Receiver<Result<Info>>>,
+    pub(super) launch_role: Option<String>,
     pub(super) error: Option<String>,
 }
 
@@ -39,7 +40,7 @@ fn source_hint(row: &history::Row, windows: &[external::Row]) -> &'static str {
 impl Picker {
     pub(super) fn scan(project: PathBuf, state: PathBuf, clients: Vec<String>, demo: bool) -> Result<Self> {
         let inbox = Self::discover(project.clone(), state, clients, demo)?;
-        Ok(Self { project, section: Section::Resume, selected: 0, origin:None, snapshot:None, reading:None, query:String::new(), searching:false, history: None, external: None, inbox, scanning: true, launch: None, error: None })
+        Ok(Self { project, section: Section::Resume, selected: 0, origin:None, snapshot:None, reading:None, query:String::new(), searching:false, history: None, external: None, inbox, scanning: true, launch: None, launch_role: None, error: None })
     }
 
     fn discover(project: PathBuf, state: PathBuf, clients: Vec<String>, demo: bool) -> Result<Receiver<Discovery>> {
@@ -156,6 +157,10 @@ impl Picker {
         (updated, None)
     }
 
+    pub(super) fn searching(&self)->bool {self.section==Section::Resume && self.searching}
+    pub(super) fn pin_label(&self)->&'static str {
+        if self.origin.as_ref().is_some_and(|r|r.source=="herdr"){"Link"}else{"Pin"}
+    }
     pub(super) fn busy(&self) -> bool { self.launch.is_some() }
 
     pub(super) fn select_section(&mut self, section: Section) {
@@ -177,7 +182,7 @@ impl Picker {
             super::K::Enter if self.searching=>{self.searching=false;return true},
             super::K::Char(c) if self.searching && !c.is_control()=>self.query.push(c),
             super::K::Backspace if !self.query.is_empty()=>{self.query.pop();},
-            super::K::Esc if self.searching=>{self.query.clear();self.searching=false},
+            super::K::Esc if self.searching || !self.query.is_empty()=>{self.query.clear();self.searching=false},
             _=>return false,
         }
         self.selected=0;true
@@ -187,6 +192,15 @@ impl Picker {
             Section::Resume => self.history.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, |data| self.filtered(data).count()),
             Section::External => self.external.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Vec::len),
         }
+    }
+
+    pub(super) fn role_hint(&self, row:Option<&external::Row>)->Option<String>{
+        let catalog=self.history.as_ref()?.as_ref().ok()?;
+        let saved=match row {
+            Some(r)=>catalog.rows.iter().find(|item|external::saved_identity(r,&item.key)),
+            None=>self.filtered(catalog).nth(self.selected),
+        }?;
+        saved.role_hint.clone()
     }
 
     pub(super) fn external_row(&self) -> Option<external::Row> {
@@ -220,6 +234,7 @@ impl Picker {
             let _ = tx.send(result);
         }).context("Start managed conversation restore")?;
         self.error = None;
+        self.launch_role = self.role_hint(None);
         self.launch = Some(rx);
         Ok(())
     }
@@ -239,24 +254,31 @@ impl Picker {
             x += width + 1;
         }
         let mut y = r.y + 1;
-        let description = match self.section {
-            Section::Resume if self.occupied()=>match self.selected_client(){
-                Some(history::Client::Codex)=>"Enter Resume   V Read only   Avoid typing in both windows.",
-                Some(history::Client::Claude)=>"Enter Read only   Shift+Enter Try native resume",
-                _=>"Shift+Enter Try native resume   R Recheck",
-            },
-            Section::Resume if self.origin.as_ref().is_some_and(|r|r.source=="herdr")=>"L Link here   V Read   Enter Resume   / Search",
-            Section::Resume => "V Read   L Pin   Enter Resume   R Refresh   / Search",
-            Section::External => "V: saved messages. Enter: link history only.",
-        };
+        let count=self.len();
+        let progress=format!("{}/{}",if count==0{0}else{self.selected+1},count);
+        if r.right().saturating_sub(x)>=progress.len() as u16 {
+            f.render_widget(Paragraph::new(progress).right_aligned().style(themed(color,Color::Gray)),
+                Rect::new(x,r.y,r.right()-x,1));
+        }
         let mut paragraph = |msg: &str, color_value: Color, y: &mut u16| {
             let text = Paragraph::new(msg).wrap(Wrap { trim: true }).style(themed(color, color_value));
             let h = (text.line_count(r.width) as u16).min(r.bottom().saturating_sub(*y));
             if h > 0 { f.render_widget(text, Rect::new(r.x, *y, r.width, h)); *y += h; }
         };
-        paragraph(if self.scanning { "Refreshing saved chats and windows..." } else { description }, Color::Gray, &mut y);
-        if self.section==Section::Resume && self.searching{
-            paragraph(&format!("Search:{} ({})",self.query,self.len()),Color::Cyan,&mut y);
+        if self.scanning {paragraph("Refreshing...",Color::Gray,&mut y);}
+        if self.section==Section::Resume && (self.searching || !self.query.is_empty()){
+            paragraph(&fit_label(&format!("Search  {}",self.query),r.width as usize),Color::Cyan,&mut y);
+            if count==0 && !self.scanning {paragraph("No matching conversations",Color::Gray,&mut y);}
+        }
+        if self.section==Section::Resume && self.occupied() && self.error.is_none(){
+            let hint=self.history.as_ref().and_then(|h|h.as_ref().ok()).and_then(|c|self.filtered(c).nth(self.selected))
+                .map(|row|source_hint(row,self.external.as_ref().and_then(|v|v.as_ref().ok()).map(Vec::as_slice).unwrap_or_default())).unwrap_or("");
+            let warning=match self.selected_client(){
+                Some(history::Client::Codex)=>"Avoid typing in both windows.",
+                Some(history::Client::Claude)=>"Read only. Shift+Enter to try resume.",
+                _=>"Shift+Enter to try resume.",
+            };
+            paragraph(&format!("{}. {warning}",hint.trim_start_matches(" | ")),Color::Yellow,&mut y);
         }
         if let Some(error) = &self.error { paragraph(error, Color::Yellow, &mut y); }
         if self.busy() { paragraph("Opening the saved chat...", Color::Cyan, &mut y); return; }
@@ -275,25 +297,65 @@ impl Picker {
                 if !data.unavailable.is_empty() { paragraph(&format!("Index unavailable: {}", data.unavailable.join(", ")), Color::Yellow, &mut y); }
             }
         }
-        let limit = usize::from(r.bottom().saturating_sub(y));
-        if limit == 0 { return; }
-        let start = self.selected.saturating_add(1).saturating_sub(limit);
-        for index in start..(start + limit).min(self.len()) {
-            let rect = Rect::new(r.x, y, r.width, 1);
-            let (meta, detail) = match self.section {
-                Section::Resume => {
-                    let row = self.filtered(self.history.as_ref().unwrap().as_ref().unwrap()).nth(index).unwrap();
-                    let windows = self.external.as_ref().and_then(|v| v.as_ref().ok()).map(Vec::as_slice).unwrap_or_default();
-                    let hint = source_hint(row, windows);
-                    (format!("{}{hint} | {}", row.key.client.label(), history::recency(row.updated)), row.title.as_str())
-                }
-                Section::External => {
-                    let row = &self.external.as_ref().unwrap().as_ref().unwrap()[index];
-                    (format!("{} | {} | {}", if row.source=="herdr" && !row.name.eq_ignore_ascii_case("shell") {"History"}else{"View"}, if row.claimed { "Linked" } else { "Available" }, row.status), row.name.as_str())
-                }
+        let saved=self.section==Section::Resume;
+        let width=r.width as usize;
+        let muted=themed(color,Color::Rgb(147,171,183));
+        let column=|text:&str,n:usize,style:Style|{
+            let value=fit_label(text,n);
+            let padding=n.saturating_sub(Span::raw(&value).width());
+            Span::styled(format!("{value}{}"," ".repeat(padding)),style)
+        };
+        let (client,state,time)=match width {
+            68.. => (14,14,11),
+            46.. => (9,10,9),
+            32.. => (7,9,0),
+            22.. => (0,8,0),
+            _ => (0,0,0),
+        };
+        let title=width.saturating_sub(2+client+state+time);
+        if count>0 && r.bottom().saturating_sub(y)>=3{
+            let header=Line::from(vec![Span::raw("  "),column(if saved{"Conversation"}else{"Window"},title,muted),
+                column(if saved{"Client"}else{"Source"},client,muted),column("Status",state,muted),
+                column(if saved{"Updated"}else{"Activity"},time,muted)]);
+            f.render_widget(Paragraph::new(header),Rect::new(r.x,y,r.width,1));
+            y+=1;
+        }
+        let limit=usize::from(r.bottom().saturating_sub(y));
+        let start=self.selected.saturating_add(1).saturating_sub(limit);
+        let history=self.history.as_ref().and_then(|h|h.as_ref().ok());
+        let filtered=history.map(|data|self.filtered(data).collect::<Vec<_>>()).unwrap_or_default();
+        let windows=self.external.as_ref().and_then(|v|v.as_ref().ok()).map(Vec::as_slice).unwrap_or_default();
+        for index in start..(start+limit).min(count){
+            let rect=Rect::new(r.x,y,r.width,1);
+            let (name,kind,status,updated,tint,named)=if saved{
+                let row=filtered[index];
+                let hint=source_hint(row,windows);
+                let (status,tint)=match hint{
+                    ""=>("",Color::Gray),
+                    " | In MAID"=>("In MAID",Color::LightGreen),
+                    " | Open in Herdr"=>("Herdr",Color::Yellow),
+                    " | Lock unverified"=>("Unclear",Color::Yellow),
+                    _=>("Busy",Color::Yellow),
+                };
+                let kind=match row.key.client{
+                    history::Client::Agy if client<14=>"AGY",
+                    c=>c.label(),
+                };
+                let updated=if row.updated==0{"—".into()}else{history::recency(row.updated)};
+                let name=if row.title==format!("Untitled {} conversation",row.key.client.label()){
+                    "Untitled"
+                }else{&row.title};
+                (name,kind,status,updated,tint,row.role_hint.is_some())
+            }else{
+                let row=&windows[index];
+                let (status,tint)=if row.claimed{("Linked",Color::LightGreen)}else{("Available",Color::Cyan)};
+                (row.name.as_str(),row.source.as_str(),status,row.status.clone(),tint,true)
             };
-            let line = Line::from(vec![Span::raw(if index == self.selected { "> " } else { "  " }),
-                Span::styled(meta, themed(color, Color::Cyan)), Span::raw(" | "), Span::raw(detail)]);
+            let selected=index==self.selected;
+            let emphasis=if named || selected{themed(color,Color::White).add_modifier(Modifier::BOLD)}else{themed(color,Color::Gray)};
+            let line=Line::from(vec![Span::raw(if selected{"> "}else{"  "}),
+                column(name,title.saturating_sub(1),emphasis),Span::raw(" "),
+                column(kind,client,themed(color,Color::Cyan)),column(status,state,themed(color,tint)),column(&updated,time,muted)]);
             let style = if index == self.selected {
                 if color { Style::default().bg(Color::Rgb(43, 79, 91)).fg(Color::White) }
                 else { Style::default().add_modifier(Modifier::REVERSED) }
@@ -308,7 +370,7 @@ impl Picker {
 #[test]
 fn history_filter_uses_exact_selected_identity() {
     let mut p=Picker::scan(".".into(),".".into(),vec![],true).unwrap();
-    let rows=["First","Second"].into_iter().map(|name|history::Row{
+    let rows=["First","Second"].into_iter().map(|name|history::Row{role_hint:None,
         key:history::Key{client:history::Client::Codex,id:name.into(),log:None},
         title:name.into(),updated:0,availability:Availability::Ready
     }).collect();
@@ -322,7 +384,7 @@ fn history_filter_uses_exact_selected_identity() {
 
 #[test]
 fn source_needs_exact_live_conversation() {
-    let mut chat = history::Row {
+    let mut chat = history::Row {role_hint:None,
         key: history::Key { client: history::Client::Codex, id:"one".into(), log:None },
         title:"Example".into(), updated:0, availability:Availability::ClientLock,
     };
@@ -343,12 +405,40 @@ fn source_needs_exact_live_conversation() {
 fn occupied_claude_opens_reader_without_launching_a_client(){
     let mut p=Picker::scan(".".into(),".".into(),vec![],true).unwrap();
     for availability in [Availability::ClientLock,Availability::Unverified]{
-        p.history=Some(Ok(Catalog{rows:vec![history::Row{
+        p.history=Some(Ok(Catalog{rows:vec![history::Row{role_hint:None,
             key:history::Key{client:history::Client::Claude,id:"test".into(),log:None},
             title:"draw".into(),updated:0,availability
         }],unavailable:vec![]}));
         p.resume(Path::new("."),(24,80),false).unwrap();
         assert!(p.snapshot.is_some() && p.launch.is_none());
         p.close_view();
+    }
+}
+
+#[test]
+fn picker_columns_keep_titles_and_click_targets_aligned(){
+    use ratatui::{Terminal,backend::TestBackend};
+    let mut p=Picker::scan(".".into(),".".into(),vec![],true).unwrap();
+    p.scanning=false;
+    p.history=Some(Ok(Catalog{unavailable:vec![],rows:[history::Client::Codex,history::Client::Agy].into_iter().enumerate().map(|(i,client)|history::Row{
+        key:history::Key{client,id:i.to_string(),log:None},
+        title:if i==0{"draw".into()}else{"中文复核".repeat(50)},role_hint:None,updated:0,
+        availability:if i==0{Availability::Ready}else{Availability::InMaid}
+    }).collect()}));
+    for width in [24,36,48,64,120]{
+        let mut term=Terminal::new(TestBackend::new(width,12)).unwrap();
+        let mut buttons=vec![];
+        term.draw(|f|p.draw(f,f.area(),width>48,&mut buttons)).unwrap();
+        let b=term.backend().buffer();
+        let pos=|i|buttons.iter().find(|(_,c)|*c==Click::ReopenRow(i)).unwrap().0.y;
+        assert_eq!(b[(2,pos(0))].symbol(),"d");
+        assert_eq!(b[(2,pos(1))].symbol(),"中");
+        let text=|y:u16|(0..width).map(|x|b[(x,y)].symbol()).collect::<String>();
+        assert!(text(pos(1)).contains(".."));
+        assert!(text(pos(1)).contains("In MAID"));
+        if width>=48{
+            let col=(0..width).find(|&x|b[(x,pos(0))].symbol()=="C").unwrap();
+            assert_eq!(b[(col,pos(1))].symbol(),"A");
+        }
     }
 }

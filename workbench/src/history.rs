@@ -47,6 +47,7 @@ pub struct Row {
     pub key: Key,
     pub updated: u64,
     pub title: String,
+    pub role_hint: Option<String>,
     pub availability: Availability,
 }
 
@@ -217,7 +218,13 @@ fn read_log(roots: &Roots, key: &Key, project: &Path) -> Option<String> {
                     && v["sessionId"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(&key.id)) {
                     if let Some(cwd) = v["cwd"].as_str() {
                         matched = same_project(Path::new(cwd), project);
-                        if matched { summary = label(claude_prompt(&v).unwrap_or("")); }
+                        if matched {
+                            let text=claude_prompt(&v).unwrap_or("").trim_start();
+                            if text.is_empty() || ["<command-","<local-command-","<system-reminder>","<task-notification>"].iter().any(|tag|text.starts_with(tag)) {
+                                return true;
+                            }
+                            summary=label(text);
+                        }
                         return false;
                     }
                 }
@@ -229,6 +236,31 @@ fn read_log(roots: &Roots, key: &Key, project: &Path) -> Option<String> {
     matched.then_some(summary)
 }
 
+// A preview or first user message is never a role.
+fn named_role(text: &str) -> Option<String> {
+    let name = label(text);
+    if name.is_empty() || name.starts_with('<') || name.starts_with('/') ||
+        name.to_ascii_lowercase().starts_with("untitled") || uuid(&name) { return None; }
+    Some(name)
+}
+
+fn claude_name(root: &Path, key: &Key) -> Option<String> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = File::open(safe_log(root, key.log.as_deref()?)?).ok()?;
+    let start = file.metadata().ok()?.len().saturating_sub(LOG_PREFIX);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut tail = Vec::new();
+    file.take(LOG_PREFIX).read_to_end(&mut tail).ok()?;
+    for line in tail.split(|b| *b == b'\n').rev() {
+        if !line.windows(12).any(|s|s==b"custom-title") {continue}
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {continue};
+        if v["type"]=="custom-title" && v["sessionId"].as_str().is_some_and(|id|id.eq_ignore_ascii_case(&key.id)) {
+            return named_role(v["customTitle"].as_str()?);
+        }
+    }
+    None
+}
+
 fn scan_logs(roots: &Roots, client: Client, project: &Path) -> Result<Vec<Row>> {
     let root = roots.log_root(client).context("Client history unavailable")?;
     let levels = if client == Client::Codex { 4 } else { 2 };
@@ -238,7 +270,9 @@ fn scan_logs(roots: &Roots, client: Client, project: &Path) -> Result<Vec<Row>> 
         let Some(key) = log_key(client, &log) else { continue; };
         let Some(text) = read_log(roots, &key, project) else { continue; };
         if seen.insert(key.id.clone()) {
-            rows.push(Row { key, updated, title: title(&text, client), availability: Availability::Ready });
+            let role_hint = if client==Client::Claude {claude_name(&root,&key)} else {None};
+            let title = role_hint.clone().unwrap_or_else(||title(&text,client));
+            rows.push(Row { key, updated, title, role_hint, availability: Availability::Ready });
         }
         if rows.len() >= MAX_ROWS { break; }
     }
@@ -247,6 +281,7 @@ fn scan_logs(roots: &Roots, client: Client, project: &Path) -> Result<Vec<Row>> 
         let _ = records(&roots.codex.join("session_index.jsonl"), 8 * 1024 * 1024, |v| {
             if let Some(i) = v["id"].as_str().and_then(|id| lookup.get(id)) {
                 let named = label(v["thread_name"].as_str().unwrap_or(""));
+                rows[*i].role_hint = named_role(&named);
                 if !named.is_empty() { rows[*i].title = named; }
             }
             true
@@ -291,7 +326,7 @@ fn scan_agy(roots: &Roots, project: &Path, id: Option<&str>) -> Result<Vec<Row>>
     let db = Connection::open_with_flags(uri, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI)?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
     let mut stmt = db.prepare("SELECT conversation_id, substr(workspace_uris,1,8192), CAST(strftime('%s',last_modified_time) AS INTEGER),
-        substr(coalesce(nullif(title,''),preview,''),1,1024) FROM conversation_summaries
+        substr(coalesce(nullif(title,''),preview,''),1,1024), substr(title,1,1024) FROM conversation_summaries
         WHERE (?1 IS NULL OR conversation_id=?1) AND coalesce(parent_conversation_id,'')='' ORDER BY last_modified_time DESC LIMIT 16384")?;
     let mut iter = stmt.query([id])?;
     let mut rows = Vec::new();
@@ -303,7 +338,8 @@ fn scan_agy(roots: &Roots, project: &Path, id: Option<&str>) -> Result<Vec<Row>>
         if !agy_workspace(uri).is_some_and(|p| same_project(&p, project)) { continue; }
         if safe_log(&roots.agy.join("conversations"), Path::new(&format!("{id}.db"))).is_none() { continue; }
         let key = Key { client: Client::Agy, id: id.to_ascii_lowercase(), log: None };
-        rows.push(Row { key, updated: row.get::<_, u64>(2).unwrap_or(0), title: title(&row.get::<_, String>(3).unwrap_or_default(), Client::Agy), availability: Availability::Ready });
+        let role_hint = named_role(&row.get::<_,String>(4).unwrap_or_default());
+        rows.push(Row { key, role_hint, updated: row.get::<_, u64>(2).unwrap_or(0), title: title(&row.get::<_, String>(3).unwrap_or_default(), Client::Agy), availability: Availability::Ready });
         if rows.len() >= MAX_ROWS { break; }
     }
     Ok(rows)
@@ -724,10 +760,56 @@ mod tests {
         fs::write(f.roots.codex.join("session_index.jsonl"), json!({"id":OLD,"thread_name":"named cache chat"}).to_string())?;
         let rows = scan(&f.roots, &f.project, &["codex".into(), "claude".into()])?.rows;
         assert_eq!(rows.iter().map(|r| (r.key.id.as_str(), r.title.as_str())).collect::<Vec<_>>(), [(NEW,"new test note"),(OLD,"named cache chat")]);
+        assert_eq!(rows[0].role_hint,None);
+        assert_eq!(rows[1].role_hint.as_deref(),Some("named cache chat"));
         validate_in(&f.roots, &old, &f.project)?;
         validate_in(&f.roots, &new, &f.project)?;
         assert!(validate_in(&f.roots, &foreign, &f.project).is_err());
         assert!(validate_in(&f.roots, &Key { log: Some("../outside.jsonl".into()), ..old }, &f.project).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn claude_picker_skips_commands_without_borrowing_another_chat() -> Result<()> {
+        use std::io::Write;
+        let f = Fixture::new()?;
+        let key = f.log(Client::Claude, NEW, &f.project, 1, "<command-name>/model</command-name>")?;
+        let path = f.roots.log_root(Client::Claude).unwrap().join(key.log.as_ref().unwrap());
+        let mut file = File::options().append(true).open(path)?;
+        for (id, text) in [(OTHER, "other session"), (NEW, "<local-command-stdout>ok"), (NEW, "Review changes")] {
+            writeln!(file, "\n{}", json!({"type":"user","sessionId":id,"cwd":f.project,"message":{"content":text}}))?;
+            let rows = scan_logs(&f.roots, Client::Claude, &f.project)?;
+            assert_eq!(rows[0].title, if text == "Review changes" { text } else { "Untitled Claude conversation" });
+            assert!(rows[0].role_hint.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn role_from_named_history_is_scoped_and_preserves_handoff() -> Result<()> {
+        use crate::ledger;
+        use std::io::Write;
+        let f=Fixture::new()?;
+        let key=f.log(Client::Claude,NEW,&f.project,1,"first prompt")?;
+        let path=f.roots.log_root(Client::Claude).unwrap().join(key.log.unwrap());
+        let mut file=File::options().append(true).open(path)?;
+        for (id,title) in [(NEW,"初稿"),(NEW,"复核"),(OTHER,"unrelated")]{
+            writeln!(file,"\n{}",json!({"type":"custom-title","sessionId":id,"customTitle":title}))?;
+        }
+        let rows=scan_logs(&f.roots,Client::Claude,&f.project)?;
+        assert_eq!(rows[0].role_hint.as_deref(),Some("复核"));
+        let index=f.agy_index()?;
+        rusqlite::Connection::open(index)?.execute("UPDATE conversation_summaries SET title='Planner' WHERE conversation_id=?1",[AGY])?;
+        assert_eq!(scan_agy(&f.roots,&f.project,None)?[0].role_hint.as_deref(),Some("Planner"));
+        let db=f.base.join("roles.sqlite3");
+        assert_eq!(ledger::seed_role(&db,"source","复核")?,"复核");
+        let old=ledger::snapshot(&db,"source")?;
+        let edited=["Reviewer".into(),"Review".into(),"Next".into()];
+        ledger::edit_fields(&db,"source",&old,&edited)?;
+        assert_eq!(ledger::seed_role(&db,"source","Other")?,"Reviewer");
+        assert_eq!(ledger::snapshot(&db,"source")?,edited);
+        ledger::transfer_checked(&db,"source","target",&edited)?;
+        assert_eq!(ledger::seed_role(&db,"source","Other")?,"");
         Ok(())
     }
 
@@ -739,6 +821,7 @@ mod tests {
         let rows = scan(&f.roots, &f.project, &["agy".into()])?.rows;
         assert_eq!(rows.len(), 1);
         assert_eq!((&*rows[0].key.id, &*rows[0].title), (AGY, "local note"));
+        assert_eq!(rows[0].role_hint,None);
         validate_in(&f.roots, &rows[0].key, &f.project)?;
         assert!(validate_in(&f.roots, &rows[0].key, &f.other).is_err());
         assert_eq!(fs::read(&index)?, before);
