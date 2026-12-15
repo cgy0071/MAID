@@ -136,14 +136,19 @@ impl View{
         if !matches!(self.mode,Mode::Browse){return}
         self.offset=if down{self.offset.saturating_add(n).min(self.limit)}else{self.offset.saturating_sub(n)};
     }
-    pub fn draw(&mut self,f:&mut Frame,r:Rect,foot:Rect,color:bool,error:&str){
+    pub fn draw(&mut self,f:&mut Frame,r:Rect,foot:Rect,color:bool,error:&str,buttons:&mut Vec<(Rect,Click)>){
         let (headline,actions): (String,&[ActionKey])=match &self.mode{
             Mode::Create=>("Create a registered Git worktree from HEAD? Uncommitted edits stay here.".into(),&[("Enter","Create"),("Esc","Cancel")]),
-            Mode::Reviewer(rows,i)=>(format!("Reviewer: < {} > ({}/{})",rows[*i].1,*i+1,rows.len()),&[("Left/Right","Choose"),("Enter","Review"),("Esc","Back")]),
+            Mode::Reviewer(rows,i)=>(format!("[<] [>] Reviewer: {} ({}/{})",rows[*i].1,*i+1,rows.len()),&[("Left/Right","Choose"),("Enter","Review"),("Esc","Back")]),
             Mode::Confirm(_,label)=>(format!("Queue a read-only review for {label}? Only commit references and instructions are sent."),&[("Enter","Send"),("Esc","Cancel")]),
             Mode::Browse=>(if !error.is_empty(){error.into()}else if self.note.is_empty(){"Git | Tracked changes".into()}else{self.note.clone()},&[("W","Worktree"),("V","Review"),("R","Refresh"),("Esc","Back")]),
         };
         if !r.is_empty(){
+            if matches!(self.mode,Mode::Reviewer(..)) && r.width>=7{
+                for (offset,right) in [(0,false),(4,true)]{
+                    buttons.push((Rect::new(r.x+offset,r.y,3,1),Click::Cycle(right)));
+                }
+            }
             let header=Paragraph::new(headline).style(themed(color,Color::Cyan).add_modifier(Modifier::BOLD)).wrap(Wrap{trim:false});
             let h=(header.line_count(r.width) as u16).min(r.height);
             f.render_widget(header,Rect::new(r.x,r.y,r.width,h));

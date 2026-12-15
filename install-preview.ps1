@@ -1,6 +1,6 @@
 & {
     $ErrorActionPreference = 'Stop'
-    $version = '0.12.0-rc.1'
+    $version = '0.12.0-rc.2'
     $name = "MAID-$version-windows-x64.zip"
     $download = "https://github.com/cgy0071/MAID/releases/download/v$version"
     $root = Join-Path $env:LOCALAPPDATA "MAID-Preview\$version"
@@ -13,7 +13,7 @@
     [void][IO.Directory]::CreateDirectory($stage)
     $zip = Join-Path $stage $name
     Invoke-WebRequest -UseBasicParsing -Uri "$download/$name" -OutFile $zip
-    $checksum = '001857558251a588883e7fe2c8e25a4f3aae74e72005582a04b142c927412378'
+    $checksum = '4ca16de25ed62ca5eb35ff26159ab46b62d3d30a10e00f67e455b8170bbcd2cd'
     if (($checksum -split '\s+')[0] -ne (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash) {
         throw 'Preview checksum mismatch.'
     }

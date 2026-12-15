@@ -12,13 +12,27 @@ impl Body {
     fn active(&self)->Style{if self.color{Style::default().fg(Color::White).bg(Color::Rgb(43,79,91))}else{Style::default().add_modifier(Modifier::REVERSED)}}
     fn label(&mut self,label:&str){self.row(Line::from(Span::styled(label.to_owned(),self.muted())),false,Style::default(),None)}
     fn value(&mut self,label:&str,value:&str,on:bool,hit:Option<Click>){
-        self.label(label);
+        self.label(&format!("[<] [>]  {label}"));self.arrows();
         for (i,line) in wrap(value,self.width.saturating_sub(2).max(1)).into_iter().enumerate(){
             self.row(Line::from(format!("{} {line}",if on && i==0{">"}else{" "})),on,if on{self.active()}else{themed(self.color,Color::White)},hit);
         }
     }
+    fn options(&mut self,label:&str,values:&[impl AsRef<str>],selected:usize,on:bool,action:fn(usize)->Click){
+        self.label(label);
+        let labels:Vec<_>=values.iter().enumerate().map(|(i,v)|{
+            if i==selected{format!("[{}]",v.as_ref())}else{v.as_ref().to_owned()}
+        }).collect();
+        let options:Vec<_>=labels.iter().enumerate().map(|(i,v)|(v.as_str(),action(i),on && i==selected)).collect();
+        self.chips(&options);
+    }
+    fn arrows(&mut self){
+        let row=self.rows.last_mut().unwrap();
+        for (x,right) in [(0,false),(4,true)]{
+            if x<self.width{row.hits.push((x,3.min(self.width-x),Click::Cycle(right)));}
+        }
+    }
     fn target(&mut self,a:&App,id:Option<&str>,fallback:&str,on:bool,hit:Click){
-        self.label("To");
+        self.label("[<] [>]  To");self.arrows();
         let width=usize::from(self.width.saturating_sub(2));
         let mut line=id.and_then(|id|target_label(a,id,width))
             .unwrap_or_else(||Line::from(fit_label(fallback,width)));
@@ -95,17 +109,17 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
             b.input("Message",msg,"Type or paste a message...",*j==1,Some(Click::Message),usize::from(area.height.saturating_sub(13).clamp(1,5)));
             let labels=if area.width<25{("[Task]","[Handoff]")}else{("[Use task]","[Use handoff]")};
             b.chips(&[(labels.0,Click::ImportTask,*j==2),(labels.1,Click::ImportNote,*j==3)]);b.gap();
-            b.value("Mode",["[Message]  Task  Task + return","Message  [Task]  Task + return","Message  Task  [Task + return]"][a.delivery_mode],*j==4,Some(Click::Auto));
+            b.options("Mode",&["Message","Task","Task + return"],a.delivery_mode,*j==4,Click::Mode);
             (if a.delivery_mode==0{"Send message"}else{"Send task"},"Send",*j==5)
         }
         Page::Setup(dir,c,client)=>{
             let i=remember_folder(&mut a.folder_choices,dir);
             b.value(if i==0{"Working folder (recommended)"}else{"Working folder"},&format!("< {} > ({}/{})",dir.display(),i+1,a.folder_choices.len()),editing && !client,Some(Click::Field(0)));
             b.chips(&[("[Other folder...]",Click::OtherFolder,false)]);b.gap();
-            b.value("Client",&choices(&a.clients,*c),editing && *client,Some(Click::Field(1)));
+            b.options("Client",&a.clients,*c,editing && *client,Click::Client);
             ("Secretary setup","Save",a.save_focus)
         }
-        Page::New(i)=>{b.value("Client",&choices(&a.clients,*i),editing,Some(Click::Field(0)));("Start a new chat","Start",a.save_focus)}
+        Page::New(i)=>{b.options("Client",&a.clients,*i,editing,Click::Client);("Start a new chat","Start",a.save_focus)}
         Page::Edit(vals,j)=>{for(i,(label,hint))in [("Role","e.g. Planner, Executor, Reviewer, Researcher"),("Task","e.g. Implement API cache and run unit tests"),("Handoff note","e.g. Done: parser fixed. Next: verify edge cases before merge")].iter().enumerate(){if i>0{b.gap()}b.input(label,&vals[i],hint,editing && *j==i,Some(Click::Field(i)),if i>0 && area.height>=19{2}else{1});}("Edit role and task","Save",a.save_focus)}
         Page::SecPath(v,..)=>{b.input("Path",v,"(type or paste folder path...)",true,None,2);("Folder address","Use path",false)}
         Page::Transfer(_)|Page::TransferNew(..)=>{
@@ -120,7 +134,7 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
                 ("Transfer role","Transfer",a.save_focus)
             }else if let Page::TransferNew(p,c,client,_)=&a.page{
                 b.value("Project",&a.projects[*p].0,editing && !client,Some(Click::Field(0)));b.gap();
-                b.value("Client",&choices(&a.clients,*c),editing && *client,Some(Click::Field(1)));
+                b.options("Client",&a.clients,*c,editing && *client,Click::Client);
                 ("Transfer to new conversation","Transfer",a.save_focus)
             }else{unreachable!()}
         }

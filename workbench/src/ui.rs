@@ -56,8 +56,8 @@ impl ConfirmTarget {
         }
     }
 }
-enum Page { Skills(String,String,String,u16), Reply(String,u16,bool), Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{Restart,InboxRead,InboxOpen,ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
+enum Page { Skills(String,String,serde_json::Value,u16), Reply(String,u16,bool), Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{SkillToggle,BrowseRow(usize),Address,Client(usize),Mode(usize),Cycle(bool),Restart,InboxRead,InboxOpen,ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize,bool),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -662,8 +662,12 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     for (i,txt) in [format!("Receive: < {} >",choice.options()[choice.mode]),counts,format!("Ends: < {time} >")].into_iter().take(fields as usize).enumerate() {
                         let rect=Rect::new(x,r.bottom()-2-fields+i as u16,cols,1);
                         let st=if choice.field==i {themed(a.color,Color::Cyan).add_modifier(Modifier::REVERSED)} else {Style::default()};
+                        if let Some(left)=txt.find('<'){
+                            let left=left as u16;
+                            if left<cols{a.buttons.push((Rect::new(x+left,rect.y,1,1),Click::ReceiveField(i,false)));}
+                            a.buttons.push((rect,Click::ReceiveField(i,true)));
+                        }
                         f.render_widget(Paragraph::new(txt).style(st),rect);
-                        a.buttons.push((rect,Click::ReceiveField(i)));
                     }
                 }
                 let mut bx=x;
@@ -797,7 +801,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         inside.height-=1;
         f.render_widget(Paragraph::new(a.note.as_str()).style(themed(a.color,Color::Yellow)),Rect::new(inside.x,inside.y+inside.height,inside.width,1));
     }
-    if let Page::Changes(v)=&mut a.page{v.draw(f,inside,foot,a.color,&a.note);return (inner,shown)}
+    if let Page::Changes(v)=&mut a.page{v.draw(f,inside,foot,a.color,&a.note,&mut a.buttons);return (inner,shown)}
     if matches!(a.page,Page::Center(_)){center::draw(f,a,inside,foot);return (inner,shown)}
     if forms::render(f,a,inside){
         footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,false),a.color);
@@ -834,13 +838,34 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         footer(f, primary, hints, a.color);
         return (inner, shown);
     }
+    if let Page::Folder(path,index,entries)|Page::SecBrowse(path,index,entries,..)=&a.page {
+        let title=if matches!(a.page,Page::Folder(..)){"Add project"}else{"Working folder"};
+        let name=if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()};
+        let header=Paragraph::new(format!("{title}: {name}")).wrap(Wrap{trim:false}).style(themed(a.color,Color::LightCyan));
+        let h=(header.line_count(inside.width.max(1)) as u16).min(inside.height.saturating_sub(2).clamp(1,3)).min(inside.height);
+        let address=Rect::new(inside.x,inside.y,inside.width,h);
+        f.render_widget(header,address);
+        a.buttons.push((address,Click::Address));
+        a.picker_area=inside;
+        let mut rows=Vec::new();
+        let room=inside.height.saturating_sub(h);
+        let start=browse_rows(&mut rows,path,*index,entries,room);
+        for (offset,label) in rows.into_iter().enumerate(){
+            let j=start+offset;
+            let rect=Rect::new(inside.x,inside.y+h+offset as u16,inside.width,1);
+            let style=if j==*index && a.color{Style::default().bg(FOCUS_BG).fg(Color::White)}else{Style::default()};
+            f.render_widget(Paragraph::new(label).style(style),rect);
+            a.buttons.push((rect,Click::BrowseRow(j)));
+        }
+        footer(f,foot,actions(&a.page,a.selected,false,false,false),a.color);
+        return (inner,shown)
+    }
     let mut text=Vec::new(); let mut conversations=Vec::new(); let mut screen=false;
     match &a.page{
-        Page::Skills(_,_,body,_)=>text.push(body.clone()),
+        Page::Skills(..)=>{},
         Page::Reply(body,..)=>text.push(body.clone()),
         Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or managed chat: Alt+K file management skill. Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. V reads saved messages; L pins them. Enter resumes. Tab switches lists. R refreshes both lists.","Ctrl+C goes to the client. If it exits, Restart resumes a linked chat. New chat keeps role fields only. Type exit after using the shell.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: Message sends text only. Task requests a receipt. Task + return also shows the reply in the source chat.","Send task sends work to another chat. Edit role changes the role, task and notes. Move role transfers them to another chat. Stop waiting ends the receipt wait without stopping the client.","Receiving: Automatic waits for an empty, idle Codex or AGY prompt. Other clients require Allow limited. Manual holds messages. Disabled rejects new messages.","Drag the divider to resize the sidebar.","Copy across screens: hold the left button and scroll or drag to an edge. Release and press Ctrl+C.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Typing: Esc and shortcuts go to the client. Ctrl+] returns to read only, then Esc returns to Projects. Q quits from home."].map(String::from));},
-        Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
-        Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
+        Page::SecBrowse(..)|Page::Folder(..)=>unreachable!(),
 
         Page::Send(..)|Page::New(..)|Page::Setup(..)|Page::Edit(..)|Page::Transfer(..)|Page::TransferNew(..)|Page::SecPath(..)|Page::Changes(_)|Page::Center(_)|Page::Reopen(..)=>unreachable!(),
         Page::ConfirmX(..)=>unreachable!(),
@@ -888,11 +913,19 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     if matches!(a.page,Page::Help(_)) && a.host.receipt_review{
         text.insert(1,"Alt+R or Review receipt: inspect a missing receipt in its target conversation.".into());
     }
+    let skill=match &a.page {
+        Page::Skills(root,id,state,_)=>Some(skill_lines(root,id,state,a.color)),
+        _=>None,
+    };
     if let Page::Skills(_,_,_,row)|Page::Help(row)|Page::Reply(_,row,_)=&mut a.page {
-        let guide=Paragraph::new(text.join("\n")).wrap(Wrap{trim:false}).style(themed(a.color,Color::White));
+        let toggle=skill.as_ref().map(|lines|lines[0].spans[0].width() as u16);
+        let guide=skill.map(Paragraph::new).unwrap_or_else(||Paragraph::new(text.join("\n"))).wrap(Wrap{trim:false}).style(themed(a.color,Color::White));
         let last=guide.line_count(inside.width.max(1)).saturating_sub(inside.height as usize);
         *row=(*row).min(last as u16);
         a.picker_area=inside;
+        if let Some(width)=toggle.filter(|_|*row==0 && inside.height>0){
+            a.buttons.push((Rect::new(inside.x,inside.y,width.min(inside.width),1),Click::SkillToggle));
+        }
         f.render_widget(guide.scroll((*row,0)),inside);
         footer(f,foot,actions(&a.page,a.selected,false,false,false),a.color);
         return (inner,shown);
@@ -1098,6 +1131,11 @@ fn wheel(a:&mut App,sidebar:Rect,m:event::MouseEvent)->Result<()>{
             a.navigate(nodes[next]);
             a.page=if conversation && a.window().is_some(){Page::Conversation}else{Page::Home};
         }
+    }else if let Page::Folder(path,j,entries)|Page::SecBrowse(path,j,entries,..)=&mut a.page{
+        if a.picker_area.contains(pos){
+            let len=entries.len()+if path.as_os_str().is_empty(){0}else{2};
+            *j=if down{(*j+3).min(len.saturating_sub(1))}else{j.saturating_sub(3)};
+        }
     }else if let Page::Skills(_,_,_,row)|Page::Help(row)|Page::Reply(_,row,_)=&mut a.page{
         if a.picker_area.contains(pos){
             *row=if down{row.saturating_add(3)}else{row.saturating_sub(3)};
@@ -1169,7 +1207,6 @@ fn client_keys_keep_modifiers(){
 fn step(i:usize,n:usize,k:K)->usize {
     if n==0{return 0} match k{K::Left|K::Up|K::BackTab=>(i+n-1)%n,_=>(i+1)%n}
 }
-fn choices(values:&[String],i:usize)->String{values.iter().enumerate().map(|(j,v)|if i==j{format!("[{v}]")}else{v.clone()}).collect::<Vec<_>>().join("  ")}
 fn field(active:bool)->&'static str{if active{">"}else{" "}}
 fn form_field(p:&Page)->Option<(usize,usize)>{match p{Page::Setup(_,_,b)|Page::TransferNew(_,_,b,_)=>Some((*b as usize,2)),Page::New(_)|Page::Transfer(_)=>Some((0,1)),Page::Edit(_,i)=>Some((*i,3)),_=>None}}
 #[derive(Debug,PartialEq)]
@@ -1186,11 +1223,12 @@ fn browse_key(dir:&Path,i:usize,rows:&[PathBuf],key:K)->Browse{
         _=>Browse::Stay,
     }
 }
-fn browse_rows(out:&mut Vec<String>,path:&Path,i:usize,entries:&[PathBuf],h:u16){
+fn browse_rows(out:&mut Vec<String>,path:&Path,i:usize,entries:&[PathBuf],h:u16)->usize{
     let mut labels=Vec::new();if !path.as_os_str().is_empty(){labels.push("[\u{2713}] Use this folder".into());labels.push(if path.parent().is_some(){".. (Parent folder)"}else{".. (Drives)"}.into());}
     labels.extend(entries.iter().map(|p|p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()));
-    let limit=usize::from(h.saturating_sub(4)).max(1);let start=(i+1).saturating_sub(limit);
+    let limit=usize::from(h);let start=(i+1).saturating_sub(limit);
     for(j,label)in labels.iter().enumerate().skip(start).take(limit){out.push(format!("{} {}",field(j==i),label));}
+    start
 }
 fn sidebar_click(a:&mut App,hit:&(Rect,Vec<Option<Node>>),x:u16,y:u16)->Result<()>{
     if !matches!(a.page,Page::Home|Page::Conversation|Page::Center(_)) || !hit.0.contains((x,y).into()){return Ok(())}
@@ -1202,6 +1240,42 @@ fn sidebar_click(a:&mut App,hit:&(Rect,Vec<Option<Node>>),x:u16,y:u16)->Result<(
     Ok(())
 }
 fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
+    let press=|a:&mut App,code,mods|key(a,KeyEvent::new(code,mods),db,1).map(|_|());
+    match action {
+        Click::SkillToggle if matches!(a.page,Page::Skills(..))=>return press(a,K::Enter,Mod::NONE),
+        Click::Address=>return press(a,K::Char('l'),Mod::CONTROL),
+        Click::BrowseRow(index)=>{
+            if let Page::Folder(_,j,_)|Page::SecBrowse(_,j,..)=&mut a.page{
+                *j=index;
+                return press(a,K::Enter,Mod::NONE)
+            }
+            return Ok(())
+        }
+        Click::Client(i)=>{
+            match &mut a.page{
+                Page::New(c)=>*c=i,
+                Page::Setup(_,c,on)|Page::TransferNew(_,c,on,_)=>{*c=i;*on=true;}
+                _=>return Ok(())
+            }
+            a.save_focus=false;a.cancel_focus=false;return Ok(())
+        }
+        Click::Mode(i)=>{
+            if let Page::Send(_,_,_,j)=&mut a.page{*j=4;a.delivery_mode=i;a.cancel_focus=false;}
+            return Ok(())
+        }
+        Click::Cycle(right)=>{
+            match &mut a.page{
+                Page::Changes(_)=>{},
+                Page::Send(_,_,_,j)=>*j=0,
+                Page::Setup(_,_,on)|Page::TransferNew(_,_,on,_)=>*on=false,
+                Page::Transfer(_)=>{},
+                _=>return Ok(())
+            }
+            a.save_focus=false;a.cancel_focus=false;
+            return press(a,if right{K::Right}else{K::Left},Mod::NONE)
+        }
+        _=>{}
+    }
     if action==Click::Restart{
         let i=a.window().context("Select a conversation")?;
         a.host.restart_client(&a.wins[i].id)?;
@@ -1245,7 +1319,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
     if let Page::ConfirmX(_,yes,target)=&mut a.page {
         if let ConfirmTarget::Receive{choice,..}=target {
             match action {
-                Click::ReceiveField(i)=>{choice.field=i;choice.adjust(K::Right);return Ok(())},
+                Click::ReceiveField(i,right)=>{choice.field=i;choice.adjust(if right{K::Right}else{K::Left});return Ok(())},
                 Click::Confirm|Click::Cancel=>choice.field=3,
                 _=>{},
             }
@@ -1309,7 +1383,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         return Ok(());
     }
     if let Page::Send(_,_,_,j)=&mut a.page{
-        *j=match action{Click::Target=>0,Click::Message=>1,Click::ImportTask=>2,Click::ImportNote=>3,Click::Auto=>4,Click::Submit=>5,_=>return Ok(())};
+        *j=match action{Click::Target=>0,Click::Message=>1,Click::ImportTask=>2,Click::ImportNote=>3,Click::Submit=>5,_=>return Ok(())};
         if *j<2{return Ok(())}
     }else if action==Click::Submit{a.save_focus=form_field(&a.page).is_some();}
     else if action!=Click::SendTask && matches!(a.page,Page::Conversation){
@@ -1335,12 +1409,53 @@ fn open_native_history(a:&mut App)->Result<()> {
     Ok(())
 }
 
+fn skill_lines(root:&str,id:&str,state:&serde_json::Value,color:bool)->Vec<Line<'static>>{
+    let active=state["active"]==true;
+    let accent=themed(color,Color::Rgb(91,194,246)).add_modifier(Modifier::BOLD);
+    let muted=themed(color,Color::Rgb(153,179,194));
+    let badge=themed(color,if active{Color::LightGreen}else{Color::Yellow}).add_modifier(Modifier::BOLD);
+    let scope=if id.is_empty(){"Project default"}else if state["window"].is_null(){"This chat (inherits project)"}else{"This chat (until host exits)"};
+    let mut lines=vec![
+        Line::from(vec![Span::styled(if active{"[ ON ]"}else{"[ OFF ]"},badge),Span::styled("  File management",accent)]),
+        Line::from(vec![Span::styled("Scope   ",muted),Span::raw(scope)]),
+        Line::from(vec![Span::styled("Folder  ",muted),Span::styled(root.to_owned(),themed(color,Color::LightCyan))]),
+        Line::default(),
+        Line::styled(if active{"Ask the agent to read window_context before editing."}else{"Disabled. The rules below are a preview."},muted),
+    ];
+    let body=crate::project_skill::FILES.splitn(3,"---").nth(2).unwrap_or_default();
+    for line in body.trim().lines(){
+        if let Some(title)=line.strip_prefix("# ").or_else(||line.strip_prefix("## ")){
+            lines.push(Line::default());
+            lines.push(Line::styled(title,accent));
+        }else if let Some(item)=line.strip_prefix("- "){
+            lines.push(Line::from(vec![Span::styled("• ",accent),Span::raw(item)]));
+        }else if !line.is_empty(){
+            lines.push(Line::default());
+            lines.push(Line::raw(line));
+        }
+    }
+    lines
+}
+
+#[test]
+fn skill_panel_colors_and_plain_fallback(){
+    for (active,label,fg) in [(true,"[ ON ]",Color::LightGreen),(false,"[ OFF ]",Color::Yellow)]{
+        for color in [true,false]{
+            let mut term=Terminal::new(ratatui::backend::TestBackend::new(32,12)).unwrap();
+            let lines=skill_lines("工程/资料","",&serde_json::json!({"active":active}),color);
+            term.draw(|f|f.render_widget(Paragraph::new(lines).wrap(Wrap{trim:false}),f.area())).unwrap();
+            let buf=term.backend().buffer();
+            assert_eq!(buf[(0,0)].fg,if color{fg}else{Color::Reset});
+            assert_eq!((0..label.len()).map(|x|buf[(x as u16,0)].symbol()).collect::<String>(),label);
+            assert_eq!(buf[(8,2)].symbol(),"工");
+            if color{assert_ne!(buf[(0,1)].fg,buf[(8,2)].fg);}
+        }
+    }
+}
+
 fn show_skill(a:&mut App,root:String,id:String,change:Option<&str>)->Result<()>{
     let state=a.host.project_skill(Path::new(&root),&id,change)?;
-    let mode=if state["active"]==true{"ON"}else{"OFF"};
-    let scope=if id.is_empty(){"Project default"}else if state["window"].is_null(){"This chat (inherits project)"}else{"This chat (until host exits)"};
-    let body=format!("Project skills  /  File management    [{mode}]\n{scope}\n{root}\n\nAvailable via window_context. Ask the agent to read it before editing. Project AGENTS.md supplies local rules.\n\n{}",crate::project_skill::FILES.split("---").nth(2).unwrap_or_default().trim());
-    a.page=Page::Skills(root,id,body,0);
+    a.page=Page::Skills(root,id,state,0);
     Ok(())
 }
 fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
@@ -3018,6 +3133,56 @@ mod tests{
         key(&mut a,KeyEvent::new(K::Char('a'),Mod::NONE),db,10).unwrap();
         apply(&mut a,db,Update::Screen("test".into(),0,frame())).unwrap();
         assert!(!a.wins[0].output_unavailable);
+    }
+    #[test]
+    fn skill_toggle_hit_tracks_badge_and_scroll(){
+        for active in [true,false]{
+            let mut a=test_app();
+            a.page=Page::Skills("docs".into(),String::new(),serde_json::json!({"active":active}),0);
+            let mut t=Terminal::new(TestBackend::new(48,14)).unwrap();
+            t.draw(|f|{draw(f,&mut a);}).unwrap();
+            let r=a.buttons.iter().find(|(_,c)|*c==Click::SkillToggle).unwrap().0;
+            let badge=(r.x..r.right()).map(|x|t.backend().buffer()[(x,r.y)].symbol()).collect::<String>();
+            assert_eq!(badge,if active{"[ ON ]"}else{"[ OFF ]"});
+            if let Page::Skills(_,_,_,y)=&mut a.page{*y=2}
+            t.draw(|f|{draw(f,&mut a);}).unwrap();
+            assert!(!a.buttons.iter().any(|(_,c)|*c==Click::SkillToggle));
+        }
+    }
+    #[test]
+    fn scrolled_folder_click_uses_absolute_row(){
+        let mut a=test_app();
+        let dir=std::env::current_dir().unwrap();
+        let mut rows=vec![dir.clone();30];
+        rows[29]=dir.join("src");
+        a.page=Page::SecBrowse(dir.clone(),31,rows,dir.clone(),0);
+        let mut t=Terminal::new(TestBackend::new(48,14)).unwrap();
+        for index in [31,1,0]{
+            t.draw(|f|{draw(f,&mut a);}).unwrap();
+            let action=a.buttons.iter().find(|(_,c)|*c==Click::BrowseRow(index)).unwrap().1;
+            click(&mut a,Path::new("unused"),action).unwrap();
+        }
+        assert!(matches!(a.page,Page::Setup(ref p,0,false) if *p==valid_dir(&dir).unwrap()));
+    }
+    #[test]
+    fn click_specific_option_after_wrap_does_not_submit(){
+        for width in [24,48,120]{
+            let mut a=test_app();
+            let mut t=Terminal::new(TestBackend::new(width,26)).unwrap();
+            a.clients=vec!["shell".into(),"codex".into(),"claude".into(),"agy".into()];
+            for page in [Page::Setup("docs".into(),0,false),Page::TransferNew(0,0,false,0),Page::New(0),Page::Send("src".into(),"dst".into(),"draft".into(),1)]{
+                a.page=page;
+                let send=matches!(a.page,Page::Send(..));
+                let expected=if send{Click::Mode(2)}else{Click::Client(3)};
+                t.draw(|f|{draw(f,&mut a);}).unwrap();
+                let rect=a.buttons.iter().find(|(_,c)|*c==expected).unwrap().0;
+                let label=(rect.x..rect.right()).map(|x|t.backend().buffer()[(x,rect.y)].symbol()).collect::<String>();
+                assert_eq!(label,if send{"Task + return"}else{"agy"});
+                click(&mut a,Path::new("unused"),expected).unwrap();
+                if send{assert_eq!(a.delivery_mode,2);assert!(matches!(a.page,Page::Send(_,_,ref msg,4) if msg=="draft"))}
+                else{assert!(matches!(a.page,Page::Setup(_,3,true)|Page::TransferNew(_,3,true,_)|Page::New(3)))}
+            }
+        }
     }
     #[test]
     fn compact_forms_wrap_paths_without_repeating_the_selection_marker() {
