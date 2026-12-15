@@ -14,6 +14,7 @@ mod session;
 mod history;
 mod projects;
 mod ledger;
+mod project_skill;
 use anyhow::{bail, ensure, Context, Result};
 use crossterm::{event::{self, Event, KeyCode, KeyEventKind}, execute, terminal::*};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
@@ -159,6 +160,7 @@ fn main() -> Result<()> {
             Ok(())
         },
         Some("--native-host") => {
+            if let Some(path)=env::var_os("MAID_HOST_INDEX"){host::bridge::configure_index(std::path::Path::new(&path))?;}
             if let Some(path)=env::var_os("MAID_HOST_ROLES_DB"){
                 host::bridge::configure(std::path::Path::new(&path))?;
             }
@@ -191,7 +193,7 @@ fn main() -> Result<()> {
             Ok(())
         },
         Some("--version"|"-V")=>{println!("MAID {}",env!("CARGO_PKG_VERSION"));Ok(())},
-        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --secretary-guide [en|zh-CN] (troubleshooting guide, default zh-CN)\nmaid --clients (local discovery and capabilities)\nmaid --pty-smoke | --version | --diagnose (show active installation and index)\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nmaid bridge (one JSON request on stdin inside MAID: help, window_context, role, set_role, secretary-only workspace_status; workflow operations require resume)\nmaid --upgrade-host [--check] (restart idle saved clients for a pending update)\nInstaller maintenance: --prepare-host-upgrade | --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
+        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --secretary-guide [en|zh-CN] (troubleshooting guide, default zh-CN)\nmaid --clients (local discovery and capabilities)\nmaid --pty-smoke | --version | --diagnose (show active installation and index)\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nmaid bridge (one JSON request on stdin inside MAID: help, window_context, role, set_role, secretary-only workspace_status and secretary_note; workflow operations require resume)\nmaid --upgrade-host [--check] (restart idle saved clients for a pending update)\nInstaller maintenance: --prepare-host-upgrade | --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
         first => {
             let mut rest: Vec<_> = first.map(String::from).into_iter().chain(args).collect();
             if let Some(command)=rest.first(){if !command.starts_with("-") || command=="--thread"{return startup::legacy(&env::current_exe()?, &rest);}}
@@ -216,6 +218,7 @@ fn main() -> Result<()> {
             let state=startup::state_for_index(&index,&sandbox);
             std::fs::create_dir_all(&state)?;
             startup::sources(&env::current_exe()?,&state,demo,&projects)?;
+            host::bridge::configure_index(&index)?;
             host::bridge::configure(&roles)?;
             ui::run(projects,&roles, &std::path::absolute(&index)?, &state,demo)
 

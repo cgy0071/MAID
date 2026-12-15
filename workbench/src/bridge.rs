@@ -63,12 +63,21 @@ fn identity(db:&Connection,e:&Entry)->Result<Value>{
 }
 
 // Chosen by the launching frontend, never by an incoming bridge request.
+static INDEX:std::sync::OnceLock<std::path::PathBuf>=std::sync::OnceLock::new();
+pub(crate) fn configure_index(path:&Path)->Result<()>{
+    INDEX.set(std::path::absolute(path)?).map_err(|_|anyhow!("Index already set"))
+}
+pub(super) fn check_secretary_folder(root:&Path)->Result<()>{
+    if let Some(index)=INDEX.get(){crate::projects::check_secretary_root(index,root)?;}
+    Ok(())
+}
 static LEDGER:std::sync::OnceLock<std::path::PathBuf>=std::sync::OnceLock::new();
 pub(crate) fn configure(path:&Path)->Result<()>{
     LEDGER.set(std::path::absolute(path)?).map_err(|_|anyhow!("Role ledger already set"))
 }
 pub(super) fn configure_child(cmd:&mut std::process::Command){
-    cmd.env_remove("MAID_HOST_ROLES_DB");
+    cmd.env_remove("MAID_HOST_ROLES_DB").env_remove("MAID_HOST_INDEX");
+    if let Some(path)=INDEX.get(){cmd.env("MAID_HOST_INDEX",path);}
     if let Some(path)=LEDGER.get(){cmd.env("MAID_HOST_ROLES_DB",path);}
 }
 
@@ -90,8 +99,12 @@ fn blocker(db:&Connection,e:&Entry,message:bool)->Result<&'static str>{
     if !message && db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=? AND status='sent' AND mode='awo')",[&e.info.id],|r|r.get::<_,bool>(0))?{return Ok("awaiting_receipt")}
     if e.info.policy==Policy::Disabled{return Ok("disabled")}
     if !(message && e.info.policy.automatic(&e.info.kind)) && getinfo(e).receive_left==0{return Ok("awaiting_grant")}
-    let Ok(parser)=e.session.parser.try_lock() else{return Ok("busy")};
-    if !e.session.manual_input_observed()||!empty_dispatch_prompt(&e.info.kind,parser.screen()){return Ok("busy")}
+    let Ok(parser)=e.session.parser.try_lock() else{return Ok("refreshing_screen")};
+    if let Some(reason)=target_hint(&e.info.kind,parser.screen()){return Ok(reason)}
+    if !e.session.manual_input_observed(){return Ok("waiting_for_input_echo")}
+    if !empty_dispatch_prompt(&e.info.kind,parser.screen()){
+        return Ok(if activity_label(&e.info.kind,parser.screen())=="Working"{"busy"}else{"waiting_for_prompt"})
+    }
     Ok("")
 }
 
@@ -153,6 +166,9 @@ fn lookup(h:&Hub,owner:&str,key:&str,notice:bool,request:Option<&Value>)->Result
     }else{reason};
     if notice{return Ok(json!({"status":if status=="done"{"sent"}else{&status},"reason":reason}))}
     let mut result=json!({"key":key,"id":id,"from":pair[0]["identity"],"to":pair[1]["identity"],"status":status,"reason":reason});
+    if status=="queued"{
+        result["checked_at"]=json!(db.query_row("SELECT unixepoch()",[],|r|r.get::<_,i64>(0))?);
+    }
     if let Some((obs,at))=db.query_row("SELECT observed,at FROM bridge_observations WHERE delivery=?",[&id],
         |r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?))).optional()?{
         result["preflight"]=serde_json::from_str(&obs)?;
@@ -178,8 +194,31 @@ fn binding(h:&Hub,id:&str)->Result<Value>{
     ensure!(!role.is_empty(),"Assign a MAID role first");
     Ok(json!({"identity":identity(h.db()?,e)?,"role":role}))
 }
+// The host designates the secretary. Editable role text never grants authority.
+fn secretary_pair(h:&Hub,src:&str,dst:&str)->bool{
+    src!=dst && h.entries.get(src).zip(h.entries.get(dst))
+        .is_some_and(|(a,b)|a.info.secretary ^ b.info.secretary)
+}
+fn message_binding(h:&Hub,id:&str,global:bool)->Result<Value>{
+    if !global{return binding(h,id)}
+    let e=h.entries.get(id).context("Missing window")?;
+    ensure!(supported(e)&&e.session.alive()&&!e.quit.in_progress(),"Window unavailable");
+    let label=if e.info.secretary{"Secretary".to_owned()}else{
+        let role=role(&h.state,e)?;
+        if role.trim().is_empty(){e.info.name.clone()}else{role}
+    };
+    let db=h.db()?;
+    let who=if e.history.is_some(){identity(db,e)?}else{
+        // A live window address is not a verified workflow identity.
+        let host:String=db.query_row("SELECT id FROM bridge_instance",[],|r|r.get(0))?;
+        json!({"host_id":host,"session_id":id,"kind":e.info.kind,"scope":"window_message",
+            "project":Path::new(&e.info.cwd).file_name().and_then(|s|s.to_str())})
+    };
+    Ok(json!({"identity":who,"role":label,"secretary":e.info.secretary}))
+}
 fn contact(h:&Hub,src:&str,dst:&str)->bool{
     if src==dst{return false}
+    if secretary_pair(h,src,dst){return true}
     if h.entries.get(src).zip(h.entries.get(dst)).is_some_and(|(a,b)|a.info.cwd==b.info.cwd){return true}
     std::fs::read(Path::new(&h.state).join("message-contacts.json")).ok()
         .and_then(|b|serde_json::from_slice::<Vec<[String;2]>>(&b).ok())
@@ -188,7 +227,8 @@ fn contact(h:&Hub,src:&str,dst:&str)->bool{
 fn message_pair(h:&Hub,src:&str,dst:&str)->Result<Value>{
     ensure!(contact(h,src,dst),"Different projects");
     ensure!(h.entries.get(dst).is_some_and(|e|e.info.policy!=Policy::Disabled),"Receiving disabled");
-    Ok(json!([binding(h,src)?,binding(h,dst)?]))
+    let global=secretary_pair(h,src,dst);
+    Ok(json!([message_binding(h,src,global)?,message_binding(h,dst,global)?]))
 }
 fn pair(h:&Hub,src:&str,dst:&str)->Result<Value>{
     let a=binding(h,src)?;
@@ -289,6 +329,25 @@ fn report(h:&Hub,owner:&str,q:&Value)->Result<Value>{
     Ok(json!({"status":"done","id":id,"seq":seq}))
 }
 
+fn save_note(root:&Path,name:&str,text:&str)->Result<Value>{
+    use std::io::Write;
+    ensure!(!name.is_empty() && name.len()<=80 && name.chars().all(|c|c.is_alphanumeric()||matches!(c,'-'|'_')), "Use a short note name without paths or extensions");
+    ensure!(root.is_absolute() && root.is_dir() && crate::projects::friendly_path(&root.canonicalize()?)==crate::projects::friendly_path(root),"Secretary folder changed");
+    check_secretary_folder(root)?;
+    let file=format!("secretary-{name}.md");
+    let dest=root.join(&file);
+    // Replace the directory entry without writing through links.
+    let tmp=root.join(format!(".{file}.{}.tmp",std::process::id()));
+    let mut out=std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let saved=out.write_all(text.as_bytes()).and_then(|_|out.sync_all());
+    drop(out);
+    if let Err(e)=saved.and_then(|_|std::fs::rename(&tmp,dest)){
+        let _=std::fs::remove_file(tmp);
+        return Err(e.into())
+    }
+    Ok(json!({"file":file}))
+}
+
 pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
     let token=field(v,"token")?;
     let src=h.entries.values().find(|e|!e.token.is_empty()&&e.token==token&&e.session.alive()).context("Expired window credential")?;
@@ -301,31 +360,46 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
         "help"=>return Ok(json!({"window":["help","role","set_role","window_context"],
             "example":{"op":"set_role","role":"Reviewer"},
             "scope":"Role edits affect only this window. Existing roles are preserved. Use Alt+E to edit.",
-            "management":if src.info.secretary {vec!["workspace_status"]} else {vec![]},
+            "management":if src.info.secretary {vec!["workspace_status","secretary_note"]} else {vec![]},
             "verified_resume":identity(db,src).is_ok()})),
         "window_context"=>{
             ensure!(q.as_object().is_some_and(|o|o.len()==1),"Only the current window can be queried");
             let [role,task,handoff]=crate::ledger::snapshot(&role_path(&h.state)?,&owner)?;
             let verified=identity(db,src).is_ok();
             let mut capabilities=vec!["role","window_context"];
-            if src.info.secretary{capabilities.push("workspace_status");}
-            if verified && supported(src){capabilities.extend(["contacts","message","lookup"]);}
-            return Ok(json!({"project":Path::new(&src.info.cwd).file_name().and_then(|p|p.to_str()),
+            if src.info.secretary{capabilities.extend(["workspace_status","secretary_note"]);}
+            if supported(src){capabilities.extend(["contacts","message","lookup"]);}
+            let skills=if src.info.secretary{json!([])}else{crate::project_skill::instructions(db,&src.info.cwd,&owner)?};
+            return Ok(json!({"skills":skills,"project":Path::new(&src.info.cwd).file_name().and_then(|p|p.to_str()),
                 "client":src.info.kind,"secretary":src.info.secretary,"role":role,"task":task,"handoff":handoff,
                 "verified_resume":verified,"capabilities":capabilities}))
+        }
+        "secretary_note"=>{
+            ensure!(src.info.secretary,"Only the workspace secretary can save notes");
+            ensure!(q.as_object().is_some_and(|o|o.len()==3),"Expected only op, name and text");
+            return save_note(Path::new(&src.info.cwd),field(q,"name")?,field(q,"text")?)
         }
         "workspace_status"=>{
             ensure!(src.info.secretary,"Only the workspace secretary can inspect workspace status");
             let mut windows=Vec::new();
+            let details=q["progress"]==true;
             for entry in h.entries.values(){
                 let info=getinfo(entry);
                 let (queued,sent):(i64,i64)=db.query_row(
                     "SELECT count(CASE WHEN status='queued' THEN 1 END),count(CASE WHEN status='sent' THEN 1 END) FROM tasks WHERE to_window=?1",
                     [&info.id],|row|Ok((row.get(0)?,row.get(1)?)))?;
-                windows.push(json!({"folder":Path::new(&info.cwd).file_name().and_then(|n|n.to_str()),
+                let mut row=json!({"folder":Path::new(&info.cwd).file_name().and_then(|n|n.to_str()),
                     "name":info.name,"secretary":info.secretary,"role":role(&h.state,entry)?,
                     "alive":info.alive,"activity":info.activity,"input_held":entry.writer.is_some(),
-                    "queued":queued,"sent":sent}));
+                    "queued":queued,"sent":sent});
+                if details {
+                    let [_,task,handoff]=crate::ledger::snapshot(&role_path(&h.state)?,&info.id)?;
+                    let mut stmt=db.prepare_cached("SELECT task_id,status,failure_reason,mode FROM tasks WHERE to_window=? ORDER BY rowid DESC LIMIT 5")?;
+                    let recent=stmt.query_map([&info.id],|r|Ok(json!({"id":r.get::<_,String>(0)?,"status":r.get::<_,String>(1)?,"reason":r.get::<_,String>(2)?,"mode":r.get::<_,String>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                    row["progress"]=json!({"window":info.id,"task":task,"handoff":handoff,"recent_incoming":recent,
+                        "message_blocker":blocker(db,entry,true)?});
+                }
+                windows.push(row);
             }
             return Ok(json!({"host_version":env!("CARGO_PKG_VERSION"),"windows":windows}))
         }
@@ -339,13 +413,25 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
         }
         _=>{}
     }
+    if supported(src){
+        match field(q,"op")?{
+            "contacts"=>return Ok(Value::Array(h.entries.keys()
+                .filter_map(|id|message_pair(h,&owner,id).ok().map(|pair|pair[1].clone())).collect())),
+            "message"=>return enqueue(h,&owner,q,false),
+            "lookup" if src.history.is_none()=>{
+                let key=field(q,"key")?;
+                let ordinary:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM bridge JOIN tasks ON delivery=task_id WHERE owner=? AND external_key=? AND mode='message')",params![owner,key],|r|r.get(0))?;
+                if ordinary{return lookup(h,&owner,key,false,None)}
+                return Ok(Value::Null)
+            }
+            _=>{}
+        }
+    }
     let who=identity(db,src)?;
     match field(q,"op")?{
         "caller"=>Ok(who),
         "agents"=>Ok(Value::Array(h.entries.values().filter(|e|e.info.cwd==src.info.cwd&&supported(e)&&e.history.is_some()&&e.session.alive()).map(|e|agent(h,e)).collect::<Result<Vec<_>>>()?)),
-        "contacts"=>Ok(Value::Array(h.entries.keys().filter(|id|contact(h,&owner,id))
-            .filter_map(|id|binding(h,id).ok()).collect())),
-        "message"|"queue_checked"|"queue"|"notify"=>enqueue(h,&owner,q,q["op"]=="notify"),
+        "queue_checked"|"queue"|"notify"=>enqueue(h,&owner,q,q["op"]=="notify"),
         "dismiss_notice"=>{
             let event=field(q,"event")?;
             let task=field(q,"task")?;
@@ -467,16 +553,71 @@ mod tests{
     }
 
     #[test]
+    fn secretary_notes_are_scoped()->Result<()>{
+        let base=std::env::temp_dir().join(format!("maid-notes-{}",std::process::id()));
+        std::fs::create_dir_all(base.join("work"))?;
+        let root=base.join("work").canonicalize()?;
+        let outside=base.join("project.md");
+        std::fs::write(&outside,"original")?;
+        let file=root.join("secretary-daily.md");
+        std::fs::hard_link(&outside,&file)?;
+        for name in ["../project",r"..\project","C:project","file:stream","a/b"]{
+            assert!(save_note(&root,name,"bad").is_err());
+        }
+        save_note(&root,"daily","one")?;
+        save_note(&root,"daily","two")?;
+        assert_eq!(std::fs::read_to_string(file)?,"two");
+        assert_eq!(std::fs::read_to_string(outside)?,"original");
+        std::fs::remove_dir_all(base)?;
+        Ok(())
+    }
+    #[test]
+    fn secretary_messages_follow_the_host_designation_only()->Result<()>{
+        let(mut h,a,b)=fixture("secretary-global")?;
+        let src=a["session_id"].as_str().unwrap();
+        let dst=b["session_id"].as_str().unwrap();
+        let path=role_path(&h.state)?;
+        for (id,label) in [(src,"Secretary"),(dst,"")]{
+            crate::ledger::edit_fields(&path,id,&crate::ledger::snapshot(&path,id)?,&[label.into(),String::new(),String::new()])?;
+        }
+        h.entries.get_mut(dst).unwrap().info.cwd.push_str("-other");
+        let contacts=json!({"op":"contacts"});
+        assert_eq!(call(&mut h,&a,contacts.clone())?,json!([]));
+        assert!(call(&mut h,&a,json!({"op":"workspace_status"})).is_err());
+        let e=h.entries.get_mut(src).unwrap();
+        e.info.secretary=true;
+        e.history=None;
+        let peer=call(&mut h,&a,contacts.clone())?[0].clone();
+        assert_eq!(peer["identity"]["session_id"],dst);
+        let sec=call(&mut h,&b,contacts.clone())?[0].clone();
+        assert_eq!(sec["secretary"],true);
+        assert_eq!(sec["identity"]["scope"],"window_message");
+        assert!(call(&mut h,&a,json!({"op":"caller"})).is_err());
+        h.op(2,json!({"op":"acquire","id":dst}))?;
+        let msg=json!({"op":"message","to":peer["identity"],"key":"status","body":"Status?"});
+        assert_eq!(call(&mut h,&a,msg)?["reason"],"input_held");
+        assert_eq!(call(&mut h,&a,json!({"op":"lookup","key":"status"}))?["status"],"queued");
+        h.entries.get_mut(src).unwrap().info.secretary=false;
+        h.pump()?;
+        assert_eq!(call(&mut h,&a,json!({"op":"lookup","key":"status"}))?["reason"],"binding_changed");
+        assert_eq!(call(&mut h,&b,contacts)?,json!([]));
+        Ok(())
+    }
+    #[test]
     fn ordinary_message_contacts_and_revocation()->Result<()>{
         let(mut h,a,b)=fixture("contacts")?;
         let dst=b["session_id"].as_str().unwrap();
+        let contacts=json!({"op":"contacts"});
+        assert_eq!(call(&mut h,&a,contacts.clone())?[0]["identity"],b);
         h.entries.get_mut(dst).unwrap().info.cwd.push_str("-other");
         let b=identity(h.db()?,&h.entries[dst])?;
+        assert_eq!(call(&mut h,&a,contacts.clone())?,json!([]));
         let q=json!({"op":"message","to":b,"key":"discussion","body":"接口讨论"});
         assert!(call(&mut h,&a,q.clone()).is_err());
         let path=Path::new(&h.state).join("message-contacts.json");
         std::fs::write(&path,json!([[a["session_id"],dst]]).to_string())?;
         assert_eq!(call(&mut h,&a,json!({"op":"contacts"}))?[0]["identity"],b);
+        assert_eq!(call(&mut h,&b,contacts.clone())?[0]["identity"],a);
         assert!(call(&mut h,&a,request(&a,&b)).is_err());
         h.op(2,json!({"op":"acquire","id":dst}))?;
         let row=call(&mut h,&a,q.clone())?;
@@ -484,6 +625,7 @@ mod tests{
         assert_eq!(call(&mut h,&a,q)?["id"],row["id"]);
         assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE mode='message' AND auto_return=0",[],|r|r.get::<_,i64>(0))?,1);
         std::fs::write(path,"[]")?;
+        assert_eq!(call(&mut h,&a,contacts)?,json!([]));
         h.pump()?;
         assert_eq!(call(&mut h,&a,json!({"op":"lookup","key":"discussion"}))?["reason"],"binding_changed");
         Ok(())
@@ -500,6 +642,7 @@ mod tests{
         let q=json!({"op":"message","key":"update","to":b,"body":"integration check"});
         let row=call(&mut h,&a,q.clone())?;
         assert_eq!(row["reason"],"input_held");
+        assert!(row["checked_at"].is_number());
         std::thread::sleep(Duration::from_millis(300));
         parser.lock().unwrap().process("\x1b[2J\x1b[H› Ask Codex to do anything".as_bytes());
         h.op(3,json!({"op":"release","id":dst}))?;
@@ -659,6 +802,9 @@ mod tests{
         src.history=None;
         assert_eq!(call(&mut h,&a,json!({"op":"help"}))?["management"][0],"workspace_status");
         let result=call(&mut h,&a,request)?;
+        let progress=call(&mut h,&a,json!({"op":"workspace_status","progress":true}))?;
+        assert!(progress["windows"].as_array().unwrap().iter().all(|w|w["progress"]["recent_incoming"].is_array()));
+        assert!(result["windows"][0].get("progress").is_none());
         let rows=result["windows"].as_array().unwrap();
         assert!(rows.iter().any(|r|r["role"]=="draw" && r["queued"]==0));
         assert!(rows.iter().all(|r|r.get("token").is_none() && r.get("body").is_none() && r.get("cwd").is_none()));
@@ -674,6 +820,12 @@ mod tests{
         crate::ledger::edit_fields(&path,id,&old,&["lead".into(),"review".into(),"verify".into()])?;
         let row=call(&mut h,&a,json!({"op":"window_context"}))?;
         assert_eq!(row["task"],"review");
+        let root=h.entries[id].info.cwd.clone();
+        h.op(1,json!({"op":"project-skill","root":root,"set":"toggle"}))?;
+        assert_eq!(call(&mut h,&a,json!({"op":"window_context"}))?["skills"][0]["scope"],"project");
+        h.op(1,json!({"op":"project-skill","root":root,"window":id,"set":"toggle"}))?;
+        assert_eq!(call(&mut h,&a,json!({"op":"window_context"}))?["skills"],json!([]));
+        assert!(h.op(1,json!({"op":"project-skill","root":"other","window":id,"set":"on"})).is_err());
         assert_eq!(row["handoff"],"verify");
         assert_eq!(row["verified_resume"],false);
         assert!(row.get("token").is_none());

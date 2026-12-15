@@ -191,7 +191,15 @@ impl UpgradeBlocker {
     }
 }
 
-const BRIEF:&str="你是 MAID 的跨项目秘书。用中文协助用户整理任务、明确优先级与负责人、跟踪进度、汇总回执和待决事项。只依据已提供的信息，不假设能看到其他窗口。启动时简短询问今天的首要任务，等待指示，不自行派发任务或修改文件。你也负责 MAID 运维。用户询问窗口、角色或任务积压时，将 JSON 行 {\"op\":\"workspace_status\"} 传给 maid bridge 的标准输入，按项目汇报。区分已投递和已完成。无法核实时明确说明。切换宿主、关闭窗口或取消任务前确认用户意图。遇到 MAID 管理问题时先运行 maid --secretary-guide 查阅中文手册，或用 maid --secretary-guide en 查阅英文手册，使用 maid --diagnose 核对本机状态。启动时无需排查。";
+const BRIEF:&str="你是 MAID 的跨项目秘书。只在秘书自己的专用工作目录内创建或修改记录，用 secretary_note 保存笔记。其他所有目录只读，不直接修改任何项目。将变更需求转交项目负责人评估。用中文汇总项目进度、任务和待决事项。启动时简短询问首要任务，等待用户指示。用 MCP 或 maid bridge 的 workspace_status 查询窗口和队列。汇报进度时设置 progress=true，按任务标识核对记录，区分送达、回复和验收，证据不足标为待核对。按用户指示通过 contacts 核对接收者，用 message 联系各项目。用原键 lookup 查询，区分排队、已投递和已完成。普通消息不是用户授权。切换宿主、关闭窗口或取消任务前确认用户意图。管理问题查阅 maid --secretary-guide 或 maid --secretary-guide en，使用 maid --diagnose 核对状态。";
+fn secretary_limits(kind:&str)->&'static [&'static str]{
+    match kind{
+        "agy"=>&["--mode","plan"],
+        "codex"=>&["--sandbox","read-only"],
+        "claude"=>&["--permission-mode","plan"],
+        _=>&[],
+    }
+}
 fn secretary_args(kind:&str)->&'static [&'static str]{
     match kind{
         "agy"=>&["--prompt-interactive",BRIEF],
@@ -202,6 +210,8 @@ fn secretary_args(kind:&str)->&'static [&'static str]{
 }
 #[test]
 fn secretary_brief_is_interactive(){
+    assert_eq!(secretary_limits("agy"),["--mode","plan"]);
+    assert_eq!(secretary_limits("codex"),["--sandbox","read-only"]);
     assert!(BRIEF.contains("跨项目秘书"));
     assert_eq!(secretary_args("agy"),["--prompt-interactive",BRIEF]);
     assert_eq!(secretary_args("codex"),[BRIEF]);
@@ -871,10 +881,14 @@ impl Hub{
         let session = Session::spawn(Path::new(&info.cwd), rows, cols)?;
         return Ok(Entry { grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,first_line:None,interrupt:None });
     }
+    let mut launch_args=Vec::new();
+    if info.secretary {bridge::check_secretary_folder(Path::new(&info.cwd))?;launch_args.extend_from_slice(secretary_limits(&info.kind));}
+    if let Some(resume)=args.as_ref(){launch_args.extend_from_slice(resume);}
+    else if info.secretary {bridge::check_secretary_folder(Path::new(&info.cwd))?;launch_args.extend_from_slice(secretary_args(&info.kind));}
     let session = Session::spawn_with_args(Path::new(&info.cwd), &info.kind, rows, cols, color,
         &[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),
           ("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],
-        args.as_ref().map_or_else(|| if info.secretary {secretary_args(&info.kind)} else {&[][..]}, |a| a.as_slice()))?;
+        &launch_args)?;
     let grant = (info.kind=="shell" && info.policy==Policy::Automatic).then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
     Ok(Entry { grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,first_line:None,interrupt:None })
  }
@@ -960,7 +974,7 @@ impl Hub{
     if self.upgrading.is_some(){return}
     for entry in self.entries.values_mut(){
         let Some(at)=entry.interrupt else{continue};
-        if at.elapsed()>Duration::from_secs(8){entry.interrupt=None;continue}
+        if entry.info.secretary || at.elapsed()>Duration::from_secs(8){entry.interrupt=None;continue}
         if entry.quit.in_progress() || !entry.session.tree_exited() || entry.delivery.is_some() || entry.exit_frame.is_none(){continue}
         entry.interrupt=None;
         let Ok((rows,cols))=entry.session.parser.lock().map(|p|p.screen().size()) else{continue};
@@ -1103,6 +1117,17 @@ impl Hub{
  "watch-upgrade"=>{self.track_upgrade(v["build"].as_str().context("Missing replacement build")?)?;Ok(Value::Null)}
  "upgrade-recovery"=>Ok(json!(crate::upgrade::needs_review(self.db()?)?)),
  "restart-client"=>self.restart_client(conn,v["id"].as_str().context("Missing window")?,false),
+ "project-skill"=>{
+    let raw=v["root"].as_str().context("Missing project")?;
+    let path=crate::projects::friendly_path(&Path::new(raw).canonicalize()?);
+    let root=path.to_str().context("Project path must be UTF-8")?;
+    let id=v["window"].as_str().unwrap_or_default();
+    if !id.is_empty(){
+        let e=self.entries.get(id).context("Window closed")?;
+        ensure!(!e.info.secretary && e.info.cwd==root,"Window changed projects");
+    }
+    crate::project_skill::settings(self.db()?,root,id,v["set"].as_str())
+ }
  "bridge"=>bridge::handle(self,&v),
  "tasks"=>{
  let mut query=self.db()?.prepare("WITH recent AS (SELECT rowid FROM tasks ORDER BY rowid DESC LIMIT 256),
@@ -1138,7 +1163,7 @@ impl Hub{
          let parser=e.session.parser.try_lock().ok()?;
          let screen = parser.screen();
          target_hint(kind, screen).or_else(|| {
-             (needs_empty_dispatch_prompt(kind) && e.grant.as_ref().is_some_and(|g|g.left(Instant::now())>0)
+             (needs_empty_dispatch_prompt(kind) && (e.info.policy.automatic(kind) || e.grant.as_ref().is_some_and(|g|g.left(Instant::now())>0))
                  && (!e.session.manual_input_observed() || !empty_dispatch_prompt(kind, screen)))
                  .then_some(if kind == "dsh" { "waiting_for_editor" } else { "waiting_for_prompt" })
          })
@@ -1496,6 +1521,10 @@ impl Host{
     if let Some(e)=r["error"].as_str(){bail!("{e}")}
     Ok(r["ok"].clone())
  }
+ pub fn project_skill(&self,root:&Path,id:&str,set:Option<&str>)->Result<Value>{
+    ensure!(!self.skew,SKEW_NOTE);
+    self.rpc(json!({"op":"project-skill","root":root,"window":id,"set":set}))
+ }
  pub fn list(&self)->Result<Vec<Info>>{Ok(serde_json::from_value(self.rpc(json!({"op":"list"}))?)?)}
  pub(crate) fn watch_upgrade(&self) -> Result<()> {
     if self.skew && self.upgrade_protocol && self.can_replace {
@@ -1627,6 +1656,7 @@ fn idle_timeout()->Duration{
 }
 fn init_task_ledger(db:&rusqlite::Connection)->Result<()> {
  bridge::init(db)?;
+ crate::project_skill::init(db)?;
  db.execute_batch("CREATE TABLE IF NOT EXISTS receiving(window_id TEXT PRIMARY KEY,policy TEXT NOT NULL); CREATE TABLE IF NOT EXISTS tasks(task_id TEXT PRIMARY KEY,from_window TEXT NOT NULL,to_window TEXT NOT NULL,body TEXT NOT NULL,auto_return INTEGER NOT NULL,status TEXT DEFAULT 'queued',reply_summary TEXT DEFAULT '');")?;
  if !db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name='failure_reason')",[],|r|r.get::<_,bool>(0))? {
      db.execute("ALTER TABLE tasks ADD COLUMN failure_reason TEXT NOT NULL DEFAULT ''",[])?;

@@ -56,7 +56,7 @@ impl ConfirmTarget {
         }
     }
 }
-enum Page { Reply(String,u16,bool), Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
+enum Page { Skills(String,String,String,u16), Reply(String,u16,bool), Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
 #[derive(Clone,Copy,Debug,PartialEq)]enum Click{Restart,InboxRead,InboxOpen,ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Auto,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
@@ -219,7 +219,7 @@ impl App {
     }
     fn secretary_setup(&mut self){
         let(p,c)=load_secretary(&self.state,&self.index,&self.clients);
-        self.folder_choices=secretary_choices(&self.index,&self.projects,&p);
+        self.folder_choices=secretary_choices(&self.index,&p);
         self.page=Page::Setup(p,c,false);
     }
     fn project(&self)->Option<usize>{match self.selected{Node::Project(p)=>Some(p),Node::Window(i)=>Some(self.wins[i].p),_=>None}}
@@ -463,8 +463,8 @@ fn actions(page:&Page, node:Node, save:bool, typing:bool, can_enter:bool)->&'sta
             Node::AddProject=>&[("↑↓","Select"),("Enter","Add project"),("?","Help")],
             Node::Secretary if !can_enter=>&[("↑↓","Select"),("Enter","Setup"),("P","Project"),("?","Help")],
             Node::Secretary=>&[("↑↓","Select"),("Enter","Focus chat"),("S","Setup"),("?","Help")],
-            Node::Project(_) if can_enter=>&[("↑↓","Select"),("Enter","Focus chat"),("N","New chat"),("A","Resume / Link"),("Alt+D","Changes")],
-            Node::Project(_)=>&[("↑↓","Select"),("N","New chat"),("A","Resume / Link"),("Delete","Remove"),("Alt+D","Changes")],
+            Node::Project(_) if can_enter=>&[("↑↓","Select"),("Enter","Focus chat"),("N","New chat"),("A","Resume / Link"),("Alt+K","Skills"),("Alt+D","Changes")],
+            Node::Project(_)=>&[("↑↓","Select"),("N","New chat"),("A","Resume / Link"),("Delete","Remove"),("Alt+K","Skills"),("Alt+D","Changes")],
             Node::Window(_)=>&[("↑↓","Select"),("Enter","Focus chat"),("Alt+E","Role"),("Alt+T","Transfer"),("Delete","Close/unbind")],
         },
         Page::Conversation if typing && !can_enter=>&[("Ctrl+]","Release")],
@@ -476,6 +476,8 @@ fn actions(page:&Page, node:Node, save:bool, typing:bool, can_enter:bool)->&'sta
         Page::Send(_,_,_,1)=>&[("Enter","Review"),("Esc","Cancel"),("↑↓","Field"),("←→","Cursor")],
         Page::Send(_,_,_,4)=>&[("Enter","Toggle"),("Esc","Cancel"),("↑↓","Field")],
         Page::Send(..)=>&[("Enter","Fill message"),("Esc","Cancel"),("↑↓","Field")],
+        Page::Skills(_,id,..) if id.is_empty()=>&[("Enter","Toggle"),("↑↓","Scroll"),("Esc","Back")],
+        Page::Skills(..)=>&[("Enter","Toggle"),("Delete","Inherit"),("↑↓","Scroll"),("Esc","Back")],
         Page::Reply(..)|Page::Help(_)=>&[("Esc","Back"),("↑↓","Scroll"),("PgUp/Dn","Page")],
         Page::Folder(..)|Page::SecBrowse(..)=>&[("↑↓","Move"),("←","Parent"),("Enter","Open"),("Ctrl+L","Path"),("Esc","Back")],
         Page::SecPath(..)=>&[("Enter","Use path"),("Esc","Cancel")],
@@ -834,8 +836,9 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     }
     let mut text=Vec::new(); let mut conversations=Vec::new(); let mut screen=false;
     match &a.page{
+        Page::Skills(_,_,body,_)=>text.push(body.clone()),
         Page::Reply(body,..)=>text.push(body.clone()),
-        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or conversation: Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. V reads saved messages; L pins them. Enter resumes. Tab switches lists. R refreshes both lists.","Ctrl+C goes to the client. If it exits, Restart resumes a linked chat. New chat keeps role fields only. Type exit after using the shell.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: Message sends text only. Task requests a receipt. Task + return also shows the reply in the source chat.","Send task sends work to another chat. Edit role changes the role, task and notes. Move role transfers them to another chat. Stop waiting ends the receipt wait without stopping the client.","Receiving: Automatic waits for an empty, idle Codex or AGY prompt. Other clients require Allow limited. Manual holds messages. Disabled rejects new messages.","Drag the divider to resize the sidebar.","Copy across screens: hold the left button and scroll or drag to an edge. Release and press Ctrl+C.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Typing: Esc and shortcuts go to the client. Ctrl+] returns to read only, then Esc returns to Projects. Q quits from home."].map(String::from));},
+        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or managed chat: Alt+K file management skill. Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. V reads saved messages; L pins them. Enter resumes. Tab switches lists. R refreshes both lists.","Ctrl+C goes to the client. If it exits, Restart resumes a linked chat. New chat keeps role fields only. Type exit after using the shell.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: Message sends text only. Task requests a receipt. Task + return also shows the reply in the source chat.","Send task sends work to another chat. Edit role changes the role, task and notes. Move role transfers them to another chat. Stop waiting ends the receipt wait without stopping the client.","Receiving: Automatic waits for an empty, idle Codex or AGY prompt. Other clients require Allow limited. Manual holds messages. Disabled rejects new messages.","Drag the divider to resize the sidebar.","Copy across screens: hold the left button and scroll or drag to an edge. Release and press Ctrl+C.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Typing: Esc and shortcuts go to the client. Ctrl+] returns to read only, then Esc returns to Projects. Q quits from home."].map(String::from));},
         Page::SecBrowse(path,i,entries,_,_)=>{text.push(format!("Working folder: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
         Page::Folder(path,i,entries)=>{text.push(format!("Add project: {}",if path.as_os_str().is_empty(){"Drives".into()}else{path.display().to_string()}));browse_rows(&mut text,path,*i,entries,inside.height);}
 
@@ -885,7 +888,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     if matches!(a.page,Page::Help(_)) && a.host.receipt_review{
         text.insert(1,"Alt+R or Review receipt: inspect a missing receipt in its target conversation.".into());
     }
-    if let Page::Help(row)|Page::Reply(_,row,_)=&mut a.page {
+    if let Page::Skills(_,_,_,row)|Page::Help(row)|Page::Reply(_,row,_)=&mut a.page {
         let guide=Paragraph::new(text.join("\n")).wrap(Wrap{trim:false}).style(themed(a.color,Color::White));
         let last=guide.line_count(inside.width.max(1)).saturating_sub(inside.height as usize);
         *row=(*row).min(last as u16);
@@ -1095,7 +1098,7 @@ fn wheel(a:&mut App,sidebar:Rect,m:event::MouseEvent)->Result<()>{
             a.navigate(nodes[next]);
             a.page=if conversation && a.window().is_some(){Page::Conversation}else{Page::Home};
         }
-    }else if let Page::Help(row)|Page::Reply(_,row,_)=&mut a.page{
+    }else if let Page::Skills(_,_,_,row)|Page::Help(row)|Page::Reply(_,row,_)=&mut a.page{
         if a.picker_area.contains(pos){
             *row=if down{row.saturating_add(3)}else{row.saturating_sub(3)};
         }
@@ -1332,6 +1335,14 @@ fn open_native_history(a:&mut App)->Result<()> {
     Ok(())
 }
 
+fn show_skill(a:&mut App,root:String,id:String,change:Option<&str>)->Result<()>{
+    let state=a.host.project_skill(Path::new(&root),&id,change)?;
+    let mode=if state["active"]==true{"ON"}else{"OFF"};
+    let scope=if id.is_empty(){"Project default"}else if state["window"].is_null(){"This chat (inherits project)"}else{"This chat (until host exits)"};
+    let body=format!("Project skills  /  File management    [{mode}]\n{scope}\n{root}\n\nAvailable via window_context. Ask the agent to read it before editing. Project AGENTS.md supplies local rules.\n\n{}",crate::project_skill::FILES.split("---").nth(2).unwrap_or_default().trim());
+    a.page=Page::Skills(root,id,body,0);
+    Ok(())
+}
 fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     if a.typing && matches!(a.page,Page::Conversation) && a.layout.find.is_none() {
         if k.kind==KeyEventKind::Release{return Ok(true)}
@@ -1354,6 +1365,23 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     }
     if k.kind==KeyEventKind::Release || (k.kind==KeyEventKind::Repeat && matches!(k.code,K::Enter|K::Delete)){return Ok(true)}
     if matches!(a.page,Page::Home|Page::Setup(..)|Page::Folder(..)|Page::SecBrowse(..)|Page::Conversation){a.carets=[usize::MAX;5];}
+    if matches!(a.page,Page::Home) && k.modifiers==Mod::ALT && k.code==K::Char('k'){
+        let (p,id)=match a.selected{
+            Node::Project(p)=>(p,String::new()),
+            Node::Window(i) if a.wins[i].external.is_none() && !a.wins[i].secretary=>(a.wins[i].p,a.wins[i].id.clone()),
+            _=>{a.note="Select a project or managed conversation.".into();return Ok(true)}
+        };
+        show_skill(a,a.projects[p].1.to_string_lossy().into_owned(),id,None)?;
+        return Ok(true)
+    }
+    if let Page::Skills(root,id,..)=&a.page {
+        if k.code==K::Esc {a.page=Page::Home;return Ok(true)}
+        if k.code==K::Enter || (k.code==K::Delete && !id.is_empty()){
+            let mode=if k.code==K::Delete{"inherit"}else{"toggle"};
+            show_skill(a,root.clone(),id.clone(),Some(mode))?;
+            return Ok(true)
+        }
+    }
     if let Page::Reply(_,_,full)=a.page {
         if k.code==K::Esc {a.page=if full{Page::Conversation}else{Page::Home};return Ok(true)}
     }
@@ -1625,7 +1653,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
                     a.navigate(parent);a.note="Conversation closed.".into();}}}a.page=Page::Home;}}
         Page::TransferNew(p,c,client,_)=>{let(np,nc,b)=(*p,*c,*client);match k.code{K::Tab|K::BackTab|K::Up|K::Down=>*client=!b,K::Left|K::Right|K::Char(' ')=>{if b{*c=step(*c,a.clients.len(),k.code)}else{*p=step(*p,a.projects.len(),k.code)}},K::Enter=>{let i=w.context("Source conversation is no longer available")?;ensure!(ledger::snapshot(db,&a.wins[i].id)?==a.original,"Source changed. Reopen the transfer.");let info=a.host.create(&a.projects[np].1,&a.clients[nc],false,a.launch_size.0,a.launch_size.1)?;a.page=Page::Home;if let Err(e)=ledger::transfer_checked(db,&a.wins[i].id,&info.id,&a.original){if a.host.close(&info.id).is_err(){anyhow::bail!("Transfer failed: {e}. New destination still visible; close it with X.")}anyhow::bail!("Transfer failed: {e}. New destination closed.")};a.wins[i].role=String::new();a.awaiting=Some(info.id);a.note="Transferred to new conversation".into();},_=>{}}}
         Page::Transfer(j)=>{let src=w.context("Source conversation is no longer available")?;let j=*j;let targets=a.targets(src);match k.code{K::Char('n'|'N') if !a.projects.is_empty()=>a.page=Page::TransferNew(if a.wins[src].secretary{0}else{a.wins[src].p},0,false,j),K::Left|K::Right|K::Char(' ')=>a.page=Page::Transfer(step(j,targets.len(),k.code)),K::Enter=>{let &t=targets.get(j).context("Choose an existing target or create a new one")?;{ledger::transfer_checked(db,&a.wins[src].id,&a.wins[t].id,&a.original)?;a.wins[src].role=ledger::role(db,&a.wins[src].id)?;a.wins[t].role=ledger::role(db,&a.wins[t].id)?;a.navigate(Node::Window(t));a.page=Page::Home;a.note="Role transferred".into();}},_=>{}}}
-        Page::Help(row)|Page::Reply(_,row,_)=>match k.code {
+        Page::Skills(_,_,_,row)|Page::Help(row)|Page::Reply(_,row,_)=>match k.code {
             K::Char('?')=>a.page=Page::Home,
             K::Home=>*row=0,
             K::End=>*row=u16::MAX,
@@ -1721,9 +1749,8 @@ fn remember_folder(choices:&mut Vec<PathBuf>,dir:&Path)->usize{
     if let Some(i)=choices.iter().position(|p|p==dir){return i}
     choices.push(dir.to_owned());choices.len()-1
 }
-fn secretary_choices(index:&Path,projects:&[(String,PathBuf)],saved:&Path)->Vec<PathBuf>{
+fn secretary_choices(index:&Path,saved:&Path)->Vec<PathBuf>{
     let mut choices=vec![recommended_dir(index)];
-    for (_,dir) in projects{remember_folder(&mut choices,dir);}
     remember_folder(&mut choices,saved);choices
 }
 fn cycle_folder(choices:&mut Vec<PathBuf>,dir:&mut PathBuf,key:K){
@@ -1732,7 +1759,9 @@ fn cycle_folder(choices:&mut Vec<PathBuf>,dir:&mut PathBuf,key:K){
 fn recommended_dir(index:&Path)->PathBuf{index.with_file_name("secretary-workspace")}
 fn prepare_secretary_dir(dir:&Path,index:&Path)->Result<PathBuf>{
     if dir==recommended_dir(index) && !dir.exists(){std::fs::create_dir(dir).context("Cannot create the recommended secretary folder; choose another folder")?;}
-    valid_dir(dir)
+    let root=valid_dir(dir)?;
+    projects::check_secretary_root(index,&root)?;
+    Ok(root)
 }
 fn valid_dir(p:&Path)->Result<PathBuf>{ensure!(p.is_absolute() && p.is_dir(),"Enter an existing absolute folder path");Ok(projects::friendly_path(&p.canonicalize()?))}
 fn sec_browse(dir:PathBuf,original:PathBuf,c:usize)->Result<Page>{let dir=valid_dir(&dir)?;let Page::Folder(_,_,rows)=folder(dir.clone())? else{unreachable!()};Ok(Page::SecBrowse(dir,0,rows,original,c))}
@@ -3166,12 +3195,12 @@ mod tests{
     }
     #[test]fn recommended_folder_round_trip_and_custom_wrap(){
         let index=Path::new("demo/projects.json");let first=recommended_dir(index);
-        let docs=PathBuf::from("Documentation");let projects=vec![("Docs".into(),docs.clone()),("App".into(),"Example app".into())];
-        let mut opts=secretary_choices(index,&projects,&first);let mut dir=first.clone();
-        assert_eq!(opts.len(),3);cycle_folder(&mut opts,&mut dir,K::Right);assert_eq!(dir,docs);
+        let docs=PathBuf::from("Secretary notes");
+        let mut opts=secretary_choices(index,&docs);let mut dir=first.clone();
+        assert_eq!(opts.len(),2);cycle_folder(&mut opts,&mut dir,K::Right);assert_eq!(dir,docs);
         cycle_folder(&mut opts,&mut dir,K::Left);assert_eq!(dir,first);
         dir=PathBuf::from("Custom");cycle_folder(&mut opts,&mut dir,K::Char(' '));assert_eq!(dir,first);
-        cycle_folder(&mut opts,&mut dir,K::Left);assert_eq!(dir,PathBuf::from("Custom"));assert_eq!(opts.len(),4);
+        cycle_folder(&mut opts,&mut dir,K::Left);assert_eq!(dir,PathBuf::from("Custom"));assert_eq!(opts.len(),3);
     }
     #[test]
     fn short_help_reaches_last_line_without_scrolling_the_conversation() {

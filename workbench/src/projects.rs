@@ -89,6 +89,15 @@ pub fn friendly_path(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
+pub fn check_secretary_root(index:&Path,dir:&Path)->Result<()>{
+    let root=friendly_path(&dir.canonicalize()?);
+    for (_,project) in load(index)?{
+        let project=project.canonicalize().map(|p|friendly_path(&p)).unwrap_or(project);
+        anyhow::ensure!(!root.starts_with(&project) && !project.starts_with(&root),"Choose a dedicated secretary folder outside project trees");
+    }
+    Ok(())
+}
+
 pub fn load(path: &Path) -> Result<Vec<(String, PathBuf)>> {
     let raw = fs::read_to_string(path).context("Cannot read project index")?;
     let value: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).context("Invalid project index JSON")?;
@@ -107,6 +116,20 @@ pub fn load(path: &Path) -> Result<Vec<(String, PathBuf)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn secretary_requires_a_separate_folder()->Result<()> {
+        let base=std::env::temp_dir().join(format!("maid-sec-index-{}",std::process::id()));
+        fs::create_dir_all(base.join("repo/src"))?;
+        fs::create_dir_all(base.join("notes"))?;
+        let idx=base.join("projects.json");
+        fs::write(&idx,r#"{"projects":{"sample":{"repository":"repo"}}}"#)?;
+        for dir in [&base,&base.join("repo"),&base.join("repo/src")] {
+            assert!(check_secretary_root(&idx,dir).is_err());
+        }
+        check_secretary_root(&idx,&base.join("notes"))?;
+        fs::remove_dir_all(base)?;
+        Ok(())
+    }
     #[test]
     fn index_write_is_restartable_respects_contention_and_preserves_unrelated_records() -> Result<()> {
         let root = std::env::temp_dir().join(format!("maid-index-add-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));

@@ -14,10 +14,12 @@ pub fn serve() -> Result<()> {
         let req:Value=serde_json::from_str(&line)?;
         let Some(id)=req.get("id") else {continue};
         let result=match req["method"].as_str(){
-          Some("initialize")=>json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"maid-receipts","version":"1"}}),
+          Some("initialize")=>json!({"instructions":"For project deliverables call window_context before editing. Apply enabled skills within the user request and project rules. Recheck after project or role changes.","protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"maid-receipts","version":"1"}}),
           Some("ping")=>json!({}),
           Some("tools/list")=>json!({"tools":[{"name":"window_context","description":"Read this MAID window's project, role, task, handoff and available capabilities.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-            {"name":"contacts","description":"List permitted MAID message recipients in a verified resumed window.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+            {"name":"secretary_note","description":"Secretary only. Save or replace secretary-<name>.md in the dedicated secretary folder.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"text":{"type":"string"}},"required":["name","text"],"additionalProperties":false}},
+            {"name":"workspace_status","description":"Secretary only. Read window status and counts. Set progress for task, handoff, recent delivery IDs and message blockers. Delivery is not acceptance.","inputSchema":{"type":"object","properties":{"progress":{"type":"boolean"}},"additionalProperties":false}},
+            {"name":"contacts","description":"List permitted message recipients. The designated secretary connects across projects.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
             {"name":"message","description":"Send an authorized ordinary message. Use the exact contact identity and reuse the key for retries.","inputSchema":{"type":"object","properties":{"key":{"type":"string"},"to":{"type":"object"},"body":{"type":"string"}},"required":["key","to","body"],"additionalProperties":false}},
             {"name":"lookup","description":"Check an outgoing delivery by its original key.","inputSchema":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"],"additionalProperties":false}},
             {"name":"reply","description":"Record a completion summary for the MAID task delivered to this window.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string"},"summary":{"type":"string"}},"required":["task_id","summary"],"additionalProperties":false}},
@@ -26,7 +28,7 @@ pub fn serve() -> Result<()> {
                 "paths":{"type":"array","items":{"type":"string"}},"checks":{"type":"string"},
                 "issues":{"type":"array","items":{"type":"string"}}},
                 "required":["delivery","summary","paths","checks","issues"],"additionalProperties":false}}]}),
-          Some("tools/call") if matches!(req["params"]["name"].as_str(),Some("window_context"|"contacts"|"message"|"lookup"))=>{
+          Some("tools/call") if matches!(req["params"]["name"].as_str(),Some("window_context"|"secretary_note"|"workspace_status"|"contacts"|"message"|"lookup"))=>{
             let mut request=req["params"]["arguments"].clone();
             if !request.is_object(){request=json!({});}
             request["op"]=req["params"]["name"].clone();

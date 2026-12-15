@@ -1,0 +1,4 @@
+interface:
+  display_name: "MAID Project Files"
+  short_description: "Keep AI deliverables current and archive major changes"
+  default_prompt: "Use $maid-project-files to update my project deliverables and preserve significant prior versions."

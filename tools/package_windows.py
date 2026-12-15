@@ -47,6 +47,11 @@ def verify_content(data, name, roots):
 
 
 def package_contents(exe, app, dependencies):
+    if "-" in app["version"]:
+        yield "MAID-Preview.cmd", b'@echo off\r\n"%~dp0maid.exe" --demo\r\n'
+        for name in ("docs/roadmap.zh-CN.md", "docs/project-skills.zh-CN.md",
+                     "skills/maid-project-files/SKILL.md", "skills/maid-project-files/agents/openai.yaml"):
+            yield name, (ROOT / name).read_bytes()
     for source, name in (
         (exe, "maid.exe"),
         (ROOT / "skills/maid-workbench/SKILL.md", "skills/maid-workbench/SKILL.md"),

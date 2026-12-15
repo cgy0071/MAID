@@ -56,7 +56,9 @@ In the isolated AGY and Codex run, AGY requested a unit and accepted the revised
 
 ## M03 messages and model checks
 
-Run `maid bridge` with one UTF-8 JSON object on stdin from a resumed, role-assigned Codex or AGY window. Call `{"op":"contacts"}` first. Match exactly one contact and pass its entire identity object as `to`. The host derives the sender. The Python adapter exposes the same operations.
+Run `maid bridge` with one UTF-8 JSON object on stdin. Call `{"op":"contacts"}` first. Match exactly one contact and pass its entire identity object as `to`. The host derives the sender. The Python adapter exposes the same operations.
+
+The pinned secretary can exchange ordinary messages across projects with live Codex and AGY windows without pair configuration or role labels. Check the host-provided secretary flag. Fresh windows use a window_message address valid only for messaging. Other pairs still require verified resumed windows and assigned roles. Disabled recipients are omitted. Workflow identity and same-project checks remain mandatory.
 
 ```python
 from maid_rpc import MaidRPC
@@ -83,3 +85,9 @@ Synthetic examples of agent fields outside identity:
 ```
 
 Only recognized idle status lines are supported. Busy, ambiguous, truncated or customized footers may return unknown. Display labels cannot verify the backend provider.
+
+### Candidate progress queries
+
+The pinned secretary can request `{"op":"workspace_status","progress":true}` for the current task, handoff, five recent incoming records per window and a current message blocker. A delivery ID identifies a record, not approval. Queued lookups include checked_at (Unix seconds). Retain the original key when waiting for input echo, an empty prompt or screen refresh.
+
+On Home, Alt+K selects the file management skill for a project or managed chat. Enter toggles it. Delete removes a window override. Project defaults persist, window overrides last until the host exits. Read window_context to obtain enabled instructions. Clients must actually consult the context to apply them.

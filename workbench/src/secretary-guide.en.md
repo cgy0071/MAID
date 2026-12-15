@@ -1,5 +1,11 @@
 # MAID Secretary Guide
 
+The secretary coordinates work across projects, checks status and reports decisions. Read any accessible directory. Create or modify files only in the dedicated secretary workspace. Refer project changes to the responsible team. Use secretary_note with a name and text to save secretary-<name>.md there. Client planning modes alone do not enforce filesystem isolation.
+
+The pinned secretary can message live Codex and AGY windows across projects. Verify contacts and check delivery with lookup using the original key. Messages grant no workflow authority.
+
+For a progress report, call workspace_status with progress set to true. Check the task, handoff, incoming delivery IDs and message_blocker. A delivery or receipt alone does not establish acceptance.
+
 ## Client restart
 
 Ctrl+C goes to the active client. If it exits, the window opens a project shell in read-only mode. Click Restart for a bound chat. New chat keeps the role, task and handoff but starts a fresh conversation. After typing in the shell, finish your work and type exit before restarting. During host upgrades leave exited windows intact.
