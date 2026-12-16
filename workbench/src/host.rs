@@ -2921,6 +2921,11 @@ mod tests {
  fn installed_new_codex_migrates_offline() -> Result<()> {
     resume_after_upgrade(true, true, true)
  }
+ #[test]
+ #[ignore = "requires installed Codex CLI and loopback-only provider"]
+ fn installed_codex_interrupt_restarts_same_chat() -> Result<()> {
+    run_upgrade_fixture(true,true,true,true)
+ }
  fn offline_codex_provider()->Result<u16>{
 
         use std::io::{Read,Write};
@@ -2961,6 +2966,19 @@ mod tests {
         Ok(port)
  }
  fn resume_after_upgrade(automatic:bool, real:bool, fresh:bool) -> Result<()> {
+    run_upgrade_fixture(automatic,real,fresh,false)
+ }
+ fn settled_frame(host:&Host,id:&str)->Result<Snapshot>{
+    let deadline=Instant::now()+Duration::from_secs(1);
+    loop {
+        match host.snapshot(id,0){
+            Err(err) if err.to_string()=="Frame in progress" && Instant::now()<deadline =>
+                thread::sleep(Duration::from_millis(15)),
+            other=>return other,
+        }
+    }
+ }
+ fn run_upgrade_fixture(automatic:bool,real:bool,fresh:bool,interrupt:bool)->Result<()> {
     struct ChildGuard(std::process::Child);
     impl Drop for ChildGuard { fn drop(&mut self) { let _=self.0.kill(); let _=self.0.wait(); } }
     let base=std::env::temp_dir().join(format!("maid-exit-resume-{}-{:?}", std::process::id(),
@@ -3004,7 +3022,7 @@ mod tests {
         if old {cmd.env("MAID_LEGACY_FIXTURE","1");}
         Ok(ChildGuard(cmd.spawn()?))
     };
-    let mut old=launch(true)?;
+    let mut old=launch(!interrupt)?;
     let old_writer=ready(&state);
     let row:Info=if fresh {serde_json::from_value(old_writer.rpc(json!({"op":"create","cwd":project,"kind":"codex","rows":30,"cols":100,"color":true}))?)?} else {
         serde_json::from_value(old_writer.rpc(json!({"op":"resume","cwd":project,
@@ -3016,7 +3034,7 @@ mod tests {
         let until=Instant::now()+Duration::from_secs(15);
         let mut sent=false;
         loop {
-            let shot=old_writer.snapshot(&row.id,0)?;
+            let shot=settled_frame(&old_writer,&row.id)?;
             let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
             p.process(&shot.data);
             if codex_checkpoint_prompt(p.screen()){
@@ -3049,6 +3067,85 @@ mod tests {
     db.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,status,reply_summary)
         VALUES('done-task','previous',?1,'demo',0,'done','finished')",[&row.id])?;
     old_writer.acquire(&row.id)?;
+    if interrupt {
+        let wait_screen=|predicate:fn(&vt100::Screen)->bool|->Result<()>{
+            let until=Instant::now()+Duration::from_secs(10);
+            loop {
+                let shot=settled_frame(&old_writer,&row.id)?;
+                let mut parser=vt100::Parser::new(shot.rows,shot.cols,0);
+                parser.process(&shot.data);
+                if predicate(parser.screen()){return Ok(())}
+                ensure!(Instant::now()<until,"Unexpected screen: {}",parser.screen().contents());
+                thread::sleep(Duration::from_millis(50));
+            }
+        };
+        old_writer.input(&row.id,b"Interrupt this request")?;
+        thread::sleep(Duration::from_millis(200));
+        old_writer.input(&row.id,&[13])?;
+        wait_screen(|s|s.contents().contains("esc to interrupt"))?;
+        old_writer.input(&row.id,&[3])?;
+        wait_screen(codex_checkpoint_prompt).context("after interrupt")?;
+        let live=old_writer.list()?;
+        ensure!(live.len()==1 && live[0].alive && live[0].kind=="codex","Unexpected shell");
+        old_writer.input(&row.id,&[3])?;
+        wait_screen(|s|s.contents().to_lowercase().contains("again to exit") || s.contents().contains("MAID local shell ready")).context("after exit")?;
+        if old_writer.list()?[0].kind=="codex" {old_writer.input(&row.id,&[3])?;}
+        let deadline=Instant::now()+Duration::from_secs(10);
+        loop {
+            let windows=old_writer.list()?;
+            if windows[0].kind=="recovery-resume-codex" {break}
+            ensure!(Instant::now()<deadline,"No recovery shell: {}",windows[0].kind);
+            thread::sleep(Duration::from_millis(50));
+        }
+        old_writer.restart_client(&row.id)?;
+        wait_screen(|s|codex_checkpoint_prompt(s) && s.contents().contains("Offline fixture reply"))?;
+        assert_eq!(old_writer.resume(&project,&key,30,100)?.id,row.id);
+        assert_eq!(crate::ledger::snapshot(&roles,&row.id)?,fields);
+        old_writer.close(&row.id)?;
+        let blank=old_writer.create(&project,"codex",false,30,100)?;
+        crate::ledger::edit_fields(&roles,&blank.id,&Default::default(),&fields)?;
+        let wait_empty=||->Result<()>{
+            let until=Instant::now()+Duration::from_secs(10);
+            loop {
+                let snap=settled_frame(&old_writer,&blank.id)?;
+                let mut parser=vt100::Parser::new(snap.rows,snap.cols,0);
+                parser.process(&snap.data);
+                if parser.screen().contents().contains("Ask Codex to do anything"){
+                    ensure!(!parser.screen().contents().contains(marker),"Inherited previous chat");
+                    return Ok(())
+                }
+                ensure!(Instant::now()<until,"Missing new conversation {:?}",parser.screen().contents());
+                thread::sleep(Duration::from_millis(50));
+            }
+        };
+        wait_empty()?;
+        assert_eq!(old_writer.upgrade_blockers()?.get(&blank.id),Some(&UpgradeBlocker::NoBoundHistory));
+        old_writer.acquire(&blank.id)?;
+        old_writer.input(&blank.id,&[3])?;
+        let until=Instant::now()+Duration::from_secs(10);
+        let mut confirmed=false;
+        loop {
+            let win=old_writer.list()?;
+            if win[0].kind=="recovery-new-codex"{break}
+            let snap=settled_frame(&old_writer,&blank.id)?;
+            let mut parser=vt100::Parser::new(snap.rows,snap.cols,0);
+            parser.process(&snap.data);
+            if !confirmed && parser.screen().contents().to_lowercase().contains("again to exit"){
+                old_writer.input(&blank.id,&[3])?;
+                confirmed=true;
+            }
+            ensure!(Instant::now()<until,"Expected unbound shell, got {}",win[0].kind);
+            thread::sleep(Duration::from_millis(50));
+        }
+        old_writer.restart_client(&blank.id)?;
+        wait_empty()?;
+        assert_eq!(old_writer.upgrade_blockers()?.get(&blank.id),Some(&UpgradeBlocker::NoBoundHistory));
+        assert_eq!(crate::ledger::snapshot(&roles,&blank.id)?,fields);
+        old_writer.close(&blank.id)?;
+        old_writer.stop_if_idle()?;
+        ensure!(old.0.wait()?.success(),"Host did not shut down cleanly");
+        return Ok(())
+    }
     if !automatic {old_writer.input(&row.id,b"echo unfinished draft")?;}
     let watcher=Host::connect_with(&state, |_| bail!("must not replace a live host"))?;
     assert!(watcher.skew);
@@ -3107,7 +3204,7 @@ mod tests {
     if real {
         let deadline=Instant::now()+Duration::from_secs(8);
         loop {
-            let shot=first.snapshot(&row.id,0)?;
+            let shot=settled_frame(&first,&row.id)?;
             let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
             p.process(&shot.data);
             if p.screen().contents().contains(marker) && (!fresh || p.screen().contents().contains("Offline fixture reply")) && codex_checkpoint_prompt(p.screen()) {break;}
