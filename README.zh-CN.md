@@ -21,6 +21,8 @@
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
 ```
 
+首次安装默认使用稳定版。安装后始终用 `maid` 启动，`maid install preview` 切到预览版，`maid install stable` 切回稳定版。`maid update` 更新当前通道。两个通道共用真实项目和会话数据，试用示例请运行 `maid --demo`。
+
 打开新终端，输入 `maid` 即可启动。如果想使用便携版，可从 [GitHub Releases](https://github.com/cgy0071/MAID/releases/latest) 下载 `MAID-<version>-windows-x64.zip`：
 
 1. **完整解压**压缩包后，直接双击 `maid.exe` 启动（命令行下可用 `maid.exe --demo` 进入隔离示例，`maid.exe --pty-smoke` 做本地终端自检）。

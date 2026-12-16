@@ -18,7 +18,11 @@ Ctrl+F searches a snapshot of the active terminal buffer, newest first, up to 1 
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
 ```
 
-Open a new terminal and run `maid --version`, then `maid`. The installer verifies the SHA-256 published by GitHub for the latest stable Windows ZIP before switching the launcher. Rerun the same command to update. It installs under `%LOCALAPPDATA%\MAID\workbench` and keeps the project index and session data in the same `maid-data` folder across versions. An older host with live sessions can continue running.
+New installations start on stable. Launch either channel with `maid`. Run `maid install preview` to try a release candidate, `maid install stable` to switch back, or `maid update` to update the current channel. Both use your live workspace. Use `maid --demo` for isolated examples.
+
+These commands require the managed `maid.cmd` launcher. Run the installer above once to upgrade older launchers. You can also pass `-Channel preview` to the installer. Switching channels does not roll back data or force a host restart. If `maid --diagnose` reports a newer host, return to preview until work finishes before downgrading.
+
+Open a new terminal and run `maid --version`, then `maid`. The installer verifies the SHA-256 published by GitHub for the Windows ZIP on the selected channel before switching the launcher. Rerun the same command to update. It installs under `%LOCALAPPDATA%\MAID\workbench` and keeps the project index and session data in the same `maid-data` folder across versions. An older host with live sessions can continue running.
 
 When a previous MAID host supports saved checkpoints, the updated workbench first tries to quit idle Codex conversations that were opened with Resume and have not received any input or tasks since opening. The new host reopens the same saved conversation, role, and handoff details in read-only mode. For other saved conversations, finish your work and exit inside the client to reopen them after the update. The workbench's Close action removes the window instead.
 

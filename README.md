@@ -21,6 +21,8 @@ Install or update the workbench from PowerShell. No administrator access is need
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
 ```
 
+New installations start on stable. Launch either channel with `maid`. Run `maid install preview` to try a release candidate, `maid install stable` to switch back, or `maid update` to update the current channel. Both use your live workspace. Use `maid --demo` for isolated examples.
+
 Open a new terminal and run `maid`. Prefer a portable copy? Download `MAID-<version>-windows-x64.zip` from [GitHub Releases](https://github.com/cgy0071/MAID/releases/latest):
 
 1. **Extract the full ZIP** and double-click `maid.exe` (or run `maid.exe --demo` for isolated examples and `maid.exe --pty-smoke` for a local terminal self-check).
