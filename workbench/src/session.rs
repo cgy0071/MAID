@@ -381,6 +381,10 @@ impl Session {
 
     pub fn exited_cleanly(&self) -> bool { self.exit_status().is_some_and(|status| status.success()) }
     pub fn exit_confirmed(&self) -> bool { self.exit_status().is_some() }
+    #[cfg(windows)]
+    pub(crate) fn owns_pid(&self, pid:u32)->bool {
+        self.job.as_ref().is_some_and(|job|job.contains(pid))
+    }
     pub fn tree_exited(&self) -> bool {
         if !self.exit_confirmed(){return false}
         #[cfg(windows)]
@@ -520,6 +524,16 @@ mod job {
 
     pub(super) struct Job(OwnedHandle);
     impl Job {
+        pub(super) fn contains(&self, pid:u32)->bool {
+            use winapi::um::{jobapi::IsProcessInJob,processthreadsapi::OpenProcess,winnt::PROCESS_QUERY_LIMITED_INFORMATION};
+            unsafe {
+                let raw=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,0,pid);
+                if raw.is_null(){return false}
+                let process=OwnedHandle::from_raw_handle(raw.cast());
+                let mut inside=0;
+                IsProcessInJob(process.as_raw_handle().cast(),self.0.as_raw_handle().cast(),&mut inside)!=0 && inside!=0
+            }
+        }
         pub(super) fn is_empty(&self) -> bool {
             unsafe {
                 let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION=std::mem::zeroed();

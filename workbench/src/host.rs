@@ -183,7 +183,7 @@ impl UpgradeBlocker {
             Self::InputInFlight => "The client is receiving input.",
             Self::UnfinishedTask => "A task is queued or awaiting a reply.",
             Self::UnsupportedClient => "This client must exit before the host can switch.",
-            Self::NoBoundHistory => "The live window has no bound saved conversation.",
+            Self::NoBoundHistory => "No verified saved conversation. Save work and check History before exiting the client.",
             Self::SavingClient => "Waiting for the client to exit normally before restarting the host.",
             Self::ChildStillRunning => "A process from this conversation is still running. The host will wait for it to exit.",
             Self::AwaitingClientCheckpoint => "Exit from inside this saved conversation to let MAID reopen it after the update. Close removes it instead.",
@@ -801,11 +801,28 @@ fn receipt_paths_are_quoted_for_the_target_shell() {
     assert!(receipt_command("agy", exe, "abc").contains(r"& 'D:\A B\it''s here\maid.exe' reply abc"));
 }
 
+impl Entry {
+ #[cfg(windows)]
+ fn bind_saved_codex(&mut self) -> Result<()> {
+    if self.history.is_some() || self.info.kind!="codex" || !self.session.alive(){return Ok(())}
+    let key=crate::history::discover_codex(Path::new(&self.info.cwd),&self.session)?;
+    let claim=pipe::ResumeClaim::acquire(&key,&crate::history::resume_root(&key)?)?;
+    self.resume_claim=Some(claim);
+    self.history=Some(key);
+    Ok(())
+ }
+}
 impl Hub{
  fn db(&self)->Result<&rusqlite::Connection>{self.db.as_ref().context("Task registry unavailable")}
  fn track_upgrade(&mut self, build: &str) -> Result<()> {
     ensure!(crate::upgrade::valid_host_build(build) && build != reported_host_build(),
         "Invalid replacement host build");
+    #[cfg(windows)]
+    for entry in self.entries.values_mut(){
+        if let Err(err)=entry.bind_saved_codex(){
+            ensure!(entry.writer.is_none(),"{} cannot be safely reopened: {err}",entry.info.name);
+        }
+    }
     let (target, tracked) = self.upgrading.get_or_insert_with(|| (build.into(), Default::default()));
     ensure!(target == build, "A different replacement host is already planned");
     tracked.extend(self.entries.iter().filter_map(|(id, entry)| {
@@ -975,6 +992,11 @@ impl Hub{
         } else if !crate::adapters::find(&entry.info.kind).is_some_and(|a|a.resume.is_some()) {
             Some(UnsupportedClient)
         } else if entry.history.is_none() {
+            #[cfg(windows)]
+            if entry.info.kind=="codex" && crate::history::discover_codex(Path::new(&entry.info.cwd),&entry.session).is_ok(){
+                Some(AwaitingClientCheckpoint)
+            } else {Some(NoBoundHistory)}
+            #[cfg(not(windows))]
             Some(NoBoundHistory)
         } else if entry.quit.in_progress() {
             Some(SavingClient)
@@ -1144,7 +1166,7 @@ impl Hub{
  "upgrade-blockers" if std::env::var_os("MAID_OLD_PROTOCOL_FIXTURE").is_some()=>bail!("Unknown host operation"),
  "upgrade-blockers"=>Ok(serde_json::to_value(self.upgrade_blockers()?)?),
  "watch-upgrade"=>{self.track_upgrade(v["build"].as_str().context("Missing replacement build")?)?;Ok(Value::Null)}
- "upgrade-recovery"=>Ok(json!(crate::upgrade::needs_review(self.db()?)?)),
+ "upgrade-recovery"=>Ok(json!(crate::upgrade::needs_review(self.db()?, reported_host_build())?)),
  "restart-client"=>self.restart_client(conn,v["id"].as_str().context("Missing window")?,false),
  "project-skill"=>{
     let raw=v["root"].as_str().context("Missing project")?;
@@ -1381,6 +1403,8 @@ impl Hub{
     ensure!(e.writer==Some(conn),"Read only");
     let b:Vec<u8>=serde_json::from_value(v["bytes"].clone())?;
     ensure!(b.len()<=65536,"Input too large");
+    #[cfg(windows)]
+    if b==[3] || b==[4] {let _=e.bind_saved_codex();}
     if e.info.kind.starts_with("recovery-resume-") && e.history.as_ref().is_some_and(|key|
         e.info.kind==format!("recovery-resume-{}",key.client.kind()) && bound_resume(&mut e.first_line,key,&b)){
         // Consume Enter before CMD launches a nested client. Restart validates

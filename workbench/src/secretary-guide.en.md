@@ -39,6 +39,8 @@ The client has ended. Its last screen can remain visible. Select the next window
 
 ## Update ready still appears after an upgrade
 
+If a new Codex window has no verified conversation, save your draft and check History. MAID checks the writer process and project before binding a saved chat. If identification fails, exit the client normally and select the saved chat in Resume. Do not delete lock files. A failed checksum download can be retried by running `maid update` again.
+
 Open PowerShell outside MAID. Preview with `maid --upgrade-host --check`. Save drafts and release input, then use `maid --upgrade-host` to restart idle Codex and AGY clients with bound history and empty prompts. Resolve any listed blockers first. A change during shutdown can leave some clients exited. Keep those entries and check the remaining clients before retrying. For older versions, follow the manual steps below.
 
 1. Run `where.exe maid` and `maid --diagnose` in PowerShell. Check the executable, project index, host warning and live session count. Two builds can share a version number. Closing the workbench can leave sessions running in the background.

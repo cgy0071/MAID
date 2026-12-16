@@ -453,6 +453,59 @@ fn active_claude(roots: &Roots) -> ClaudePresence {
     presence
 }
 
+// Require a locked writer file with exactly one external opener in the
+// corresponding ConPTY job. A directory match alone never identifies a chat.
+#[cfg(windows)]
+fn writer_pid(file: &File) -> Result<Option<u32>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Wdk::Storage::FileSystem::{NtQueryInformationFile, FileProcessIdsUsingFileInformation};
+    if !lock_conflicts(file)? { return Ok(None) }
+    #[repr(C)]
+    struct Owners { count:u32, pids:[usize;32] }
+    let mut owners=Owners{ count:0, pids:[0;32] };
+    let mut io=Default::default();
+    // Synchronous File::open handle. Reject overflow and unsupported volumes.
+    let status=unsafe {NtQueryInformationFile(file.as_raw_handle(), &mut io,
+        std::ptr::addr_of_mut!(owners).cast(),std::mem::size_of::<Owners>() as u32,
+        FileProcessIdsUsingFileInformation)};
+    ensure!(status==0 && owners.count<=32, "Cannot verify writer ownership");
+    let mut external=owners.pids[..owners.count as usize].iter().copied()
+        .filter(|&p|p!=std::process::id() as usize);
+    let pid=external.next();
+    ensure!(external.next().is_none(),"Multiple writer candidates");
+    Ok(pid.and_then(|p|u32::try_from(p).ok()))
+}
+
+#[cfg(windows)]
+pub(crate) fn discover_codex(project:&Path, session:&crate::session::Session)->Result<Key>{
+    discover_in(&Roots::current()?,project,|pid|session.owns_pid(pid))
+}
+
+#[cfg(windows)]
+fn discover_in(roots:&Roots,project:&Path,owns:impl Fn(u32)->bool)->Result<Key>{
+    let project=project.canonicalize()?;
+    let mut candidates=Vec::new();
+    for item in fs::read_dir(roots.codex.join("thread-writer-locks"))? {
+        let item=item?;
+        let name=item.file_name();
+        let Some(id)=name.to_str().and_then(|n|n.strip_suffix(".lock")).filter(|id|uuid(id)) else {continue};
+        ensure!(item.file_type()?.is_file(),"Invalid writer file");
+        let f=File::open(item.path())?;
+        if let Some(pid)=writer_pid(&f)?.filter(|p|owns(*p)){
+            candidates.push((id.to_owned(),pid,f));
+        }
+    }
+    ensure!(candidates.len()==1,"Expected exactly one verified writer");
+    let root=roots.log_root(Client::Codex).unwrap();
+    let files=files_at(&root,4)?;
+    let (id,pid,file)=candidates.pop().unwrap();
+    let key=files.iter().filter_map(|(path,_)|log_key(Client::Codex,path))
+        .find(|k|k.id==id && verify_identity_in(roots,k,&project).is_ok())
+        .context("No matching saved conversation in this project")?;
+    ensure!(writer_pid(&file)?==Some(pid) && owns(pid),"Writer changed");
+    Ok(key)
+}
+
 fn active(roots: &Roots, key: &Key, claude: &ClaudePresence) -> std::io::Result<bool> {
     let file = format!("{}.lock", key.id);
     match key.client {
@@ -644,6 +697,40 @@ mod tests {
     const NEW: &str = "10000000-0000-0000-0000-000000000002";
     const OTHER: &str = "10000000-0000-0000-0000-000000000003";
     const AGY: &str = "10000000-0000-0000-0000-000000000004";
+
+    #[cfg(windows)]
+    #[test]
+    fn new_codex_requires_matching_live_writer_job_and_project() -> Result<()> {
+        let f=Fixture::new()?;
+        f.log(Client::Codex,OLD,&f.project,1,"correct")?;
+        f.log(Client::Codex,NEW,&f.project,2,"wrong")?;
+        let locks=f.roots.codex.join("thread-writer-locks");
+        fs::create_dir_all(&locks)?;
+        fs::write(locks.join(format!("{NEW}.lock")),b"")?;
+        let session=crate::session::Session::spawn(&crate::projects::friendly_path(&f.project),24,100)?;
+        let path=crate::projects::friendly_path(&locks).join(format!("{OLD}.lock"));
+        let cmd=format!("powershell -NoProfile -Command \"$f=[IO.File]::Open('{}','OpenOrCreate','ReadWrite','ReadWrite'); $f.Lock(0,1); Start-Sleep 20\"\r",path.display());
+        session.input(cmd.as_bytes())?;
+        let owns=|pid|session.owns_pid(pid);
+        for _ in 0..100 {
+            if discover_in(&f.roots,&f.project,owns).is_ok(){break}
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(discover_in(&f.roots,&f.project,owns)?.id,OLD);
+        assert!(discover_in(&f.roots,&f.project,|_|false).is_err());
+        assert!(discover_in(&f.roots,&f.other,owns).is_err());
+        let second=crate::session::Session::spawn(&crate::projects::friendly_path(&f.project),24,100)?;
+        second.input(cmd.replace(OLD,NEW).as_bytes())?;
+        let other=|pid|second.owns_pid(pid);
+        for _ in 0..100 {
+            if discover_in(&f.roots,&f.project,other).is_ok(){break}
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(discover_in(&f.roots,&f.project,other)?.id,NEW);
+        assert_eq!(discover_in(&f.roots,&f.project,owns)?.id,OLD);
+        assert!(discover_in(&f.roots,&f.project,|pid|owns(pid)||other(pid)).is_err());
+        Ok(())
+    }
 
     #[test]
     fn rotated_codex_log_uses_thread_not_segment() -> Result<()> {

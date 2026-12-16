@@ -50,12 +50,24 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr window, uint
         [IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 1000, [ref]$result)
 }
 
+function Get-MaidReleaseMetadata([string]$Url, [string]$Method = 'Get') {
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            return Invoke-WebRequest -UseBasicParsing -Uri $Url -Method $Method -TimeoutSec 30 -ErrorAction Stop
+        } catch {
+            if ($attempt -eq 3) { throw }
+            Write-Warning "Release metadata download failed (attempt $attempt of 3). Retrying."
+            Start-Sleep -Seconds $attempt
+        }
+    }
+}
+
 function Get-ReleaseAsset([string]$Tag, [string]$Track) {
     $releaseRoot = 'https://github.com/cgy0071/MAID/releases'
     if (-not $Tag -and $Track -eq 'preview') {
         # Public feed avoids the anonymous GitHub API quota. Ignore drafts,
         # stable tags and non-RC builds. Never silently fall back to stable.
-        $feed = Invoke-WebRequest -UseBasicParsing -Uri "$releaseRoot.atom" -TimeoutSec 30
+        $feed = Get-MaidReleaseMetadata "$releaseRoot.atom"
         $xml = [xml]$feed.Content
         $latest = [version]'0.0.0.0'
         foreach ($entry in $xml.feed.entry) {
@@ -71,7 +83,7 @@ function Get-ReleaseAsset([string]$Tag, [string]$Track) {
     }
     if (-not $Tag) {
         # GitHub redirects this public URL to the latest stable release tag.
-        $response = Invoke-WebRequest -UseBasicParsing -Uri "$releaseRoot/latest" -Method Head -TimeoutSec 30
+        $response = Get-MaidReleaseMetadata "$releaseRoot/latest" -Method Head
         $resolvedUri = if ($PSVersionTable.PSEdition -eq 'Desktop') {
             $response.BaseResponse.ResponseUri.AbsoluteUri
         } else {
@@ -89,7 +101,7 @@ function Get-ReleaseAsset([string]$Tag, [string]$Track) {
     $number = $Matches[1]
     $name = "MAID-$number-windows-x64.zip"
     $assetRoot = "$releaseRoot/download/$Tag"
-    $response = Invoke-WebRequest -UseBasicParsing -Uri "$assetRoot/MAID-$number-windows-x64.sha256" -TimeoutSec 30
+    $response = Get-MaidReleaseMetadata "$assetRoot/MAID-$number-windows-x64.sha256"
     $checksum = if ($response.Content -is [byte[]]) {
         [Text.Encoding]::ASCII.GetString($response.Content)
     } else {

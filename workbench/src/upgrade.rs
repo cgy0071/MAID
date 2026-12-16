@@ -38,6 +38,9 @@ pub(super) fn init(db: &Connection) -> Result<()> {
             target TEXT NOT NULL,
             record TEXT NOT NULL,
             progress TEXT NOT NULL CHECK(progress IN ('closing','pending','starting','failed'))
+        );
+        CREATE TABLE IF NOT EXISTS upgrade_recovered_failures (
+            id TEXT, target TEXT, record TEXT, recovered_by TEXT, recovered_at TEXT
         );"
     )?;
     Ok(())
@@ -100,9 +103,28 @@ pub(super) fn begin(db: &Connection, id: &str) -> Result<()> {
 }
 
 pub(super) fn finish(db: &Connection, id: &str) -> Result<()> {
-    ensure!(db.execute(
+    let tx=db.unchecked_transaction()?;
+    let (target,record):(String,String)=tx.query_row(
+        "SELECT target,record FROM upgrade_checkpoints WHERE id=?1 AND progress='starting'",
+        [id], |r|Ok((r.get(0)?,r.get(1)?)))?;
+    let restored:Checkpoint=serde_json::from_str(&record)?;
+    restored.validate_identity(id)?;
+    let failed=tx.prepare("SELECT id,record FROM upgrade_checkpoints WHERE target=?1 AND progress='failed'")?
+        .query_map([&target], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (old,data) in failed {
+        let Ok(cp)=serde_json::from_str::<Checkpoint>(&data) else {continue};
+        if cp.validate_identity(&old).is_ok() && cp.key.client==restored.key.client &&
+            cp.key.id==restored.key.id && cp.info.cwd==restored.info.cwd && cp.info.secretary==restored.info.secretary {
+            tx.execute("INSERT INTO upgrade_recovered_failures VALUES (?1,?2,?3,?4,CURRENT_TIMESTAMP)",
+                params![old,target,data,id])?;
+            tx.execute("DELETE FROM upgrade_checkpoints WHERE id=?1 AND progress='failed'",[old])?;
+        }
+    }
+    ensure!(tx.execute(
         "DELETE FROM upgrade_checkpoints WHERE id=?1 AND progress='starting'", [id]
     )? == 1, "Saved window launch could not be committed");
+    tx.commit()?;
     Ok(())
 }
 
@@ -111,10 +133,10 @@ pub(super) fn fail(db: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn needs_review(db: &Connection) -> Result<bool> {
+pub(super) fn needs_review(db: &Connection, target: &str) -> Result<bool> {
     // A pending record for another build remains inert too (e.g. rollback).
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM upgrade_checkpoints)", [], |row| row.get(0)
+        "SELECT EXISTS(SELECT 1 FROM upgrade_checkpoints WHERE target=?1)", [target], |row| row.get(0)
     )?)
 }
 
@@ -149,9 +171,9 @@ mod tests {
         assert_eq!(decoded.color, Some(true));
         begin(&db, "native-test")?;
         assert!(pending(&db, CURRENT)?.is_empty());
-        assert!(needs_review(&db)?);
+        assert!(needs_review(&db, CURRENT)?);
         finish(&db, "native-test")?;
-        assert!(!needs_review(&db)?);
+        assert!(!needs_review(&db, CURRENT)?);
         Ok(())
     }
 
@@ -160,7 +182,7 @@ mod tests {
         let db = Connection::open_in_memory()?;
         init(&db)?;
         reserve(&db, CURRENT, &[cp("native-test")])?;
-        assert!(needs_review(&db)?);
+        assert!(needs_review(&db, CURRENT)?);
         assert!(pending(&db, CURRENT)?.is_empty());
         assert!(stage(&db, OTHER, &[cp("native-test")]).is_err());
         stage(&db, CURRENT, &[cp("native-test")])?;
@@ -171,12 +193,44 @@ mod tests {
     }
 
     #[test]
+    fn successful_retry_archives_only_matching_failure() -> Result<()> {
+        let db=Connection::open_in_memory()?;
+        init(&db)?;
+        let mut different=cp("native-other");
+        different.key.id="10000000-0000-0000-0000-000000000002".into();
+        stage(&db,CURRENT,&[cp("native-first"),different,cp("native-retry")])?;
+        fail(&db,"native-first")?;
+        fail(&db,"native-other")?;
+        begin(&db,"native-retry")?;
+        finish(&db,"native-retry")?;
+        assert!(needs_review(&db,CURRENT)?);
+        assert_eq!(db.query_row("SELECT id FROM upgrade_checkpoints",[],|r|r.get::<_,String>(0))?,"native-other");
+        assert_eq!(db.query_row("SELECT id FROM upgrade_recovered_failures",[],|r|r.get::<_,String>(0))?,"native-first");
+        Ok(())
+    }
+
+    #[test]
+    fn previous_failure_is_auditable_but_does_not_flag_new_build() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        init(&db)?;
+        stage(&db, OTHER, &[cp("native-old")])?;
+        fail(&db, "native-old")?;
+        stage(&db, CURRENT, &[cp("native-new")])?;
+        assert!(needs_review(&db, CURRENT)?);
+        begin(&db, "native-new")?;
+        finish(&db, "native-new")?;
+        assert!(!needs_review(&db, CURRENT)?);
+        assert!(needs_review(&db, OTHER)?);
+        Ok(())
+    }
+
+    #[test]
     fn invalid_identity_rolls_back_entire_checkpoint_set() -> Result<()> {
         let db = Connection::open_in_memory()?;
         init(&db)?;
         assert!(stage(&db, CURRENT, &[cp("native-valid"), cp("external-invalid")]).is_err());
         assert!(pending(&db, CURRENT)?.is_empty());
-        assert!(!needs_review(&db)?);
+        assert!(!needs_review(&db, CURRENT)?);
         Ok(())
     }
 }

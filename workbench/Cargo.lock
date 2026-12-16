@@ -402,6 +402,7 @@ dependencies = [
  "vt100",
  "vte",
  "winapi",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

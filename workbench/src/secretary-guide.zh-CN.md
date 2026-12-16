@@ -39,6 +39,8 @@ MAID 启动 Codex、Claude Code、AGY 或 DSH 时自动提供 maid_receipts MCP 
 
 ## 更新后仍显示 Update ready
 
+新建 Codex 窗口若提示无法核验会话，先保存草稿并检查历史列表。MAID 会核对写入进程和所属项目。仍无法确认时，从客户端正常退出，再从 Resume 选择已保存的会话。不要删除锁文件。校验文件下载失败时可重新运行 `maid update`。
+
 在 MAID 外新开 PowerShell。用 `maid --upgrade-host --check` 只读检查。保存草稿并释放输入后，可用 `maid --upgrade-host` 批量切换已绑定历史、空闲且输入框为空的 Codex 和 AGY。检查发现阻塞时先处理列出的窗口。操作中状态改变可能导致部分窗口已退出。保留这些条目，核对剩余窗口再继续。旧版没有此命令时可按以下步骤操作。
 
 1. 在 PowerShell 运行 `where.exe maid` 和 `maid --diagnose`，核对实际程序、项目索引、宿主提示和活跃会话数。同一版本号也可能对应不同构建。关掉工作台后，后台会话仍可运行。
