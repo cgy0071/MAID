@@ -96,6 +96,48 @@ struct PendingManualInput(Arc<ManualInput>);
 impl Drop for PendingManualInput {
     fn drop(&mut self) { self.0.pending.fetch_sub(1, Ordering::Release); }
 }
+fn mcp_config() -> Result<String> {
+    Ok(serde_json::json!({"mcpServers":{"maid_receipts":{
+        "command":std::env::current_exe()?, "args":["--receipt-tool"]
+    }}}).to_string())
+}
+struct AgyConfig(std::path::PathBuf);
+impl Drop for AgyConfig {
+    fn drop(&mut self) {
+        let dir=self.0.join(".agents");
+        let _=std::fs::remove_file(dir.join("mcp_config.json"));
+        let _=std::fs::remove_dir(dir);
+        let _=std::fs::remove_dir(&self.0);
+    }
+}
+impl AgyConfig {
+    fn create()->Result<Self>{
+        use std::io::Write;
+        static NEXT:AtomicU64=AtomicU64::new(0);
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let root=std::env::temp_dir().join(format!("maid-mcp-{}-{stamp}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+        std::fs::create_dir(&root)?;
+        let overlay=Self(root);
+        let dir=overlay.0.join(".agents");
+        std::fs::create_dir(&dir)?;
+        std::fs::OpenOptions::new().create_new(true).write(true).open(dir.join("mcp_config.json"))?.write_all(mcp_config()?.as_bytes())?;
+        Ok(overlay)
+    }
+}
+#[test]
+fn isolated_mcp_config_lifetime()->Result<()>{
+    let a=AgyConfig::create()?;
+    let b=AgyConfig::create()?;
+    let path=a.0.clone();
+    assert_ne!(path,b.0);
+    let config=std::fs::read_to_string(path.join(".agents/mcp_config.json"))?;
+    assert_eq!(config,mcp_config()?);
+    assert!(!config.contains("MAID_REPLY"));
+    drop(a);
+    assert!(!path.exists() && b.0.exists());
+    Ok(())
+}
+
 struct ReceiptOverlay(std::path::PathBuf);
 impl Drop for ReceiptOverlay {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
 impl ReceiptOverlay {
@@ -119,6 +161,7 @@ pub struct Session {
     tx: SyncSender<Input>,
     submitting: Arc<AtomicBool>,
     manual_input: Arc<ManualInput>,
+    _agy: Option<AgyConfig>,
     _receipt_overlay: Option<ReceiptOverlay>,
     #[cfg(windows)]
     job: Option<job::Job>,
@@ -158,6 +201,19 @@ impl Session {
             cmd.args(["--exact", "session::quit_fixture", "--nocapture"]);
         } else if !kind.eq_ignore_ascii_case("shell") {
             let (program,script)=launch_spec(kind)?;cmd = CommandBuilder::new(program);if let Some(script)=script{cmd.arg(script);}if kind=="openclaw"{cmd.arg("tui");}
+        }
+        let mut agy_config=None;
+        if vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
+            match kind {
+                "agy"=>{
+                    let config=AgyConfig::create()?;
+                    cmd.arg("--add-dir");
+                    cmd.arg(&config.0);
+                    agy_config=Some(config);
+                },
+                "claude"=>cmd.arg(format!("--mcp-config={}",mcp_config()?)),
+                _=>()
+            }
         }
         let mut receipt_overlay=None;
         if kind=="dsh" && vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
@@ -210,7 +266,7 @@ impl Session {
         // The guard owns the child before we attempt to create fallible threads.
         let session = Self {
             parser, generation, master: pair.master, child: Mutex::new(child), tx, submitting:Arc::new(AtomicBool::new(false)),
-            manual_input: Arc::new(ManualInput::default()), _receipt_overlay:receipt_overlay,
+            manual_input: Arc::new(ManualInput::default()), _agy:agy_config, _receipt_overlay:receipt_overlay,
             #[cfg(windows)]
             job,
         };

@@ -21,7 +21,13 @@ Ctrl+C 交给客户端处理。如果客户端退出，原窗口打开项目 She
 
 先看 `management` 是否列出 `workspace_status`。只有工作台指定的秘书能查询当前宿主。把普通窗口改名为秘书不会获得权限。若接口不可用，用 `where.exe maid` 和 `maid --diagnose` 核对入口。查询失败不代表工作区为空。
 
-置顶秘书可跨项目联系在线 Codex 和 AGY 窗口。用 contacts 核对目标，用原键 lookup 查询投递结果。普通消息不授予工作流权限。
+置顶秘书可跨项目联系在线 Codex、AGY 和 Claude Code 窗口。用 contacts 核对目标，用原键 lookup 查询投递结果。普通消息不授予工作流权限。
+
+### 连接 MAID
+
+MAID 启动 Codex、Claude Code、AGY 或 DSH 时自动提供 maid_receipts MCP 服务。AGY 每个会话使用独立临时目录，Claude Code 通过启动参数加载。按客户端提示完成信任确认后，可在 AGY 或 Claude Code 中用 /mcp 检查连接。请让助手调用 window_context 核对项目、角色和启用的技能，按当前窗口返回的能力范围操作。
+
+如果 MCP 不可用，可在托管窗口内使用 maid bridge 或运行 maid msg contacts。发送已获授权的普通消息时，可用 `maid msg send "Reviewer" --key review-01 --body-file note.txt --wait 30`，文件采用 UTF-8 编码，每条新消息使用唯一键。等待超时后用 `maid msg lookup review-01` 查询。送达不代表任务完成。联系人角色重名时，通过 bridge 指定准确身份。
 
 按目录和角色汇报宿主版本、运行中的窗口、输入权占用和各窗口收到的排队中或已投递任务数。输入权占用无法说明具体是谁在打字，状态未知也不能判断为空闲。用 Alt+J 核对任务，Alt+I 查看回执。查询不会改变窗口或任务。
 

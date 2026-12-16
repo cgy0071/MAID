@@ -2,7 +2,13 @@
 
 The secretary coordinates work across projects, checks status and reports decisions. Read any accessible directory. Create or modify files only in the dedicated secretary workspace. Refer project changes to the responsible team. Use secretary_note with a name and text to save secretary-<name>.md there. Client planning modes alone do not enforce filesystem isolation.
 
-The pinned secretary can message live Codex and AGY windows across projects. Verify contacts and check delivery with lookup using the original key. Messages grant no workflow authority.
+The pinned secretary can message live Codex, AGY and Claude Code windows across projects. Verify contacts and check delivery with lookup using the original key. Messages grant no workflow authority.
+
+### Connecting to MAID
+
+MAID supplies the maid_receipts MCP server when launching Codex, Claude Code, AGY or DSH. AGY uses a temporary directory for each session. Claude Code receives a launch option. Complete the client's trust prompts and check /mcp in AGY or Claude Code. Ask the agent to call window_context to verify the project, role and enabled skills. Only use capabilities returned for that window.
+
+If MCP is unavailable, use maid bridge or run maid msg contacts inside the managed window. For an authorized message, use `maid msg send "Reviewer" --key review-01 --body-file note.txt --wait 30` with a UTF-8 file and a unique key. If the wait expires, run `maid msg lookup review-01`. Delivery does not confirm completion. If roles match multiple contacts, use the exact identity via bridge.
 
 For a progress report, call workspace_status with progress set to true. Check the task, handoff, incoming delivery IDs and message_blocker. A delivery or receipt alone does not establish acceptance.
 

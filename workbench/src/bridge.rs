@@ -246,6 +246,7 @@ fn lookup(h:&Hub,owner:&str,key:&str,notice:bool,request:Option<&Value>)->Result
 }
 
 
+fn messaging(e:&Entry)->bool{supported(e)||e.info.kind=="claude"}
 fn supported(e:&Entry)->bool{matches!(e.info.kind.as_str(),"agy"|"codex")}
 pub(super) fn is_delivery(db:&Connection,id:&str)->Result<bool>{
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM bridge WHERE delivery=?)",[id],|r|r.get(0))?)
@@ -264,9 +265,13 @@ fn secretary_pair(h:&Hub,src:&str,dst:&str)->bool{
         .is_some_and(|(a,b)|a.info.secretary ^ b.info.secretary)
 }
 fn message_binding(h:&Hub,id:&str,global:bool)->Result<Value>{
-    if !global{return binding(h,id)}
     let e=h.entries.get(id).context("Missing window")?;
-    ensure!(supported(e)&&e.session.alive()&&!e.quit.in_progress(),"Window unavailable");
+    ensure!(messaging(e)&&e.session.alive()&&!e.quit.in_progress(),"Window unavailable");
+    if !global {
+        let role=role(&h.state,e)?;
+        ensure!(!role.is_empty(),"Assign a MAID role first");
+        return Ok(json!({"identity":identity(h.db()?,e)?,"role":role}))
+    }
     let label=if e.info.secretary{"Secretary".to_owned()}else{
         let role=role(&h.state,e)?;
         if role.trim().is_empty(){e.info.name.clone()}else{role}
@@ -432,7 +437,7 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
             let verified=identity(db,src).is_ok();
             let mut capabilities=vec!["role","window_context"];
             if src.info.secretary{capabilities.extend(["workspace_status","secretary_note"]);}
-            if supported(src){capabilities.extend(["contacts","message","lookup"]);}
+            if messaging(src){capabilities.extend(["contacts","message","lookup"]);}
             let skills=if src.info.secretary{json!([])}else{crate::project_skill::instructions(db,&src.info.cwd,&owner)?};
             return Ok(json!({"skills":skills,"project":Path::new(&src.info.cwd).file_name().and_then(|p|p.to_str()),
                 "client":src.info.kind,"secretary":src.info.secretary,"role":role,"task":task,"handoff":handoff,
@@ -477,7 +482,7 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
         }
         _=>{}
     }
-    if supported(src){
+    if messaging(src){
         match field(q,"op")?{
             "contacts"=>return Ok(Value::Array(h.entries.keys()
                 .filter_map(|id|message_pair(h,&owner,id).ok().map(|pair|pair[1].clone())).collect())),
@@ -952,6 +957,19 @@ mod tests{
         Ok(())
     }
 
+    #[test]
+    fn claude_message_access_does_not_enable_workflow()->Result<()>{
+        let (mut h,a,b)=fixture("claude-msg")?;
+        let id=b["session_id"].as_str().unwrap();
+        let e=h.entries.get_mut(id).unwrap();
+        e.info.kind="claude".into();
+        e.history.as_mut().unwrap().client=Client::Claude;
+        let target=identity(h.db()?,&h.entries[id])?;
+        let list=call(&mut h,&a,json!({"op":"contacts"}))?;
+        assert_eq!(recipient(&list,"draw")?,target);
+        assert!(call(&mut h,&a,request(&a,&target)).is_err());
+        Ok(())
+    }
     #[test] fn identity_is_authenticated_scoped_and_rechecked()->Result<()>{
         let(mut h,a,b)=fixture("binding")?;
         let q=request(&a,&b);
