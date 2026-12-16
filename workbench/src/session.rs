@@ -76,6 +76,10 @@ fn write_submission(writer:&mut impl Write,parser:&Mutex<vt100::Parser>,generati
             if start.elapsed()>=Duration::from_secs(4) ||
                 (start.elapsed()>=Duration::from_millis(1200) && last.elapsed()>=Duration::from_millis(200)){break}
         }
+        if let Some(obs)=expected{
+            let Ok(p)=parser.lock() else{return Submission::ScreenUnavailable};
+            if !crate::host::bridge::gate::matches_after_paste(kind,p.screen(),obs){return Submission::ClientPrompt}
+        }
         if writer.write_all(b"\r").and_then(|_|writer.flush()).is_err(){return Submission::TransportClosed}
     }
     Submission::Submitted
@@ -576,6 +580,32 @@ mod tests {
         let observed=serde_json::json!({"model":"gpt-test","reasoning":"high","model_source":"live_footer"});
         assert_eq!(write_submission(&mut bytes,&parser,&AtomicU64::new(0),b"test",Some("codex"),Some(&observed)),Submission::ModelChanged);
         assert!(bytes.is_empty());
+    }
+    #[test]
+    fn pinned_model_rechecked_after_draft_redraw(){
+        struct Echo<'a>{parser:&'a Mutex<vt100::Parser>, data:Vec<u8>, footer:&'a str}
+        impl Write for Echo<'_>{
+            fn write(&mut self,b:&[u8])->std::io::Result<usize>{
+                self.data.extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self)->std::io::Result<()>{
+                let frame=format!("\x1b[2J\x1b[H› AWO task\r\n  {}","text\r\n".repeat(10)+self.footer);
+                self.parser.lock().unwrap().process(frame.as_bytes());
+                Ok(())
+            }
+        }
+        let footer="gpt-test medium · 90% left";
+        for (after,expected) in [(footer,Submission::Submitted),("gpt-test high · 90% left",Submission::ClientPrompt),("",Submission::ClientPrompt)]{
+            let mut p=vt100::Parser::new(24,100,0);
+            p.process(format!("› Ask Codex to do anything\r\n{footer}").as_bytes());
+            let pin=crate::host::bridge::gate::observe("codex",p.screen());
+            assert_eq!(pin["model"],"gpt-test");
+            let parser=Mutex::new(p);
+            let mut echo=Echo{parser:&parser,data:vec![],footer:after};
+            assert_eq!(write_submission(&mut echo,&parser,&AtomicU64::new(0),b"AWO task",Some("codex"),Some(&pin)),expected);
+            assert_eq!(echo.data,if after==footer{&b"AWO task\r"[..]}else{b"AWO task"});
+        }
     }
     #[test]
     fn a_prompt_appearing_during_paste_never_receives_enter(){

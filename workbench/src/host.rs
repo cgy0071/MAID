@@ -2974,6 +2974,53 @@ mod tests {
         });
         Ok(port)
  }
+ #[test]
+ #[ignore="requires local Codex and Windows ConPTY with loopback fixture"]
+ fn installed_pinned_paste_offline()->Result<()>{
+    let base=std::env::temp_dir().join(format!("maid-paste-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+    let home=base.join("codex");
+    let project=base.join("project");
+    std::fs::create_dir_all(&home)?;
+    std::fs::create_dir(&project)?;
+    let port=offline_codex_provider()?;
+    std::fs::write(home.join("config.toml"),format!(r#"check_for_update_on_startup = false
+model = "gpt-5.4"
+model_reasoning_effort = "medium"
+model_provider = "offline_fixture"
+[projects.{}]
+trust_level = "trusted"
+[model_providers.offline_fixture]
+name = "Offline Fixture"
+base_url = "http://127.0.0.1:{port}/v1"
+env_key = "MAID_FIXTURE_API_KEY"
+wire_api = "responses"
+"#,serde_json::to_string(&project.to_string_lossy())?))?;
+    let session=crate::session::Session::spawn_with_args(&project,"codex",36,180,Some(true),
+        &[("CODEX_HOME",&home.to_string_lossy()),("MAID_FIXTURE_API_KEY","test-fixture")],&[])?;
+    let deadline=Instant::now()+Duration::from_secs(18);
+    let mut sent=false;
+    loop {
+        thread::sleep(Duration::from_millis(100));
+        let p=session.parser.lock().unwrap();
+        let obs=bridge::gate::observe("codex",p.screen());
+        ensure!(Instant::now()<deadline,"Fixture timed out: {}",p.screen().contents());
+        if sent && p.screen().contents().contains("Offline fixture reply"){break}
+        if !sent && obs["model"].is_string(){
+            ensure!(obs["reasoning"]=="medium","Unexpected fixture level");
+            drop(p);
+            let text=format!("AWO task {}", "synthetic 文本 ".repeat(80));
+            let result=session.checked_prompt("codex",&text,Some(obs))?.recv_timeout(Duration::from_secs(6))?;
+            if result!=crate::session::Submission::Submitted{
+                let p=session.parser.lock().unwrap();
+                let rows:Vec<_>=visible_prompt_lines(p.screen(),20).into_iter().map(|s|s.trim().chars().take(70).collect::<String>()).collect();
+                anyhow::bail!("Paste failed: {result:?} {rows:?}");
+            }
+            sent=true;
+        }
+    }
+    drop(session);
+    Ok(())
+ }
  fn resume_after_upgrade(automatic:bool, real:bool, fresh:bool) -> Result<()> {
     run_upgrade_fixture(automatic,real,fresh,false)
  }

@@ -5,7 +5,31 @@ pub(crate) fn observe(kind:&str,screen:&vt100::Screen)->Value {
     if !empty_dispatch_prompt(kind,screen){return unknown}
     let lines=visible_prompt_lines(screen,8);
     let Some(i)=lines.iter().rposition(|s|idle_composer(kind,s)) else{return unknown};
+    parse_footer(kind,&lines[i+1..])
+}
+
+// After paste the empty prompt is gone. Only trust the final status row,
+// never a model-like string embedded in the draft or earlier output.
+pub(crate) fn matches_after_paste(kind:&str,screen:&vt100::Screen,expected:&Value)->bool {
+    if expected["model"].as_str().is_none() || client_blocks_submission(kind,screen){return false}
+    let lines=visible_prompt_lines(screen,usize::MAX);
+    let marker=match kind {"codex"=>'›',"agy"=>'>',_=>return false};
+    let Some(i)=lines.iter().rposition(|line|line.trim_start().starts_with(marker)) else{return false};
     let tail=&lines[i+1..];
+    let Some((last,prior))=tail.split_last() else{return false};
+    let last=if kind=="codex" && last.trim().strip_prefix('⚠').is_some_and(|s|{
+        s.trim().split_once(' ').is_some_and(|(count,text)|count.parse::<u32>().is_ok()
+            && matches!(text,"warning · f2 to view"|"warnings · f2 to view"))
+    }){
+        let Some(status)=prior.last() else{return false};
+        status
+    }else{last};
+    if kind=="codex" && !last.contains(" · "){return false}
+    parse_footer(kind,std::slice::from_ref(last))==*expected
+}
+
+fn parse_footer(kind:&str,tail:&[String])->Value {
+    let unknown=json!({"model":null,"reasoning":null,"model_source":"unverified"});
     let (name,effort)=match kind {
         "codex"=>{
             let Some((left,_))=tail.first().and_then(|s|s.split_once(" · ")) else{return unknown};
@@ -77,6 +101,23 @@ fn observe_resumed_client()->Result<()>{
         if obs["model"].is_string(){eprintln!("{obs}");return Ok(())}
     }
     bail!("Unverified model")
+}
+
+#[test]
+fn draft_footer_recheck(){
+    for (kind,prompt,footer) in [
+        ("codex","›","gpt-test（Lab 测试） medium · 90% left"),
+        ("agy",">","? for shortcuts   auto · Gemini 4 Neon · medium")
+    ]{
+        let expected=parse_footer(kind,&[footer.into()]);
+        for (suffix,ok) in [(footer.to_owned(),true),(footer.replace("medium","high"),false),
+            (footer.replace("测试","另名").replace("Neon","Carbon"),false),(String::new(),false)] {
+            let mut p=vt100::Parser::new(24,100,0);
+            p.process(format!("{prompt} AWO task\r\n{footer}\r\n{}\r\n{suffix}","more text\r\n".repeat(10)).as_bytes());
+            assert!(observe(kind,p.screen())["model"].is_null());
+            assert_eq!(matches_after_paste(kind,p.screen(),&expected),ok,"{kind} {suffix}");
+        }
+    }
 }
 
 #[test]
