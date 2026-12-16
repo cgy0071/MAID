@@ -541,6 +541,9 @@ mod tests{
     use crate::history::{Key,Client};
 
     fn fixture(name:&str)->Result<(Hub,Value,Value)>{
+        fixture_with_roles(name,true)
+    }
+    fn fixture_with_roles(name:&str,assigned:bool)->Result<(Hub,Value,Value)>{
         let dir=std::env::temp_dir().join(format!("bridge-{name}-{}",std::process::id()));
         std::fs::create_dir_all(dir.join("state"))?;
         let db=Connection::open_in_memory()?;
@@ -554,7 +557,9 @@ mod tests{
             e.info.kind=client.kind().into();
             e.history=Some(Key{client,id:name.into(),log:None});
             e.grant=None;
-            crate::ledger::edit_fields(&dir.join("roles.sqlite3"),id,&Default::default(),&[name.into(),String::new(),String::new()])?;
+            if assigned {
+                crate::ledger::edit_fields(&dir.join("roles.sqlite3"),id,&Default::default(),&[name.into(),String::new(),String::new()])?;
+            }
             ids.push(identity(h.db()?,&h.entries[id])?);
         }
         // Wait for the actual shell prompt before injecting synthetic client frames.
@@ -735,6 +740,31 @@ mod tests{
         assert_eq!(call(&mut h,&a,contacts)?,json!([]));
         h.pump()?;
         assert_eq!(call(&mut h,&a,json!({"op":"lookup","key":"discussion"}))?["reason"],"binding_changed");
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_codex_checkin_rechecks_planner_before_delivery()->Result<()>{
+        let(mut h,a,b)=fixture_with_roles("fresh-codex-pair",false)?;
+        let path=role_path(&h.state)?;
+        for (who,name) in [(&a,"BoardExecutor"),(&b,"Planner")] {
+            let id=who["session_id"].as_str().unwrap();
+            let e=h.entries.get_mut(id).unwrap();
+            e.history=None;
+            e.info.kind="codex".into();
+            assert_eq!(call(&mut h,who,json!({"op":"set_role","role":name}))?["role"],name);
+        }
+        let contacts=json!({"op":"contacts"});
+        let to=recipient(&call(&mut h,&a,contacts.clone())?,"Planner")?;
+        assert_eq!(to["scope"],"window_message");
+        assert_eq!(recipient(&call(&mut h,&b,contacts)?,"BoardExecutor")?["session_id"],a["session_id"]);
+        let dst=b["session_id"].as_str().unwrap();
+        h.op(3,json!({"op":"acquire","id":dst}))?;
+        let q=json!({"op":"message","key":"round-53","to":to,"body":"Ready for round 53"});
+        assert_eq!(call(&mut h,&a,q)?["reason"],"input_held");
+        crate::ledger::edit_fields(&path,dst,&crate::ledger::snapshot(&path,dst)?,&["Other".into(),String::new(),String::new()])?;
+        h.pump()?;
+        assert_eq!(call(&mut h,&a,json!({"op":"lookup","key":"round-53"}))?["reason"],"binding_changed");
         Ok(())
     }
 

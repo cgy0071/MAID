@@ -56,7 +56,11 @@ In the isolated AGY and Codex run, AGY requested a unit and accepted the revised
 
 ## M03 messages and model checks
 
-Run `maid bridge` with one UTF-8 JSON object on stdin. Call `{"op":"contacts"}` first. Match exactly one contact and pass its entire identity object as `to`. The host derives the sender. The Python adapter exposes the same operations.
+For an ordinary check-in, use the MAID MCP tools when available. Read `window_context` first. If the user assigned a role and the current role is empty, call `set_role` with that name. Repeating the same name is safe. Use Alt+E to change an existing role. Two named live windows in the same project can exchange messages before either has saved history. A `window_message` identity only addresses ordinary messages. Workflow dispatch still requires verified resume identities.
+
+Call `contacts`, match exactly one recipient, and pass its entire identity object as `to` in `message`. Check `lookup` with the original key. A queued message is still pending. If the recipient changes roles while waiting, check the current contacts before considering a new send. The host derives the sender.
+
+For the CLI, run `maid bridge` with one UTF-8 JSON object on stdin, starting with `{"op":"window_context"}`. The Python adapter also supports messaging.
 
 The pinned secretary can exchange ordinary messages across projects with live Codex and AGY windows without pair configuration or role labels. Check the host-provided secretary flag. Fresh windows use a window_message address valid only for messaging. Other pairs still require verified resumed windows and assigned roles. Disabled recipients are omitted. Workflow identity and same-project checks remain mandatory.
 
