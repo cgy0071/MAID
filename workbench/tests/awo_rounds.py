@@ -8,6 +8,8 @@ sys.path.insert(0, str(awo / "scripts"))
 from awo_agent import run
 from maid_rpc import MaidRPC
 
+reviewer_rule = dict(models=["Gemini 4 Neon"], reasoning="medium")
+
 
 class TestPipe(MaidRPC):
     def __init__(self):
@@ -16,6 +18,8 @@ class TestPipe(MaidRPC):
     def call(self, op, **fields):
         print(json.dumps(dict(op=op, **fields)), flush=True)
         result = json.loads(input())
+        if op == "notify":
+            assert fields["constraint"] == reviewer_rule
         if op == "queue_checked":
             assert fields["constraint"] == {"models": ["gpt-test"], "reasoning": "high"}
             self.packets[result["id"]] = fields["packet"]
@@ -33,6 +37,7 @@ def cli(*args):
 cli("init-isolated", "--project", str(root))
 grant_path = state / "maid-grant.json"
 grant = json.loads(grant_path.read_text(encoding="utf-8"))
+grant["reviewer_constraint"] = reviewer_rule
 grant["routing"] = dict(harness="codex", policy="preferred", model="gpt-primary",
                         fallback=["gpt-test"], reasoning="high")
 grant_path.write_text(json.dumps(grant), encoding="utf-8")
