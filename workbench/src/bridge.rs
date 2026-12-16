@@ -264,16 +264,17 @@ fn secretary_pair(h:&Hub,src:&str,dst:&str)->bool{
     src!=dst && h.entries.get(src).zip(h.entries.get(dst))
         .is_some_and(|(a,b)|a.info.secretary ^ b.info.secretary)
 }
-fn message_binding(h:&Hub,id:&str,global:bool)->Result<Value>{
+fn message_binding(h:&Hub,id:&str,global:bool,local:bool)->Result<Value>{
     let e=h.entries.get(id).context("Missing window")?;
     ensure!(messaging(e)&&e.session.alive()&&!e.quit.in_progress(),"Window unavailable");
-    if !global {
+    if !global && (!local || e.history.is_some()) {
         let role=role(&h.state,e)?;
         ensure!(!role.is_empty(),"Assign a MAID role first");
         return Ok(json!({"identity":identity(h.db()?,e)?,"role":role}))
     }
     let label=if e.info.secretary{"Secretary".to_owned()}else{
         let role=role(&h.state,e)?;
+        ensure!(global || !role.trim().is_empty(),"Assign a MAID role first");
         if role.trim().is_empty(){e.info.name.clone()}else{role}
     };
     let db=h.db()?;
@@ -297,7 +298,9 @@ fn message_pair(h:&Hub,src:&str,dst:&str)->Result<Value>{
     ensure!(contact(h,src,dst),"Different projects");
     ensure!(h.entries.get(dst).is_some_and(|e|e.info.policy!=Policy::Disabled),"Receiving disabled");
     let global=secretary_pair(h,src,dst);
-    Ok(json!([message_binding(h,src,global)?,message_binding(h,dst,global)?]))
+    let local=h.entries.get(src).zip(h.entries.get(dst))
+        .is_some_and(|(a,b)|!a.info.cwd.is_empty() && a.info.cwd==b.info.cwd);
+    Ok(json!([message_binding(h,src,global,local)?,message_binding(h,dst,global,local)?]))
 }
 fn pair(h:&Hub,src:&str,dst:&str)->Result<Value>{
     let a=binding(h,src)?;
@@ -435,7 +438,7 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
             ensure!(q.as_object().is_some_and(|o|o.len()==1),"Only the current window can be queried");
             let [role,task,handoff]=crate::ledger::snapshot(&role_path(&h.state)?,&owner)?;
             let verified=identity(db,src).is_ok();
-            let mut capabilities=vec!["role","window_context"];
+            let mut capabilities=vec!["role","set_role","window_context"];
             if src.info.secretary{capabilities.extend(["workspace_status","secretary_note"]);}
             if messaging(src){capabilities.extend(["contacts","message","lookup"]);}
             let skills=if src.info.secretary{json!([])}else{crate::project_skill::instructions(db,&src.info.cwd,&owner)?};
@@ -687,6 +690,27 @@ mod tests{
         Ok(())
     }
     #[test]
+    fn fresh_named_window_can_report_locally_without_workflow_authority()->Result<()>{
+        let(mut h,a,b)=fixture("fresh-report")?;
+        let src=a["session_id"].as_str().unwrap();
+        let dst=b["session_id"].as_str().unwrap();
+        h.entries.get_mut(src).unwrap().history=None;
+        let contacts=json!({"op":"contacts"});
+        assert_eq!(call(&mut h,&a,contacts.clone())?[0]["identity"],b);
+        assert_eq!(call(&mut h,&b,contacts.clone())?[0]["identity"]["scope"],"window_message");
+        assert!(call(&mut h,&a,json!({"op":"caller"})).is_err());
+        assert!(call(&mut h,&a,request(&a,&b)).is_err());
+        h.op(3,json!({"op":"acquire","id":dst}))?;
+        let q=json!({"op":"message","to":b,"key":"check-in","body":"Ready"});
+        assert_eq!(call(&mut h,&a,q)?["reason"],"input_held");
+        h.entries.get_mut(dst).unwrap().info.cwd.push_str("-other");
+        assert_eq!(call(&mut h,&a,contacts)?,json!([]));
+        h.pump()?;
+        assert_eq!(call(&mut h,&a,json!({"op":"lookup","key":"check-in"}))?["reason"],"binding_changed");
+        Ok(())
+    }
+
+    #[test]
     fn ordinary_message_contacts_and_revocation()->Result<()>{
         let(mut h,a,b)=fixture("contacts")?;
         let dst=b["session_id"].as_str().unwrap();
@@ -717,6 +741,10 @@ mod tests{
     #[test]
     fn message_delivered_without_receipt()->Result<()>{
         let(mut h,a,b)=fixture("msg-delivery")?;
+        let src=a["session_id"].as_str().unwrap();
+        h.entries.get_mut(src).unwrap().history=None;
+        let to=recipient(&call(&mut h,&a,json!({"op":"contacts"}))?,"draw")?;
+        assert_eq!(to,b);
         let dst=b["session_id"].as_str().unwrap();
         let entry=h.entries.get_mut(dst).unwrap();
         entry.info.policy=Policy::Automatic;
@@ -926,6 +954,9 @@ mod tests{
         for _ in 0..2{
             assert_eq!(call(&mut h,&a,json!({"op":"set_role","role":"设计文档负责人"}))?["role"],"设计文档负责人");
         }
+        let context=call(&mut h,&a,json!({"op":"window_context"}))?;
+        assert!(context["capabilities"].as_array().unwrap().contains(&json!("set_role")));
+        assert_eq!(context["role"],call(&mut h,&a,json!({"op":"role"}))?["role"]);
         assert!(call(&mut h,&a,json!({"op":"set_role","role":"replacement"})).is_err());
         assert_eq!(call(&mut h,&a,json!({"op":"role"}))?["role"],"设计文档负责人");
         assert_eq!(call(&mut h,&b,json!({"op":"role"}))?["role"],"draw");
