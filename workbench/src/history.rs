@@ -166,6 +166,16 @@ fn files_at(root: &Path, levels: usize) -> Result<Vec<(PathBuf, u64)>> {
     Ok(found)
 }
 
+#[cfg(all(test, windows))]
+pub(crate) fn test_codex_key(home:&Path,project:&Path,excluded:&str)->Result<Key>{
+    let roots=Roots{codex:home.into(),claude:home.into(),agy:home.into()};
+    let keys=files_at(&home.join("sessions"),4)?.into_iter()
+        .filter_map(|(path,_)|log_key(Client::Codex,&path))
+        .filter(|k|k.id!=excluded && verify_identity_in(&roots,k,project).is_ok()).collect::<Vec<_>>();
+    ensure!(keys.len()==1,"Expected one new Codex log");
+    Ok(keys[0].clone())
+}
+
 fn log_key(client: Client, log: &Path) -> Option<Key> {
     let stem = log.file_stem()?.to_str()?;
     let id = match client {

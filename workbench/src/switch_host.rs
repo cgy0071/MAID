@@ -77,6 +77,31 @@ fn confirm_agy(shot:&Snapshot)->bool {
         && lines[i+2].trim().to_ascii_lowercase().starts_with("press ctrl+c again to exit")
 }
 
+#[cfg(test)]
+pub(crate) fn drain_fixture(host:&Host)->Result<()> {
+    let stale=inspect(host)?;
+    let row=&stale[0].0;
+    host.acquire(&row.id)?;
+    host.input(&row.id,b"unsent draft")?;
+    host.release(&row.id)?;
+    ensure!(drain(host,&stale).is_err(),"A changed prompt must stop the upgrade");
+    let snapshot=host.snapshot(&row.id,0)?;
+    let mut parser=vt100::Parser::new(snapshot.rows,snapshot.cols,0);
+    parser.process(&snapshot.data);
+    ensure!(parser.screen().contents().contains("unsent draft"),"The draft must survive");
+    host.acquire(&row.id)?;
+    host.input(&row.id,&[127;12])?;
+    host.release(&row.id)?;
+    let until=Instant::now()+Duration::from_secs(5);
+    loop {
+        let shot=host.snapshot(&row.id,0)?;
+        if empty(&row.kind,&shot) {break}
+        ensure!(Instant::now()<until,"Draft did not clear");
+        sleep(Duration::from_millis(50));
+    }
+    drain(host,&inspect(host)?)
+}
+
 fn drain(host:&Host, plan:&[(Info,u64)]) -> Result<()> {
     // This connection owns leases only for this attempt. Disconnect also
     // releases them if a pipe fails or the command is interrupted.

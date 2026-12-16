@@ -2905,18 +2905,62 @@ mod tests {
 
  #[test]
  fn saved_conversation_switches_hosts_without_changing_window_and_ledger() -> Result<()> {
-    resume_after_upgrade(false, false)
+    resume_after_upgrade(false, false, false)
  }
  #[test]
  fn idle_native_client_quits_and_restores_automatically() -> Result<()> {
-    resume_after_upgrade(true, false)
+    resume_after_upgrade(true, false, false)
  }
  #[test]
  #[ignore = "requires installed Codex CLI; uses synthetic local history and a loopback-only provider"]
  fn installed_codex_migrates_offline() -> Result<()> {
-    resume_after_upgrade(true, true)
+    resume_after_upgrade(true, true, false)
  }
- fn resume_after_upgrade(automatic:bool, real:bool) -> Result<()> {
+ #[test]
+ #[ignore = "requires installed Codex CLI and loopback-only provider"]
+ fn installed_new_codex_migrates_offline() -> Result<()> {
+    resume_after_upgrade(true, true, true)
+ }
+ fn offline_codex_provider()->Result<u16>{
+
+        use std::io::{Read,Write};
+        let listener=std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port=listener.local_addr()?.port();
+        listener.set_nonblocking(true)?;
+        thread::spawn(move||{
+            let until=Instant::now()+Duration::from_secs(20);
+            while Instant::now()<until {
+                let Ok((mut stream,_))=listener.accept() else {thread::sleep(Duration::from_millis(10));continue};
+                let _=stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf=vec![0u8;1024*1024];
+                let mut n=0;
+                while let Ok(len)=stream.read(&mut buf[n..]){
+                    if len==0 {break}
+                    n+=len;
+                    if let Some(end)=buf[..n].windows(4).position(|w|w==b"\r\n\r\n"){
+                        let headers=String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                        let body=headers.lines().find_map(|l|l.strip_prefix("content-length:")?.trim().parse::<usize>().ok()).unwrap_or_default();
+                        if n>=end+4+body {break}
+                    }
+                }
+                if !buf[..n].starts_with(b"POST /v1/responses "){
+                    let _=stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
+                let item=json!({"type":"message","id":"msg_fixture","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Offline fixture reply"}]});
+                let body=[
+                    json!({"type":"response.created","response":{"id":"resp_fixture"}}),
+                    json!({"type":"response.output_item.added","output_index":0,"item":item}),
+                    json!({"type":"response.output_item.done","output_index":0,"item":item}),
+                    json!({"type":"response.completed","response":{"id":"resp_fixture","status":"completed","output":[item]}})
+                ].iter().map(|v|format!("event: {}\ndata: {v}\n\n",v["type"].as_str().unwrap())).collect::<String>();
+                let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+                break
+            }
+        });
+        Ok(port)
+ }
+ fn resume_after_upgrade(automatic:bool, real:bool, fresh:bool) -> Result<()> {
     struct ChildGuard(std::process::Child);
     impl Drop for ChildGuard { fn drop(&mut self) { let _=self.0.kill(); let _=self.0.wait(); } }
     let base=std::env::temp_dir().join(format!("maid-exit-resume-{}-{:?}", std::process::id(),
@@ -2936,6 +2980,7 @@ mod tests {
     let event=json!({"timestamp":at,"type":"event_msg","payload":{"type":"user_message",
         "message":"Synthetic history marker","images":[],"local_images":[],"text_elements":[]}});
     std::fs::write(sessions.join(&log), format!("{meta}\n{item}\n{event}\n"))?;
+    let port=if fresh {offline_codex_provider()?} else {1};
     if real {
         let dir = serde_json::to_string(&project.to_string_lossy())?;
         std::fs::write(home.join("config.toml"), format!(concat!(
@@ -2943,8 +2988,8 @@ mod tests {
             "model = \"gpt-5.4\"\nmodel_provider = \"offline_fixture\"\n",
             "[projects.{}]\ntrust_level = \"trusted\"\n",
             "[model_providers.offline_fixture]\nname = \"Offline Fixture\"\n",
-            "base_url = \"http://127.0.0.1:1/v1\"\nenv_key = \"MAID_FIXTURE_API_KEY\"\nwire_api = \"responses\"\n"
-        ), dir))?;
+            "base_url = \"http://127.0.0.1:{}/v1\"\nenv_key = \"MAID_FIXTURE_API_KEY\"\nwire_api = \"responses\"\n"
+        ), dir,port))?;
     }
     let key=crate::history::Key { client:crate::history::Client::Codex, id:id.into(),
         log:Some(Path::new("2026/12/10").join(log)) };
@@ -2961,8 +3006,42 @@ mod tests {
     };
     let mut old=launch(true)?;
     let old_writer=ready(&state);
-    let row:Info=serde_json::from_value(old_writer.rpc(json!({"op":"resume","cwd":project,
-        "history":key,"rows":30,"cols":100,"color":true}))?)?;
+    let row:Info=if fresh {serde_json::from_value(old_writer.rpc(json!({"op":"create","cwd":project,"kind":"codex","rows":30,"cols":100,"color":true}))?)?} else {
+        serde_json::from_value(old_writer.rpc(json!({"op":"resume","cwd":project,
+            "history":key,"rows":30,"cols":100,"color":true}))?)?
+    };
+    let marker=if fresh {"New isolated history marker"} else {"Synthetic history marker"};
+    let key=if fresh {
+        old_writer.acquire(&row.id)?;
+        let until=Instant::now()+Duration::from_secs(15);
+        let mut sent=false;
+        loop {
+            let shot=old_writer.snapshot(&row.id,0)?;
+            let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
+            p.process(&shot.data);
+            if codex_checkpoint_prompt(p.screen()){
+                if !sent {
+                    old_writer.input(&row.id,marker.as_bytes())?;
+                    thread::sleep(Duration::from_millis(200));
+                    old_writer.input(&row.id,&[13])?;
+                    sent=true;
+                } else if p.screen().contents().contains("Offline fixture reply") {break}
+            }
+            ensure!(Instant::now()<until,"Fresh fixture not ready: {}",p.screen().contents());
+            thread::sleep(Duration::from_millis(100));
+        }
+        old_writer.release(&row.id)?;
+        let mut found=None;
+        for _ in 0..40 {
+            if old_writer.upgrade_blockers()?.get(&row.id)==Some(&UpgradeBlocker::AwaitingClientCheckpoint){
+                let cat=crate::history::test_codex_key(&home,&project.canonicalize()?,id)?;
+                found=Some(cat);
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        found.context("Fresh chat was not bound")?
+    } else {key};
     let roles=state.join("roles.sqlite3");
     let fields=["Reviewer","Inspect changes","Check test evidence"].map(String::from);
     crate::ledger::edit_fields(&roles,&row.id,&Default::default(),&fields)?;
@@ -2981,6 +3060,7 @@ mod tests {
         thread::sleep(Duration::from_millis(1350));
         assert!(watcher.list()?[0].alive, "must not close while another frontend owns input");
         old_writer.release(&row.id)?;
+        if fresh {crate::switch_host::drain_fixture(&watcher)?;}
     } else {
         old_writer.input(&row.id,b"\r")?;
         old_writer.input(&row.id,b"exit\r")?;
@@ -3000,7 +3080,7 @@ mod tests {
         assert!(watcher.stop_if_idle().is_err(),"writer lease must be released");
         old_writer.release(&row.id)?;
     }
-    if automatic {
+    if automatic && !fresh {
         let status:String=db.query_row("SELECT progress FROM upgrade_checkpoints WHERE id=?",
             [&row.id],|r|r.get(0))?;
         assert_eq!(status,"closing","the identity must be durable before the client quits");
@@ -3030,7 +3110,7 @@ mod tests {
             let shot=first.snapshot(&row.id,0)?;
             let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
             p.process(&shot.data);
-            if p.screen().contents().contains("Synthetic history marker") && codex_checkpoint_prompt(p.screen()) {break;}
+            if p.screen().contents().contains(marker) && (!fresh || p.screen().contents().contains("Offline fixture reply")) && codex_checkpoint_prompt(p.screen()) {break;}
             if Instant::now()>=deadline {
                 bail!("Restored client did not load the original saved turn: {:?}", p.screen().contents());
             }
