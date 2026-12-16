@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.12.0-rc.6 - Preview
+
+- A new Codex chat can be reopened after a host upgrade or Ctrl+C exit when MAID can verify its writer process, saved thread and project. The running host must already contain this fix.
+- Limit recovery warnings to the target build and preserve an audit record for resolved failures.
+- Retry release metadata downloads up to three times, including the checksum file.
+
 ## v0.12.0-rc.5 - Preview
 
 - Initialize an empty role with set_role. Named windows in the same project can exchange ordinary messages before resuming a saved chat. Workflow dispatch still requires verified identities.
