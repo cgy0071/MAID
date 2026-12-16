@@ -19,6 +19,24 @@ fn message_role_requires_one_contact(){
     assert!(recipient(&json!([]),"draw").is_err());
 }
 
+fn message_file_text(s:&str)->Result<&str>{
+    let s=s.strip_prefix('\u{feff}').unwrap_or(s);
+    let line=s.strip_suffix("\r\n").or_else(||s.strip_suffix('\n')).unwrap_or(s);
+    ensure!(!line.trim().is_empty() && !line.chars().any(char::is_control),
+        "Use one non-empty line of text in --body-file");
+    Ok(line)
+}
+
+#[test]
+fn message_file_accepts_windows_utf8_without_submitting_extra_lines(){
+    for s in ["已就绪","\u{feff}已就绪\r\n","已就绪\n"] {
+        assert_eq!(message_file_text(s).unwrap(),"已就绪");
+    }
+    for s in ["\u{feff}\r\n","one\r\ntwo\r\n","one\n\n","one\x1b"] {
+        assert!(message_file_text(s).is_err());
+    }
+}
+
 pub(crate) fn msg(mut args:Vec<String>)->Result<()>{
     const HELP:&str="maid msg contacts\nmaid msg send ROLE --key KEY (--body TEXT | --body-file UTF8_FILE) [--wait SECONDS]\nmaid msg lookup KEY [--wait SECONDS]\nmaid msg setup-agy (register or update the user-level maid_receipts MCP server)";
     if args.is_empty() || matches!(args[0].as_str(),"--help"|"-h"){println!("{HELP}");return Ok(())}
@@ -49,7 +67,7 @@ pub(crate) fn msg(mut args:Vec<String>)->Result<()>{
                     let mut s=String::new();
                     std::fs::File::open(val)?.take(65537).read_to_string(&mut s)?;
                     ensure!(s.len()<=65536,"Message file too large");
-                    s.trim_start_matches('\u{feff}').to_owned()
+                    message_file_text(&s)?.to_owned()
                 },
                 _=>bail!("{HELP}"),
             };
@@ -802,17 +820,25 @@ mod tests{
 
     #[test]
     fn message_delivered_without_receipt()->Result<()>{
-        let(mut h,a,b)=fixture("msg-delivery")?;
+        check_message_delivery("msg-delivery",false)
+    }
+    #[test]
+    fn fresh_pair_delivers_once_after_input_release()->Result<()>{
+        check_message_delivery("msg-new-pair",true)
+    }
+    fn check_message_delivery(name:&str,fresh_target:bool)->Result<()>{
+        let(mut h,a,b)=fixture(name)?;
         let src=a["session_id"].as_str().unwrap();
         h.entries.get_mut(src).unwrap().history=None;
-        let to=recipient(&call(&mut h,&a,json!({"op":"contacts"}))?,"draw")?;
-        assert_eq!(to,b);
         let dst=b["session_id"].as_str().unwrap();
+        if fresh_target {h.entries.get_mut(dst).unwrap().history=None;}
+        let to=recipient(&call(&mut h,&a,json!({"op":"contacts"}))?,"draw")?;
+        if fresh_target {assert_eq!(to["scope"],"window_message");}else{assert_eq!(to,b);}
         let entry=h.entries.get_mut(dst).unwrap();
         entry.info.policy=Policy::Automatic;
         let parser=entry.session.parser.clone();
         h.op(3,json!({"op":"acquire","id":dst}))?;
-        let q=json!({"op":"message","key":"update","to":b,"body":"integration check"});
+        let q=json!({"op":"message","key":"update","to":to,"body":"integration check"});
         let row=call(&mut h,&a,q.clone())?;
         assert_eq!(row["reason"],"input_held");
         assert!(row["checked_at"].is_number());
@@ -820,8 +846,11 @@ mod tests{
         h.op(3,json!({"op":"release","id":dst}))?;
         for _ in 0..100{
             h.pump()?;
-            if call(&mut h,&a,json!({"op":"lookup","key":"update"}))?["status"]=="delivered"{
+            let current=call(&mut h,&a,json!({"op":"lookup","key":"update"}))?;
+            assert_eq!(current["id"],row["id"]);
+            if current["status"]=="delivered"{
                 assert_eq!(call(&mut h,&a,q)?["id"],row["id"]);
+                assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,1);
                 return Ok(())
             }
             std::thread::sleep(Duration::from_millis(50));

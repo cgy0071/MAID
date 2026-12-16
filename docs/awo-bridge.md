@@ -72,6 +72,14 @@ result = host.message("design-m03-01", target["identity"], "Please review the M0
 status = host.lookup("design-m03-01")
 ```
 
+To send a Chinese check-in from Windows PowerShell, save a single line in a UTF-8 file. MAID accepts an optional BOM and one final LF or CRLF. Embedded line breaks are rejected. Use a unique key per message and check that same key if the wait expires.
+
+```powershell
+maid msg contacts
+maid msg send Planner --key check-in-53 --body-file check-in.txt --wait 10
+maid msg lookup check-in-53
+```
+
 The wire request is `{"op":"message","key":"design-m03-01","to":{},"body":"Please review M03."}`. Replace the empty object with the selected identity. Reuse the key only for an identical retry. Send printable single-line text. The 16000-byte limit includes the sender label. Delivered means terminal submission completed. No report is expected.
 
 Same-project contacts are visible by default. To enable one cross-project pair, put `[["session-id-A","session-id-B"]]` in `message-contacts.json` inside the host state directory. Each party can get its own session_id with `{"op":"caller"}`. This allows messages in either direction. Removing the pair invalidates pending cross-project messages before submission. Workflow tasks remain project-local.
