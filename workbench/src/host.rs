@@ -223,8 +223,10 @@ fn snapshot_at(parser:&mut vt100::Parser, requested:usize, generation:u64)->Snap
     parser.set_scrollback(requested.min(max_scroll));
     let screen=parser.screen();
     let (rows,cols)=screen.size();
+    let mut data=screen.contents_formatted();
+    if drag_capable(screen){data.extend(screen.input_mode_formatted());}
     let snapshot=Snapshot{
-        data:screen.contents_formatted(),rows,cols,scroll:screen.scrollback(),generation,
+        data,rows,cols,scroll:screen.scrollback(),generation,
         cursor_position:Some(screen.cursor_position()),hide_cursor:screen.hide_cursor(),
         alternate_screen:screen.alternate_screen(),
         mouse_mode:screen.mouse_protocol_mode()!=vt100::MouseProtocolMode::None,
@@ -232,6 +234,31 @@ fn snapshot_at(parser:&mut vt100::Parser, requested:usize, generation:u64)->Snap
     };
     parser.set_scrollback(0);
     snapshot
+}
+
+// Mouse reporting alone does not imply clipboard support.
+pub fn native_selector(kind:&str)->Option<&'static str>{
+    match kind {
+        "codex"=>Some("Codex select"),
+        "claude"=>Some("Claude select"),
+        _=>None,
+    }
+}
+pub fn drag_capable(screen:&vt100::Screen)->bool{
+    matches!(screen.mouse_protocol_mode(),vt100::MouseProtocolMode::ButtonMotion|vt100::MouseProtocolMode::AnyMotion)
+        && screen.mouse_protocol_encoding()==vt100::MouseProtocolEncoding::Sgr
+}
+
+fn pointer_bytes(screen:&vt100::Screen,size:(u16,u16),pos:(u16,u16),phase:&str)->Result<Vec<u8>>{
+    ensure!(drag_capable(screen) && screen.size()==size,"Client mouse mode or size changed");
+    let (row,col)=pos;
+    ensure!(row<size.0 && col<size.1,"Pointer outside terminal");
+    let (button,end)=match phase{
+        "down"=>(0,'M'),"move"=>(32,'M'),"up"=>(0,'m'),
+        "older"=>(64,'M'),"newer"=>(65,'M'),
+        _=>anyhow::bail!("Invalid pointer event")
+    };
+    Ok(format!("\x1b[<{button};{};{}{end}",col+1,row+1).into_bytes())
 }
 
 fn wheel_bytes(screen:&vt100::Screen,row:u16,col:u16,up:bool)->Result<Vec<u8>>{
@@ -1185,7 +1212,12 @@ impl Hub{
  ensure!(self.entries[dst].info.policy!=Policy::Disabled,"Receiving is disabled in this window. Nothing queued.");
  ensure!(!self.entries[src].quit.in_progress() && !self.entries[dst].quit.in_progress(),
      "A conversation is saving for the upgrade. Task was not queued.");
- let body=v["body"].as_str().context("Missing task")?;ensure!(!body.trim().is_empty() && body.len()<=16000 && !body.chars().any(char::is_control),"Invalid task text");
+ let body=v["body"].as_str().context("Missing task")?;ensure!(!body.trim().is_empty() && body.len()<=16000,"Invalid task text");
+ let target=&self.entries[dst];
+ let multiline=body.contains('\n');
+ let can_paste=multiline && target.info.kind!="shell" &&
+    target.session.parser.lock().is_ok_and(|p|p.screen().bracketed_paste());
+ crate::session::validate_message(body,can_paste)?;
  let db=self.db()?;let task:String=db.query_row("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,mode) VALUES(lower(hex(randomblob(16))),?1,?2,?3,?4,?5) RETURNING task_id",rusqlite::params![src,dst,body,mode!="message" && v["auto"].as_bool().unwrap_or(false),mode],|r|r.get(0))?;
  if let Err(error)=self.pump(){eprintln!("Task queue: {error}");}
  Ok(json!(task))}
@@ -1306,6 +1338,15 @@ impl Hub{
  "snapshot"=>{let mut p=e.session.parser.lock().map_err(|_|anyhow!(TERMINAL_UNAVAILABLE))?;
  ensure!(!p.screen().updating(),"Frame in progress");
  let s=snapshot_at(&mut p,v["scroll"].as_u64().unwrap_or(0).min(4000) as usize,e.session.generation.load(Ordering::Relaxed));Ok(json!(s))}
+ "pointer"=>{
+    ensure!(e.writer==Some(conn),"Read only");
+    ensure!(native_selector(&e.info.kind).is_some() && e.session.alive() && !e.session.submitting(),"Client unavailable");
+    let size=serde_json::from_value(v["size"].clone())?;
+    let pos=serde_json::from_value(v["pos"].clone())?;
+    let parser=e.session.parser.lock().map_err(|_|anyhow!(TERMINAL_UNAVAILABLE))?;
+    let bytes=pointer_bytes(parser.screen(),size,pos,v["phase"].as_str().unwrap_or(""))?;
+    e.quit.touched=true;
+    e.session.input(&bytes)?;Ok(Value::Null)}
  "wheel"=>{
     ensure!(e.writer==Some(conn),"Read only");
     ensure!(e.session.alive() && !e.session.submitting(),"Terminal unavailable for navigation");
@@ -1322,6 +1363,18 @@ impl Hub{
     ensure!(!e.session.submitting() && e.delivery.is_none(),"A queued task is submitting. Try typing again shortly.");
     e.writer=Some(conn);Ok(Value::Null)}
  "release"=>{ensure!(e.writer==Some(conn),"No input lease");e.writer=None;Ok(Value::Null)}
+ "paste"=>{
+    ensure!(e.writer==Some(conn),"Read only");
+    ensure!(e.session.alive() && !e.session.submitting(),"Client unavailable");
+    let text=v["text"].as_str().context("Missing paste")?;
+    ensure!(text.len()<=65536,"Paste too long. Nothing sent.");
+    let parser=e.session.parser.lock().map_err(|_|anyhow!(TERMINAL_UNAVAILABLE))?;
+    let bytes=crate::session::prompt_frame(text,e.info.kind!="shell" && !e.info.kind.starts_with("recovery-") && parser.screen().bracketed_paste())?;
+    e.session.input(&bytes)?;
+    e.grant=None;
+    e.quit.touched=true;
+    e.interrupt=None;
+    Ok(Value::Null)}
  "input"=>{
     ensure!(e.writer==Some(conn),"Read only");
     let b:Vec<u8>=serde_json::from_value(v["bytes"].clone())?;
@@ -1498,7 +1551,7 @@ impl Host{
     let op=v["op"].as_str().unwrap_or_default();
     let timeout=match op{
         "resize"|"fit-view"|"release-view"=>350,
-        "acquire"|"release"|"input"|"wheel"=>750,
+        "acquire"|"release"|"input"|"paste"|"wheel"|"pointer"=>750,
         "create"|"resume"|"close"|"restart-client"=>5000,
         _=>2000,
     };
@@ -1557,9 +1610,17 @@ impl Host{
  pub fn resume_selected(&self,cwd:&Path,key:&crate::history::Key,rows:u16,cols:u16,manual_native:bool)->Result<Info>{ensure!(!self.skew,SKEW_NOTE);Ok(serde_json::from_value(self.rpc(json!({"op":"resume","manual_native":manual_native,"color":std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"history":key,"rows":rows,"cols":cols}))?)?)}
  pub fn acquire(&self,id:&str)->Result<()>{self.rpc(json!({"op":"acquire","id":id}))?;Ok(())}
  pub fn release(&self,id:&str)->Result<()>{self.rpc(json!({"op":"release","id":id}))?;Ok(())}
+ pub fn paste(&self,id:&str,text:&str)->Result<()>{
+    ensure!(!self.skew,"Update the background host to paste multiple lines. Nothing sent.");
+    self.rpc(json!({"op":"paste","id":id,"text":text}))?;
+    Ok(())
+ }
  pub fn input(&self,id:&str,bytes:&[u8])->Result<()>{self.rpc(json!({"op":"input","id":id,"bytes":bytes}))?;Ok(())}
  /// Coordinates are zero-based within the child viewport. The host rechecks the
  /// lease and terminal mode when consuming the event.
+ pub fn pointer(&self,id:&str,size:(u16,u16),pos:(u16,u16),phase:&str)->Result<()>{
+    self.rpc(json!({"op":"pointer","id":id,"size":size,"pos":pos,"phase":phase}))?;Ok(())
+ }
  pub fn wheel(&self,id:&str,row:u16,col:u16,up:bool)->Result<()>{
     self.rpc(json!({"op":"wheel","id":id,"row":row,"col":col,"up":up}))?;Ok(())
  }
@@ -1952,6 +2013,22 @@ mod tests {
     assert!(!s.hide_cursor && !s.mouse_mode && !s.alternate_screen);
     let legacy:Snapshot=serde_json::from_value(json!({"data":[],"rows":3,"cols":12,"scroll":0,"generation":2}))?;
     assert_eq!((legacy.cursor_position,legacy.max_scroll),(None,None));
+    Ok(())
+ }
+ #[test]
+ fn native_drag_snapshot_and_encoding()->Result<()>{
+    let mut p=vt100::Parser::new(20,80,0);
+    p.process(b"\x1b[?1000h\x1b[?1006h");
+    assert!(!drag_capable(p.screen()));
+    p.process(b"\x1b[?1002h");
+    let mut front=vt100::Parser::new(20,80,0);
+    front.process(&snapshot_at(&mut p,0,1).data);
+    assert!(drag_capable(front.screen()));
+    for (phase,expected) in [("down","0;8;3M"),("move","32;8;3M"),("older","64;8;3M"),("newer","65;8;3M"),("up","0;8;3m")]{
+        assert_eq!(pointer_bytes(p.screen(),(20,80),(2,7),phase)?,format!("\x1b[<{expected}").as_bytes());
+    }
+    assert!(pointer_bytes(p.screen(),(20,80),(20,0),"down").is_err());
+    assert!(pointer_bytes(p.screen(),(20,70),(0,0),"down").is_err());
     Ok(())
  }
  #[test]

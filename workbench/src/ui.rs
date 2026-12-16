@@ -99,23 +99,28 @@ fn collect_paste(first:Event,pending:&mut Option<Event>,mut next:impl FnMut(Dura
     Ok(Event::Paste(text))
 }
 
+fn multiline_text(value:&str)->String{
+    value.replace("\r\n","\n").replace('\r',"\n").replace('\t',"    ")
+        .chars().filter(|&c|c=='\n'||!c.is_control()).collect()
+}
 fn paste_into_client(a:&mut App,value:&str)->Result<()>{
     ensure!(value.len()<=65536,"Paste too long. Nothing sent.");
     let i=a.window().context("No active conversation")?;
     let w=&a.wins[i];
     ensure!(a.typing && w.alive && !w.output_unavailable && w.external.is_none(),"Input unavailable");
-    // Legacy hosts do not report bracketed-paste negotiation. Never inject
-    // raw CR, LF, Tab or Escape into a shell or an interactive prompt.
-    let text=clean_message(&value.replace("\r\n","\n"));
+    let text=multiline_text(value);
     ensure!(text.len()<=65536,"Paste too long. Nothing sent.");
-    if !text.is_empty(){a.host.input(&w.id,text.as_bytes())?;a.scroll_to_live();}
+    if text.contains('\n'){
+        a.host.paste(&w.id,&text)?;
+        a.scroll_to_live();
+    }else if !text.is_empty(){a.host.input(&w.id,text.as_bytes())?;a.scroll_to_live();}
     Ok(())
 }
 fn paste_draft(a:&mut App,value:&str){
     if a.save_focus{return}
     let Some((text,field))=text_field(&mut a.page) else{return};
     let value=match field {
-        0=>clean_message(&value.replace("\r\n","\n")),
+        0=>multiline_text(value),
         4=>value.trim_end_matches(['\r','\n']).to_owned(),
         _=>clean_message(&value.replace("\r\n","\n")),
     };
@@ -142,7 +147,7 @@ fn draft_key(a:&mut App,k:KeyEvent)->bool {
         K::Char(c) if !c.is_control() && !k.modifiers.intersects(Mod::CONTROL|Mod::ALT)=>{
             paste_draft(a,c.encode_utf8(&mut [0;4]));return true
         }
-        K::Enter if k.modifiers.contains(Mod::CONTROL) && field!=4=>{paste_draft(a," ");return true}
+        K::Enter if k.modifiers.contains(Mod::CONTROL) && field!=4=>{paste_draft(a,if field==0{"\n"}else{" "});return true}
         _=>return false,
     };
     true
@@ -610,7 +615,7 @@ fn draw(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     result
 }
 fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
-    a.picker_area=Rect::default();a.viewport=Rect::default();a.project_area=Rect::default();
+    a.layout.text_area=Rect::default();a.picker_area=Rect::default();a.viewport=Rect::default();a.project_area=Rect::default();
     if let Page::ConfirmX(_, _, target) = &a.page {
         let back = target.return_page();
         let modal=std::mem::replace(&mut a.page,back);
@@ -801,6 +806,10 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         inside.height-=1;
         f.render_widget(Paragraph::new(a.note.as_str()).style(themed(a.color,Color::Yellow)),Rect::new(inside.x,inside.y+inside.height,inside.width,1));
     }
+    if matches!(a.page,Page::Skills(..)|Page::Reply(..)|Page::Help(..)|Page::Center(..)|Page::Changes(..)|
+        Page::Setup(..)|Page::New(..)|Page::Send(..)|Page::Edit(..)|Page::Transfer(..)|Page::TransferNew(..)|Page::SecPath(..)){
+        a.layout.text_area=inside;
+    }
     if let Page::Changes(v)=&mut a.page{v.draw(f,inside,foot,a.color,&a.note,&mut a.buttons);return (inner,shown)}
     if matches!(a.page,Page::Center(_)){center::draw(f,a,inside,foot);return (inner,shown)}
     if forms::render(f,a,inside){
@@ -864,7 +873,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     match &a.page{
         Page::Skills(..)=>{},
         Page::Reply(body,..)=>text.push(body.clone()),
-        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or managed chat: Alt+K file management skill. Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. V reads saved messages; L pins them. Enter resumes. Tab switches lists. R refreshes both lists.","Ctrl+C goes to the client. If it exits, Restart resumes a linked chat. New chat keeps role fields only. Type exit after using the shell.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: Message sends text only. Task requests a receipt. Task + return also shows the reply in the source chat.","Send task sends work to another chat. Edit role changes the role, task and notes. Move role transfers them to another chat. Stop waiting ends the receipt wait without stopping the client.","Receiving: Automatic waits for an empty, idle Codex or AGY prompt. Other clients require Allow limited. Manual holds messages. Disabled rejects new messages.","Drag the divider to resize the sidebar.","Copy across screens: hold the left button and scroll or drag to an edge. Release and press Ctrl+C.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Typing: Esc and shortcuts go to the client. Ctrl+] returns to read only, then Esc returns to Projects. Q quits from home."].map(String::from));},
+        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or managed chat: Alt+K file management skill. Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. V reads saved messages; L pins them. Enter resumes. Tab switches lists. R refreshes both lists.","Ctrl+C goes to the client. If it exits, Restart resumes a linked chat. New chat keeps role fields only. Type exit after using the shell.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: Message sends text only. Task requests a receipt. Task + return also shows the reply in the source chat.","Send task sends work to another chat. Edit role changes the role, task and notes. Move role transfers them to another chat. Stop waiting ends the receipt wait without stopping the client.","Receiving: Automatic waits for an empty, idle Codex or AGY prompt. Other clients require Allow limited. Manual holds messages. Disabled rejects new messages.","Drag the divider to resize the sidebar.","Typing: Codex and Claude handle dragging when supported. For AGY and other clients, drag and press Ctrl+C. Alt+drag uses MAID selection. In guides and panels, drag plain text and press Ctrl+C.","Copy across screens: hold the left button and scroll or drag to an edge. Release and press Ctrl+C.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Typing: Esc and shortcuts go to the client. Ctrl+] returns to read only, then Esc returns to Projects. Q quits from home."].map(String::from));},
         Page::SecBrowse(..)|Page::Folder(..)=>unreachable!(),
 
         Page::Send(..)|Page::New(..)|Page::Setup(..)|Page::Edit(..)|Page::Transfer(..)|Page::TransferNew(..)|Page::SecPath(..)|Page::Changes(_)|Page::Center(_)|Page::Reopen(..)=>unreachable!(),
@@ -1086,6 +1095,13 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         footer(f,foot,&[("R","Recheck"),("PgUp/Dn",mode),("A","History"),("Enter",enter),("Esc","Back")],a.color);
     }
     else if screen && !full && notice.is_some(){f.render_widget(Paragraph::new(notice.unwrap()).style(themed(a.color,Color::Yellow)),foot);}
+    else if full && workspace::native_drag(a) && notice.is_none(){
+        let label=a.window().and_then(|i|crate::host::native_selector(&a.wins[i].kind)).unwrap_or("Select");
+        footer(f,foot,&[("Ctrl+]","Read only"),("Drag",label),("Alt+Drag","MAID copy")],a.color);
+    }
+    else if full && a.typing && notice.is_none() && a.window().is_some_and(|i|matches!(a.wins[i].kind.as_str(),"agy"|"claude"|"codex")){
+        footer(f,foot,&[("Ctrl+]","Read only"),("Drag","Select"),("Ctrl+C","Copy selection")],a.color);
+    }
     else if full { conversation_footer(f,foot,a.typing,writable,notice,a.color); }
     else if matches!(a.page,Page::Home) { footer(f,foot,tree_actions(a),a.color); }
     else { footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,writable),a.color); }
@@ -3643,7 +3659,7 @@ mod tests{
         let mut a=test_app();
         a.page=Page::Send("source".into(),"dest".into(),String::new(),1);
         paste_draft(&mut a,&text);
-        assert!(matches!(&a.page,Page::Send(_,_,msg,1) if msg=="首   尾 "));
+        assert!(matches!(&a.page,Page::Send(_,_,msg,1) if msg=="首\n\n    尾\n"));
         assert_eq!(collect_paste(enter.clone(),&mut None,|_|Ok(None))?,enter);
         Ok(())
     }
@@ -3697,6 +3713,52 @@ mod tests{
         assert!(term.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>().contains("TAIL"));
         key(&mut a,KeyEvent::new(K::Esc,Mod::NONE),db,10).unwrap();
         assert!(matches!(a.page,Page::Home));
+    }
+    #[test]
+    fn native_mouse_requires_supported_client_input_and_matching_geometry(){
+        let mut a=test_app();
+        a.viewport=Rect::new(40,3,60,16);
+        let mut p=vt100::Parser::new(16,60,0);
+        p.process(b"\x1b[?1003;1006h");
+        a.wins[0].screen=Some(p);
+        a.wins[0].mouse_mode=true;
+        a.wins[0].kind="codex".into();
+        a.page=Page::Conversation;
+        assert!(!workspace::native_drag(&a));
+        a.typing=true;
+        assert!(workspace::native_drag(&a));
+        a.wins[0].kind="agy".into();
+        assert!(!workspace::native_drag(&a));
+        a.wins[0].kind="claude".into();
+        assert!(workspace::native_drag(&a));
+        a.wins[0].screen.as_mut().unwrap().process(b"\x1b[?1003l");
+        assert!(!workspace::native_drag(&a));
+        a.wins[0].screen.as_mut().unwrap().process(b"\x1b[?1002h");
+        assert!(workspace::native_drag(&a));
+        a.viewport.width-=1;
+        assert!(!workspace::native_drag(&a));
+        a.viewport.width+=1;
+        a.scroll=1;
+        assert!(!workspace::native_drag(&a));
+        a.scroll=0;
+        a.wins[0].kind="shell".into();
+        assert!(!workspace::native_drag(&a));
+    }
+    #[test]fn plain_panel_drag_does_not_steal_skill_toggle(){
+        use event::MouseButton::Left;
+        use MouseEventKind::{Down,Drag,Up};
+        let mut a=test_app();
+        a.page=Page::Skills("sample".into(),String::new(),serde_json::json!({"active":true}),0);
+        let mut t=Terminal::new(TestBackend::new(80,24)).unwrap();
+        t.draw(|f|{draw(f,&mut a);}).unwrap();
+        let r=a.buttons.iter().find(|(_,hit)|*hit==Click::SkillToggle).unwrap().0;
+        let mouse=|kind,column,row|Event::Mouse(event::MouseEvent{kind,column,row,modifiers:Mod::NONE});
+        assert!(!workspace::select_text(&mut a,&mouse(Down(Left),r.x,r.y)));
+        for e in [mouse(Down(Left),r.x,r.y+1),mouse(Drag(Left),r.x+5,r.y+1),mouse(Up(Left),r.x+5,r.y+1)]{
+            assert!(workspace::select_text(&mut a,&e));
+            t.draw(|f|{draw(f,&mut a);workspace::draw_selection(f,&mut a);}).unwrap();
+        }
+        assert!(workspace::select_text(&mut a,&Event::Key(KeyEvent::new(K::Esc,Mod::NONE))));
     }
     #[test]fn click_requests_input_but_drag_and_keyboard_focus_do_not(){
         use event::MouseButton::Left;

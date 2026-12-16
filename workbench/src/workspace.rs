@@ -5,6 +5,8 @@ use rusqlite::Connection;
 #[derive(Default)]
 pub(super) struct Layout {
     selection: Option<Selection>,
+    pointer: Option<Pointer>,
+    pub text_area:Rect,
     pub pinned: Option<String>,
     pub area: Rect,
     pub pane: Option<vt100::Parser>,
@@ -43,8 +45,16 @@ impl Selection {
         }
     }
     fn range(&self)->((i32,u16),(i32,u16)){
-        let a=(i32::from(self.anchor.0),self.anchor.1);
-        let b=(i32::from(self.end.0)+self.track.top,self.end.1);
+        let point=|(y,x):Point,offset:i32|{
+            let y=i32::from(y);
+            match self.track.body {
+                Some((lo,_)) if y<lo=>(lo+offset,self.bounds.x),
+                Some((_,hi)) if y>hi=>(hi+offset,self.bounds.right()-1),
+                _=>(y+offset,x),
+            }
+        };
+        let a=point(self.anchor,0);
+        let b=point(self.end,self.track.top);
         (a.min(b),a.max(b))
     }
     fn span(&self, row:i32) -> std::ops::Range<u16> {
@@ -57,6 +67,7 @@ impl Selection {
     }
     fn symbol(&self,row:i32,x:u16)->Option<&str>{
         if let Some(line)=self.track.lines.get(&row){return Some(&line[usize::from(x-self.bounds.x)])}
+        if self.track.body.is_some(){return None}
         let y=u16::try_from(row).ok()?;
         self.frozen.as_ref().filter(|b|b.area.contains((x,y).into())).map(|b|b[(x,y)].symbol())
     }
@@ -79,29 +90,46 @@ impl Selection {
     fn capture(&mut self,image:ratatui::buffer::Buffer,offset:i32){
         let rows:Vec<Vec<String>>=(self.area.y..self.area.bottom()).map(|y|
             (self.bounds.x..self.bounds.right()).map(|x|image[(x,y)].symbol().to_owned()).collect()).collect();
-        let mut fixed=vec![false;rows.len()];
         if let Some(prev)=self.track.offset{
             let mut delta=prev-offset;
-            // Alternate-screen programs scroll their own content. Ignore stationary headers and footers.
             if delta==0 {
                 let Some(down)=self.track.client else{return};
-                let n=rows.len() as i32;
-                let score=|d:i32|rows.iter().enumerate().filter(|(i,row)|{
-                    let at=self.track.top+i32::from(self.area.y)+*i as i32;
-                    self.track.lines.get(&(at+d))==Some(*row) && self.track.lines.get(&at)!=Some(*row)
-                        && row.iter().any(|s|!s.trim().is_empty())
+                // Compare physical frames. The stitched document no longer has
+                // the fixed UI at the previous frame's screen coordinates.
+                let Some(old)=self.frozen.as_ref() else{return};
+                let n=rows.len();
+                let same=|i:usize,j:usize|rows[i].iter().enumerate().all(|(x,c)|
+                    old[(self.bounds.x+x as u16,self.area.y+j as u16)].symbol()==c);
+                let moving:Vec<_>=(0..n).filter(|&i|!same(i,i) &&
+                    rows[i].iter().any(|s|!s.trim().is_empty())).collect();
+                let score=|d:i32|moving.iter().filter(|&&i|{
+                    let j=(i as i32+d) as usize;
+                    j<n && same(i,j)
                 }).count();
-                delta=(1..n).map(|i|if down{i}else{-i}).max_by_key(|d|score(*d)).unwrap_or(0);
-                if score(delta)<2{return}
-                let base=self.track.top+i32::from(self.area.y);
-                for i in (0..rows.len()).rev(){
-                    if self.track.lines.get(&(base+i as i32))!=Some(&rows[i]){break}
-                    fixed[i]=true;
+                let Some((votes,d))=(1..n as i32).map(|k|{
+                    let d=if down{k}else{-k};
+                    (score(d),d)
+                }).max_by_key(|&(votes,d)|(votes,std::cmp::Reverse(d.abs()))) else{return};
+                if votes<2{return}
+                delta=d;
+                let mut matches=moving.into_iter().filter(|&i|{
+                    let j=(i as i32+d) as usize;
+                    j<n && same(i,j)
+                });
+                let first=matches.next().unwrap();
+                let last=matches.next_back().unwrap();
+                let lo=first.min((first as i32+d) as usize);
+                let hi=last.max((last as i32+d) as usize)+1;
+                // A stationary nonblank row beyond the overlap identifies
+                // pinned controls even if a counter below them is changing.
+                let fixed=|i:usize|same(i,i) && rows[i].iter().any(|s|!s.trim().is_empty());
+                let start=(0..lo).rev().find(|&i|fixed(i)).map_or(0,|i|i+1);
+                let end=(hi..n).find(|&i|fixed(i)).unwrap_or(n);
+                let base=i32::from(self.area.y);
+                if self.track.body.is_none(){
+                    self.track.lines.retain(|&y,_|y>=base+start as i32 && y<base+end as i32);
                 }
-                for i in 0..rows.len(){
-                    if self.track.lines.get(&(base+i as i32))!=Some(&rows[i]){break}
-                    fixed[i]=true;
-                }
+                self.track.body=Some((base+start as i32,base+end as i32-1));
             }
             self.track.top+=delta;
             self.track.client=None;
@@ -109,8 +137,8 @@ impl Selection {
         self.track.offset=Some(offset);
         for (i,line) in rows.into_iter().enumerate(){
             let at=self.track.top+i32::from(self.area.y)+i as i32;
-            if fixed[i] && self.track.lines.contains_key(&at){continue}
-            self.track.lines.insert(at,line);
+            if self.track.body.is_some_and(|(lo,hi)|!(lo..=hi).contains(&(at-self.track.top))){continue}
+            self.track.lines.entry(at).or_insert(line);
         }
         self.frozen=Some(image);
     }
@@ -119,6 +147,7 @@ impl Selection {
 #[derive(Default)]
 struct Track{
     top:i32,
+    body:Option<(i32,i32)>,
     offset:Option<i32>,
     lines:std::collections::BTreeMap<i32,Vec<String>>,
     client:Option<bool>,
@@ -145,11 +174,80 @@ fn step(a:&mut App,down:bool){
     }
 }
 
+struct Pointer { id:String, area:Rect, pos:Point }
+impl Pointer {
+    fn send(&self,a:&App,phase:&str)->Result<()> {
+        a.host.pointer(&self.id,(self.area.height,self.area.width),self.pos,phase)
+    }
+    fn local(&self,x:u16,y:u16)->Point{
+        (y.saturating_sub(self.area.y).min(self.area.height-1),
+         x.saturating_sub(self.area.x).min(self.area.width-1))
+    }
+}
+
+pub(super) fn native_drag(a:&App)->bool{
+    a.typing && matches!(a.page,Page::Conversation) && !a.viewport.is_empty()
+        && a.at_live_edge() && a.layout.find.is_none()
+        && a.window().and_then(|i|a.wins.get(i)).is_some_and(|w|{
+            crate::host::native_selector(&w.kind).is_some() && w.external.is_none() && w.alive && !w.output_unavailable &&
+            w.displayed_scroll==0 && w.mouse_mode && w.screen.as_ref().is_some_and(|p|{
+                p.screen().size()==(a.viewport.height,a.viewport.width) && crate::host::drag_capable(p.screen())
+            })
+        })
+}
+
+fn finish_pointer(a:&mut App){
+    if let Some(p)=a.layout.pointer.take(){
+        if let Err(e)=p.send(a,"up"){a.note=e.to_string();}
+    }
+}
+
+fn client_pointer(a:&mut App,input:&Event)->bool{
+    use event::MouseButton::Left;
+    use MouseEventKind::*;
+    let Event::Mouse(m)=input else{
+        if matches!(input,Event::Resize(..)|Event::Key(_)|Event::Paste(_)){finish_pointer(a)}
+        return false
+    };
+    if m.kind==Down(Left){
+        finish_pointer(a);
+        if !m.modifiers.is_empty() || !a.viewport.contains((m.column,m.row).into()) || !native_drag(a){return false}
+        a.layout.selection=None;
+        let p=Pointer{id:a.wins[a.window().unwrap()].id.clone(),area:a.viewport,pos:(m.row-a.viewport.y,m.column-a.viewport.x)};
+        match p.send(a,"down"){Ok(())=>a.layout.pointer=Some(p),Err(e)=>a.note=e.to_string()}
+        return true
+    }
+    let Some(mut p)=a.layout.pointer.take() else{return false};
+    if p.area!=a.viewport || !native_drag(a) || !a.window().is_some_and(|i|a.wins[i].id==p.id){
+        let _=p.send(a,"up");
+        return true
+    }
+    let phase=match m.kind{
+        Drag(Left)=>"move",Up(Left)=>"up",ScrollUp=>"older",ScrollDown=>"newer",
+        _=>{a.layout.pointer=Some(p);return true}
+    };
+    let pos=p.local(m.column,m.row);
+    let duplicate=phase=="move" && pos==p.pos;
+    p.pos=pos;
+    if !duplicate{
+        if let Err(e)=p.send(a,phase){
+            a.note=e.to_string();
+            if phase!="up"{let _=p.send(a,"up");}
+            return true
+        }
+    }
+    if phase!="up"{a.layout.pointer=Some(p);}
+    true
+}
+
 pub(super) fn stop_drag(a:&mut App){
+    finish_pointer(a);
     if let Some(s)=&mut a.layout.selection{s.track.edge=None;s.track.released=true;}
 }
 
 pub(super) fn tick(a:&mut App)->bool{
+    if a.layout.pointer.as_ref().is_some_and(|p|!native_drag(a) || p.area!=a.viewport ||
+        !a.window().is_some_and(|i|a.wins[i].id==p.id)){finish_pointer(a);}
     let Some((down,next))=a.layout.selection.as_ref().and_then(|s|s.track.edge) else{return false};
     if Instant::now()<next{return false}
     a.layout.selection.as_mut().unwrap().track.edge=Some((down,Instant::now()+Duration::from_millis(120)));
@@ -159,8 +257,17 @@ pub(super) fn tick(a:&mut App)->bool{
 pub(super) fn select_text(a:&mut App,input:&Event)->bool {
     use event::MouseButton::Left;
     use MouseEventKind::*;
-    let r=a.viewport;
+    if client_pointer(a,input){return true}
+    let local=!a.layout.text_area.is_empty();
+    let r=if local{a.layout.text_area}else{a.viewport};
     match input {
+        Event::Mouse(m) if local && m.kind==Down(Left) && r.contains((m.column,m.row).into())=>{
+            a.layout.selection=None;
+            if a.buttons.iter().any(|(rect,_)|rect.contains((m.column,m.row).into())){return false}
+            let anchor=(m.row,m.column);
+            a.layout.selection=Some(Selection{track:Track::default(),bounds:r,click:false,id:String::new(),area:r,anchor,end:anchor,frozen:None});
+            true
+        }
         Event::Mouse(m) if m.kind==Down(Left) && a.layout.find.is_none()
             && matches!(a.page,Page::Home|Page::Conversation) && r.contains((m.column,m.row).into())=>{
             let Some(w)=a.window().and_then(|i|a.wins.get(i)) else{return false};
@@ -169,6 +276,7 @@ pub(super) fn select_text(a:&mut App,input:&Event)->bool {
             true
         }
         Event::Mouse(m) if matches!(m.kind,ScrollUp|ScrollDown) && a.layout.selection.as_ref().is_some_and(|s|!s.track.released)=>{
+            if local{a.layout.selection=None;return false}
             step(a,m.kind==ScrollDown);
             true
         }
@@ -179,7 +287,7 @@ pub(super) fn select_text(a:&mut App,input:&Event)->bool {
             s.track.released=m.kind==Up(Left);
             if !s.track.released{s.click=false;}
             let edge=if m.row<=area.y{Some(false)}else if m.row>=area.bottom()-1{Some(true)}else{None};
-            if s.track.released || edge.is_none(){s.track.edge=None}
+            if local || s.track.released || edge.is_none(){s.track.edge=None}
             else if s.track.edge.map(|v|v.0)!=edge{s.track.edge=edge.map(|d|(d,Instant::now()+Duration::from_millis(250)))}
 
             if m.kind==Up(Left) && !s.active() {
@@ -226,13 +334,16 @@ pub(super) fn select_text(a:&mut App,input:&Event)->bool {
 
 pub(super) fn draw_selection(f:&mut Frame,a:&mut App){
     let Some(s)=&a.layout.selection else{return};
-    if a.viewport!=s.area || !matches!(a.page,Page::Home|Page::Conversation)
-        || !a.window().and_then(|i|a.wins.get(i)).is_some_and(|w|w.id==s.id){
+    let local=s.id.is_empty();
+    if (local && a.layout.text_area!=s.area) || (!local && (a.viewport!=s.area || !matches!(a.page,Page::Home|Page::Conversation)
+        || !a.window().and_then(|i|a.wins.get(i)).is_some_and(|w|w.id==s.id))){
         a.layout.selection=None;
         return
     }
-    let w=&a.wins[a.window().unwrap()];
-    let offset=if w.external.is_some(){a.scroll}else{w.displayed_scroll+a.pan.offset};
+    let offset=if local{0}else{
+        let w=&a.wins[a.window().unwrap()];
+        if w.external.is_some(){a.scroll}else{w.displayed_scroll+a.pan.offset}
+    };
     let s=a.layout.selection.as_mut().unwrap();
     // Capture once, on pointer down. A streaming reply must not move the text under the pointer.
     let b=f.buffer_mut();
@@ -247,7 +358,9 @@ pub(super) fn draw_selection(f:&mut Frame,a:&mut App){
     }
     let frozen=s.frozen.as_ref().unwrap();
     for y in s.area.y..s.area.bottom(){
-        let span=s.span(i32::from(y)+s.track.top);
+        let span=if s.track.body.is_some_and(|(lo,hi)|!(lo..=hi).contains(&i32::from(y))){
+            0..0
+        }else{s.span(i32::from(y)+s.track.top)};
         for x in s.area.x..s.area.right(){
             b[(x,y)].clone_from(&frozen[(x,y)]);
             if span.contains(&x){b[(x,y)].modifier.toggle(Modifier::REVERSED);}
@@ -257,7 +370,8 @@ pub(super) fn draw_selection(f:&mut Frame,a:&mut App){
         let r=f.area();
         let bar=Rect::new(r.x,r.bottom()-1,r.width,1);
         f.render_widget(ratatui::widgets::Clear,bar);
-        footer(f,bar,&[("Ctrl+C","Copy"),("Esc","Cancel"),("Drag+wheel","Extend")],a.color);
+        let hints=[("Ctrl+C","Copy"),("Esc","Cancel"),("Drag+wheel","Extend")];
+        footer(f,bar,&hints[..if local{2}else{3}],a.color);
     }
 }
 
@@ -273,6 +387,28 @@ fn fixed_client_footer_does_not_replace_scrolled_rows(){
         s.capture(b,0);
     }
     assert_eq!(s.text(),(0..7).map(|i|format!("row {i}")).collect::<Vec<_>>().join("\r\n"));
+}
+
+#[test]
+fn client_drag_skips_repainted_chrome_in_both_directions(){
+    let area=Rect::new(4,2,40,13);
+    for down in [true,false]{
+        let anchor=if down{(3,4)}else{(9,43)};
+        let mut s=Selection{track:Track::default(),bounds:area,click:false,id:String::new(),area,anchor,end:anchor,frozen:None};
+        for n in 0..=4{
+            let start=if down{3*n}else{12-3*n};
+            let mut b=ratatui::buffer::Buffer::empty(area);
+            b.set_string(4,2,"header",Style::default());
+            for i in 0..7{b.set_string(4,3+i,format!("line {}",start+i),Style::default());}
+            for (i,text) in ["Back to bottom","\u{2500}\u{2500}","\u{203a} Ask Codex to do anything","\u{2500}\u{2500}",&format!("usage {n}")].iter().enumerate(){
+                b.set_string(4,10+i as u16,*text,Style::default());
+            }
+            s.track.client=Some(down);
+            s.capture(b,0);
+        }
+        s.end=if down{(14,43)}else{(2,4)};
+        assert_eq!(s.text(),(0..19).map(|i|format!("line {i}")).collect::<Vec<_>>().join("\r\n"));
+    }
 }
 
 #[test]

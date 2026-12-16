@@ -36,6 +36,9 @@ fn write_submission(writer:&mut impl Write,parser:&Mutex<vt100::Parser>,generati
         let Ok(p)=parser.lock() else{return Submission::ScreenUnavailable};
         if crate::host::bridge::gate::observe(kind,p.screen())!=*obs{return Submission::ModelChanged}
     }
+    if bytes.contains(&b'\n') && (client.is_none() || !parser.lock().is_ok_and(|p|p.screen().bracketed_paste())){
+        return Submission::BlockedBeforeInput;
+    }
     if writer.write_all(bytes).and_then(|_|writer.flush()).is_err(){return Submission::TransportClosed}
     if let Some(kind)=client {
         // Burst-aware clients can interpret Enter in the text burst as a pasted
@@ -142,6 +145,9 @@ impl Session {
             receipt_overlay=Some(overlay);
         }
         if !fixture && kind=="codex" && vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
+            if std::env::var_os("MAID_CODEX_COPY_ON_SELECT").as_deref()==Some(std::ffi::OsStr::new("1")){
+                cmd.args(["-c","tui.copy_on_select=always"]);
+            }
             let image=serde_json::to_string(&std::env::current_exe()?.to_string_lossy())?;
             for setting in [format!("mcp_servers.maid_receipts.command={image}"),
                 r#"mcp_servers.maid_receipts.args=["--receipt-tool"]"#.into(),
@@ -330,12 +336,28 @@ fn quit_fixture() -> Result<()> {
 }
 
 // Respect the input mode negotiated by the child; do not include the submit key in the paste.
-fn prompt_frame(text:&str, bracketed:bool)->Result<Vec<u8>> {
-    ensure!(!text.chars().any(char::is_control), "Task text cannot include terminal controls");
+pub(crate) fn validate_message(text:&str,bracketed:bool)->Result<()>{
+    ensure!(!text.chars().any(|c|c.is_control() && c!='\n'),"Invalid control character");
+    ensure!(bracketed || !text.contains('\n'),"Multiline paste unavailable. Nothing sent. Wait for the client or use one line.");
+    Ok(())
+}
+pub(crate) fn prompt_frame(text:&str, bracketed:bool)->Result<Vec<u8>> {
+    validate_message(text,bracketed)?;
     if bracketed { Ok(format!("\x1b[200~{text}\x1b[201~").into_bytes()) }
     else { Ok(text.as_bytes().to_vec()) }
 }
 
+#[test]
+fn multiline_paste_never_sends_raw_enter(){
+    assert_eq!(prompt_frame("a\n\n  b\n",true).unwrap(),b"\x1b[200~a\n\n  b\n\x1b[201~");
+    for bad in ["a\rb","a\x1b[201~\nb","a\x03b"] {assert!(prompt_frame(bad,true).is_err());}
+    assert!(prompt_frame("a\nb",false).is_err());
+    let mut out=Vec::new();
+    let parser=Mutex::new(vt100::Parser::new(4,20,0));
+    let bytes=prompt_frame("a\nb",true).unwrap();
+    assert_eq!(write_submission(&mut out,&parser,&AtomicU64::new(0),&bytes,Some("codex"),None),Submission::BlockedBeforeInput);
+    assert!(out.is_empty());
+}
 #[test]
 fn task_input_respects_client_paste_mode() {
     let mut vt=vt100::Parser::new(4,20,0);
