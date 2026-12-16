@@ -1152,6 +1152,55 @@ mod tests{
     }
 
     #[test]
+    fn constrained_notice_survives_cancellation_and_host_restart_without_replay()->Result<()>{
+        let(mut h,a,b)=fixture("notice-restart")?;
+        let state=std::path::PathBuf::from(&h.state);
+        let file=state.join("window-tasks.sqlite3");
+        let db=Connection::open(&file)?;
+        init_task_ledger(&db)?;
+        h.db=Some(db);
+        let current=|w:&Value|identity(h.db().unwrap(),&h.entries[w["session_id"].as_str().unwrap()]);
+        let (a,b)=(current(&a)?,current(&b)?);
+        let id=a["session_id"].as_str().unwrap();
+        let parser=h.entries[id].session.parser.clone();
+        h.entries.get_mut(id).unwrap().writer=Some(1);
+        for event in ["reviewed","pending"]{
+            let mut req=request(&a,&b);
+            req["key"]=json!(event);
+            req["packet"]["task_id"]=json!(event);
+            let task=call(&mut h,&a,req)?;
+            h.db()?.execute("UPDATE tasks SET status='sent' WHERE task_id=?",[task["id"].as_str().unwrap()])?;
+            call(&mut h,&b,json!({"op":"report","delivery":task["id"],"report":{"summary":"ok","paths":["drawing"],"issues":[],"checks":"ok"}}))?;
+            parser.lock().unwrap().process("\x1b[2J\x1b[H>\r\n? for shortcuts    auto · Gemini 4 Neon · medium".as_bytes());
+            let notice=json!({"op":"notify","task":event,"event":event,"lead":a,
+                "constraint":{"models":["Gemini 4 Neon"],"reasoning":"medium"}});
+            assert_eq!(call(&mut h,&a,notice.clone())?["reason"],"input_held");
+            let mut changed=notice.clone();
+            changed.as_object_mut().unwrap().remove("constraint");
+            assert!(call(&mut h,&a,changed).is_err());
+            if event=="reviewed"{
+                let dismiss=json!({"op":"dismiss_notice","task":event,"event":event,"lead":a});
+                assert_eq!(call(&mut h,&a,dismiss)?["status"],"cancelled");
+            }
+            assert_eq!(call(&mut h,&a,notice)?["status"],if event=="reviewed"{"cancelled"}else{"queued"});
+        }
+        drop(h);
+        let mut server=crate::host::tests::fixture(&state,false);
+        let host=crate::host::tests::ready(&state);
+        host.stop_if_idle()?;
+        assert!(server.wait()?.success());
+        let db=Connection::open(file)?;
+        for (key,status,reason) in [("reviewed","cancelled","already_reviewed"),("pending","failed","host_restarted")]{
+            let count:i64=db.query_row("SELECT count(*) FROM bridge b JOIN tasks t ON b.delivery=t.task_id
+                WHERE b.external_key=? AND b.notice=1 AND t.status=? AND t.failure_reason=? AND t.delivery_started=0",
+                params![key,status,reason],|r|r.get(0))?;
+            assert_eq!(count,1);
+        }
+        assert_eq!(db.query_row("SELECT count(*) FROM bridge_reports",[],|r|r.get::<_,i64>(0))?,2);
+        Ok(())
+    }
+
+    #[test]
     fn reviewer_notice_rechecks_model_before_consuming_grant()->Result<()>{
         let (mut h,a,b)=fixture("notice-model")?;
         let task=call(&mut h,&a,request(&a,&b))?;

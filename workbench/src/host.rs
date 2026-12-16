@@ -2784,7 +2784,7 @@ mod tests {
     Ok(())
  }
  #[test] fn serve_fixture(){if let Some(p)=std::env::var_os("MAID_TEST_PIPE_STATE"){serve(Path::new(&p)).unwrap();}}
- fn fixture(state:&Path,old:bool)->std::process::Child{
+ pub(super) fn fixture(state:&Path,old:bool)->std::process::Child{
     let mut cmd=std::process::Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact","host::tests::serve_fixture","--nocapture"]).env("MAID_TEST_PIPE_STATE",state).env("MAID_SHORT_IDLE_FIXTURE","1");
     if old{cmd.env("MAID_LEGACY_FIXTURE","1");}
@@ -2807,7 +2807,7 @@ mod tests {
         .env("MAID_LEGACY_FIXTURE","1").env("MAID_OLD_PROTOCOL_FIXTURE","1")
         .env("MAID_COMPATIBLE_LEGACY_FIXTURE","1").spawn().unwrap()
  }
- fn ready(state:&Path)->Host{let deadline=std::time::Instant::now()+Duration::from_secs(5);
+ pub(super) fn ready(state:&Path)->Host{let deadline=std::time::Instant::now()+Duration::from_secs(5);
     loop{if let Ok(f)=pipe::Client::open(&pipe::name(state).unwrap()){return Host::negotiated(f).unwrap()}
     assert!(std::time::Instant::now()<deadline);thread::sleep(Duration::from_millis(15));}}
  #[test]
