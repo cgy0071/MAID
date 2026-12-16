@@ -727,7 +727,18 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             let count=a.envelopes.iter().filter(|t|center::unread(a,t) && match n{Node::Secretary=>true,Node::Window(i)=>t["from"]==a.wins[i].id,_=>false}).count();
             let (prefix,name,role,c)=match n {
                 Node::AddProject=>("","+ Add project","",Color::White),
-                Node::Secretary=>("", "Secretary", a.wins.iter().rfind(|w|w.secretary && w.alive).map_or("", |w|w.role.as_str()),Color::Cyan),
+                Node::Secretary=>{
+                    let current=a.wins.iter().rfind(|w|w.secretary && w.alive);
+                    let (icon,color)=match current.map(|w|center::status(a,w)){
+                        Some("Working"|"Running"|"running")=>("\u{25cf} ",Color::Green),
+                        Some("Idle")=>("\u{25cb} ",Color::Cyan),
+                        Some("Error")=>("! ",Color::Red),
+                        Some("Occupied"|"Approval"|"Needs input")=>("! ",Color::Yellow),
+                        Some(_)=>("? ",Color::Yellow),
+                        None=>("- ",Color::DarkGray),
+                    };
+                    (icon,"Secretary",current.map_or("",|w|w.role.as_str()),color)
+                },
                 Node::Project(i)=>("",a.projects[i].0.as_str(),"",Color::White),
                 Node::Window(i)=>{
                     let w=&a.wins[i];
@@ -759,7 +770,12 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             let total=usize::from(inner.width);
             let width=total.saturating_sub(Span::raw(&lead).width()+badge.len());
             let mut line=conversation_label(name,role,None,width,a.color && !(full && selected));
-            line.spans.insert(0,Span::raw(lead));
+            if n==Node::Secretary {
+                line.spans.insert(0,Span::styled(prefix,themed(a.color,c)));
+                line.spans.insert(0,Span::raw(marker));
+            }else{
+                line.spans.insert(0,Span::raw(lead));
+            }
             if count>0 {
                 line.spans.push(Span::raw(" ".repeat(total.saturating_sub(line.width()+badge.len()))));
                 line.spans.push(Span::styled(badge,themed(a.color,Color::Yellow).add_modifier(Modifier::BOLD)));
@@ -2405,6 +2421,24 @@ mod tests{
         term.draw(|f|{draw(f,&mut a);}).unwrap();
         assert!(a.buttons.iter().any(|(_,action)|*action==Click::Restart));
         assert!(!a.buttons.iter().any(|(_,action)|*action==Click::Ready));
+    }
+    #[test]
+    fn secretary_status_stays_visible_when_selected(){
+        let mut a=test_app();
+        a.selected=Node::Secretary;
+        a.wins[0].secretary=true;
+        a.color=true;
+        let mut term=Terminal::new(TestBackend::new(100,24)).unwrap();
+        for (status,icon,color) in [("Working","\u{25cf}",Color::Green),("Idle","\u{25cb}",Color::Cyan),
+            ("Approval","!",Color::Yellow),("Error","!",Color::Red),("Exited","-",Color::DarkGray)]{
+            a.wins[0].alive=status!="Exited";
+            a.hub.activity.insert(a.wins[0].id.clone(),status.into());
+            term.draw(|f|{draw(f,&mut a);}).unwrap();
+            let b=term.backend().buffer();
+            assert_eq!(b[(3,1)].symbol(),icon);
+            assert_eq!(b[(3,1)].fg,color);
+            assert_eq!(b[(5,1)].symbol(),"S");
+        }
     }
     #[test]
     fn client_exit_returns_typing_focus_once() {
