@@ -46,6 +46,10 @@ if plan:
 grant_path.write_text(json.dumps(grant), encoding="utf-8")
 args = ("dispatch", "--to", "draw", "--task-file", str(awo / "docs/maid-isolated-svg.json"))
 if plan:
+    check = cli("check-models", "--to", "draw")
+    assert check["dispatched"] is False and not host.packets
+    assert check["worker"]["model"] == "gpt-test"
+    assert check["reviewer"]["model"] == reviewer_rule["models"][0]
     name = json.loads(plan.read_text(encoding="utf-8-sig"))["id"]
     assert not cli("plan-add", str(plan))["dispatched"]
     step = ("plan-step", name)

@@ -636,7 +636,7 @@ mod tests{
                     .process("\x1b[2J\x1b[H› Ask Codex to do anything\r\ngpt-test high · 90% left".as_bytes());
             }
             let who = if q["op"]=="report" { &draw } else { &lead };
-            if q["op"]=="notify" {
+            if matches!(q["op"].as_str(),Some("notify"|"agents")) {
                 h.entries[lead_id].session.parser.lock().unwrap()
                     .process("\x1b[2J\x1b[H>\r\n? for shortcuts    auto · Gemini 4 Neon · medium".as_bytes());
             }
