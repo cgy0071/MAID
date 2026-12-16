@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.12.0-rc.5 - Preview
+
+- Initialize an empty role with set_role. Named windows in the same project can exchange ordinary messages before resuming a saved chat. Workflow dispatch still requires verified identities.
+- Add MCP setup for Antigravity and Claude, maid msg commands, and a secretary activity indicator. Preserve smart quotes and UTF-8 message files on Windows.
+- Verify reviewer and executor models separately. Live end-to-end workflow validation is pending.
+- Run `maid install preview` after publication. Check `maid --diagnose` for a pending host upgrade before testing new host features.
+
 ## v0.11.2 - 2026-12-15
 
 - In a fresh recovery shell for a bound chat, entering the original resume command first restores MAID management and keeps the window's role and input lease. Bare `codex resume` reopens the bound chat without a picker. Other IDs remain unmanaged.
