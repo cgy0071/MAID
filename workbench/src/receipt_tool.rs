@@ -5,8 +5,13 @@ use std::io::{BufRead, Write, Read};
 pub fn serve() -> Result<()> {
     let state=std::env::var("MAID_REPLY_STATE").context("Missing host location")?;
     let token=std::env::var("MAID_REPLY_TOKEN").context("Missing window credential")?;
-    let stdin=std::io::stdin(); let mut input=stdin.lock();
-    let stdout=std::io::stdout(); let mut output=stdout.lock();
+    protocol(std::io::stdin().lock(),std::io::stdout().lock(),
+        |request|crate::host::bridge::submit(&state,&token,request),
+        |task,msg|crate::host::Host::negotiated_existing(std::path::Path::new(&state))?.reply(task,msg,&token))
+}
+
+pub(crate) fn protocol(mut input:impl BufRead,mut output:impl Write,
+    mut submit:impl FnMut(Value)->Result<Value>,reply:impl Fn(&str,&str)->Result<()>) -> Result<()> {
     loop {
         let mut line=String::new();
         if input.by_ref().take(65537).read_line(&mut line)?==0 {break}
@@ -33,7 +38,7 @@ pub fn serve() -> Result<()> {
             let mut request=req["params"]["arguments"].clone();
             if !request.is_object(){request=json!({});}
             request["op"]=req["params"]["name"].clone();
-            let result=crate::host::bridge::submit(&state,&token,request);
+            let result=submit(request);
             let failed=result.is_err();
             let text=match result{Ok(value)=>value.to_string(),Err(error)=>error.to_string()};
             json!({"content":[{"type":"text","text":text}],"isError":failed})
@@ -42,7 +47,7 @@ pub fn serve() -> Result<()> {
             let a=&req["params"]["arguments"];
             let report=json!({"summary":a["summary"],"paths":a["paths"],"checks":a["checks"],"issues":a["issues"]});
             let request=json!({"op":"report","delivery":a["delivery"],"report":report});
-            let result=crate::host::bridge::submit(&state,&token,request);
+            let result=submit(request);
             let failed=result.is_err();
             let text=match result{Ok(value)=>value.to_string(),Err(error)=>error.to_string()};
             json!({"content":[{"type":"text","text":text}],"isError":failed})
@@ -52,7 +57,7 @@ pub fn serve() -> Result<()> {
             let receipt=(|| -> Result<()> {
                 let task=args["task_id"].as_str().context("Missing task ID")?;
                 let msg=args["summary"].as_str().context("Missing summary")?;
-                crate::host::Host::negotiated_existing(std::path::Path::new(&state))?.reply(task,msg,&token)
+                reply(task,msg)
             })();
             let(ok,text)=match receipt {Ok(())=>(true,"Reply recorded.".to_owned()),Err(e)=>(false,e.to_string())};
             json!({"content":[{"type":"text","text":text}],"isError":!ok})

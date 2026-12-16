@@ -478,7 +478,9 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
         "role"=>return Ok(json!({"role":role(&h.state,src)?})),
         "set_role"=>{
             ensure!(q.as_object().unwrap().len()==2,"Invalid set_role fields");
-            let name=field(q,"role")?.trim();
+            let role=q["role"].as_str().context("Missing role")?;
+            ensure!(role.chars().count()<=256 && !role.chars().any(char::is_control),"Use at most 256 characters on one line");
+            let name=role.trim();
             let saved=crate::ledger::seed_role(&role_path(&h.state)?,&owner,name)?;
             ensure!(saved==name,"Role already assigned or transferred. Use Alt+E to edit.");
             return Ok(json!({"role":saved}))
@@ -740,6 +742,36 @@ mod tests{
         assert_eq!(call(&mut h,&a,contacts)?,json!([]));
         h.pump()?;
         assert_eq!(call(&mut h,&a,json!({"op":"lookup","key":"discussion"}))?["reason"],"binding_changed");
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_role_initialization_and_contacts()->Result<()>{
+        let(mut h,a,b)=fixture_with_roles("mcp-checkin",false)?;
+        let name="审".repeat(256);
+        for (who,role) in [(&a,"Planner"),(&b,name.as_str())]{
+            h.entries.get_mut(who["session_id"].as_str().unwrap()).unwrap().history=None;
+            let mut input=vec![];
+            for (id,(method,params)) in [
+                ("tools/list",json!({})),
+                ("tools/call",json!({"name":"set_role","arguments":{"role":"审".repeat(257)}})),
+                ("tools/call",json!({"name":"set_role","arguments":{"role":role}})),
+                ("tools/call",json!({"name":"set_role","arguments":{"role":"Changed"}})),
+                ("tools/call",json!({"name":"window_context","arguments":{}})),
+                ("tools/call",json!({"name":"contacts","arguments":{}})),
+            ].into_iter().enumerate(){
+                input.extend_from_slice(format!("{}\n",json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).as_bytes());
+            }
+            let mut output=vec![];
+            crate::receipt_tool::protocol(&input[..],&mut output,|q|call(&mut h,who,q),|_,_|panic!("Unexpected reply"))?;
+            let rows=std::str::from_utf8(&output)?.lines().map(serde_json::from_str::<Value>).collect::<Result<Vec<_>,_>>()?;
+            assert_eq!(rows.len(),6);
+            assert!(rows[0]["result"]["tools"].as_array().unwrap().iter().any(|t|t["name"]=="set_role"));
+            for i in 1..6 {assert_eq!(rows[i]["result"]["isError"],i==1||i==3);}
+            let read=|i:usize|serde_json::from_str::<Value>(rows[i]["result"]["content"][0]["text"].as_str().unwrap());
+            assert_eq!(read(4)?["role"],role);
+            if who==&b {assert_eq!(read(5)?[0]["role"],"Planner");}
+        }
         Ok(())
     }
 
