@@ -81,7 +81,7 @@ flowchart LR
 
 工作台采用极简的 **3 对象左树右视口**（置顶秘书 / 项目 / 对话窗口），正文只展示数据与控件，快捷键提示统一收口在最底部 1 行随焦点动态切换：
 
-![MAID v0.10.0 Windows 原生终端工作台实机截图](docs/images/workbench-overview.png)
+![MAID v0.11.2 Windows 原生终端工作台实机截图](docs/images/workbench-overview.png)
 
 截图来自 Windows 下实际运行的 MAID，使用示例项目和对话。
 

@@ -81,7 +81,7 @@ An update can install the new app while the previous host keeps your clients run
 
 The workbench uses a minimal **3-object split layout** (pinned Secretary, Projects, and Conversations). Main panels show only data and controls, while contextual key hints live in a dedicated 1-line footer that updates with focus:
 
-![MAID v0.10.0 Windows Native Terminal Workbench live screenshot](docs/images/workbench-overview.png)
+![MAID v0.11.2 Windows Native Terminal Workbench live screenshot](docs/images/workbench-overview.png)
 
 The screenshots show MAID running in Windows with sample projects and conversations.
 
