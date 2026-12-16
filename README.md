@@ -15,15 +15,33 @@ When juggling multiple coding or research projects, you should not have to hop a
 
 ## 1. Windows Native Terminal Workbench
 
-Install or update the workbench from PowerShell. No administrator access is needed.
+### Installation and version management
+
+New installations default to **stable**. Run this command in PowerShell on Windows x64. No administrator access is needed.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
 ```
 
-New installations start on stable. Launch either channel with `maid`. Run `maid install preview` to try a release candidate, `maid install stable` to switch back, or `maid update` to update the current channel. Both use your live workspace. Use `maid --demo` for isolated examples.
+Open a new PowerShell or CMD window and run `maid`. **Upgrading an older installation?** If it does not recognize `install` or `update`, rerun the installer above once and open a new terminal.
 
-Open a new terminal and run `maid`. Prefer a portable copy? Download `MAID-<version>-windows-x64.zip` from [GitHub Releases](https://github.com/cgy0071/MAID/releases/latest):
+| Action | Command |
+|---|---|
+| Start the current version | `maid` |
+| Update without changing channels | `maid update` |
+| Download and switch to the latest preview | `maid install preview` |
+| Download and return to the latest stable release | `maid install stable` |
+| Show the current version | `maid --version` |
+| Check the executable path, project index and background host | `maid --diagnose` |
+| Try isolated sample projects | `maid --demo` |
+
+**Preview** gives you early access to features that may still have bugs. Both channels use your live projects and sessions. Switching back to stable does not undo data changes. To explore the interface separately, run `maid --demo`.
+
+After switching channels, run `maid --diagnose`. If it reports `Host: compatible`, continue working. For `Update ready`, see [Switching the background host](#switching-the-background-host). If the host is newer than the workbench after a downgrade, run `maid install preview` and finish active work before downgrading again.
+
+### Portable ZIP and first steps
+
+Download `MAID-<version>-windows-x64.zip` from [GitHub Releases](https://github.com/cgy0071/MAID/releases/latest) to run without installation. The `install` and `update` commands require the installer's `maid.cmd` launcher. For portable copies, download each new release manually.
 
 1. **Extract the full ZIP** and double-click `maid.exe` (or run `maid.exe --demo` for isolated examples and `maid.exe --pty-smoke` for a local terminal self-check).
 2. Choose **Local Shell** to try multi-window orchestration immediately without Python, AWO, Herdr, or a model account, or launch installed Codex CLI, Claude Code, or Antigravity CLI clients directly.
