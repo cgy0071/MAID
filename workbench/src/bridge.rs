@@ -351,7 +351,7 @@ fn enqueue(h:&Hub,owner:&str,q:&Value,notice:bool)->Result<Value>{
     let target=if notice {owner} else {field(&q["to"],"session_id")?};
     let message=q["op"]=="message";
     let snap=if message{message_pair(h,owner,target)?}else{pair(h,owner,target)?};
-    let pin=if q["op"]=="queue_checked"{
+    let pin=if q["op"]=="queue_checked" || (notice && q.get("constraint").is_some()){
         let obs=observation(&h.entries[target]);
         gate::check(&q["constraint"],&obs)?;
         Some(obs)
@@ -1148,6 +1148,32 @@ mod tests{
         h.entries.get_mut(id).unwrap().history.as_mut().unwrap().id="changed".into();
         h.pump()?;
         assert_eq!(call(&mut h,&a,q)?["reason"],"binding_changed");
+        Ok(())
+    }
+
+    #[test]
+    fn reviewer_notice_rechecks_model_before_consuming_grant()->Result<()>{
+        let (mut h,a,b)=fixture("notice-model")?;
+        let task=call(&mut h,&a,request(&a,&b))?;
+        h.db()?.execute("UPDATE tasks SET status='sent' WHERE task_id=?",[task["id"].as_str().unwrap()])?;
+        call(&mut h,&b,json!({"op":"report","delivery":task["id"],"report":{"summary":"ok","paths":["drawing"],"issues":[],"checks":"ok"}}))?;
+        let notice=json!({"op":"notify","task":"round","event":"review","lead":a,
+            "constraint":{"models":["Gemini 4 Neon"],"reasoning":"medium"}});
+        let id=a["session_id"].as_str().unwrap();
+        let parser=h.entries[id].session.parser.clone();
+        let set=|model:&str|parser.lock().unwrap().process(format!("\x1b[2J\x1b[H>\r\n? for shortcuts    auto · {model} · medium").as_bytes());
+        set("Gemini 4 Hydrogen");
+        assert_eq!(call(&mut h,&a,notice.clone()).unwrap_err().to_string(),"model_mismatch");
+        set("Gemini 4 Neon");
+        assert_eq!(call(&mut h,&a,notice.clone())?["status"],"queued");
+        set("Gemini 4 Hydrogen");
+        h.entries.get_mut(id).unwrap().grant=Some(ReceiveGrant{left:1,expires:None,explicit:true,sent:None});
+        h.pump()?;
+        let row=call(&mut h,&a,notice)?;
+        assert_eq!(row["status"],"failed");
+        assert_eq!(row["reason"],"model_mismatch");
+        assert_eq!(h.entries[id].grant.as_ref().unwrap().left,1);
+        assert!(h.entries[id].delivery.is_none());
         Ok(())
     }
 

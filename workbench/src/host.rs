@@ -1092,7 +1092,7 @@ impl Hub{
                 }
                 if (needs_empty_dispatch_prompt(kind) || automatic) &&
                     (!e.session.manual_input_observed() || !empty_dispatch_prompt(kind, screen)) { continue; }
-                if mode=="awo" {
+                if matches!(mode.as_str(),"awo"|"notice") {
                     let Some(obs)=bridge::preflight(db,&task,kind,screen)? else{continue};
                     if !obs.is_null(){expected=Some(obs)}
                 }
