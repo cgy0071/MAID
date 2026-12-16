@@ -18,7 +18,11 @@
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
 ```
 
-打开新终端，先运行 `maid --version` 确认版本，再输入 `maid` 启动。安装器从 GitHub 下载最新正式版 Windows ZIP，核对 GitHub 提供的 SHA-256 后才切换入口。以后重跑同一条命令即可升级。程序默认安装在 `%LOCALAPPDATA%\MAID\workbench`，各版本共用同一个 `maid-data` 目录。旧宿主有活会话时可以继续使用。
+首次安装默认使用稳定版。安装后始终用 `maid` 启动，`maid install preview` 切到预览版，`maid install stable` 切回稳定版。`maid update` 更新当前通道。两个通道共用真实项目和会话数据，试用示例请运行 `maid --demo`。
+
+这些命令由安装器生成的 `maid.cmd` 提供。旧安装需先重跑上方命令。安装时也可指定 `-Channel preview`。切换通道不会回滚项目数据，也不会强制切换运行中的宿主。若 `maid --diagnose` 显示宿主较新，请切回预览版，等工作结束后再降级。
+
+打开新终端，先运行 `maid --version` 确认版本，再输入 `maid` 启动。安装器从 GitHub 下载所选通道的 Windows ZIP，核对 GitHub 提供的 SHA-256 后才切换入口。以后重跑同一条命令即可升级。程序默认安装在 `%LOCALAPPDATA%\MAID\workbench`，各版本共用同一个 `maid-data` 目录。旧宿主有活会话时可以继续使用。
 
 如果旧宿主支持保存恢复信息，MAID 会尝试正常退出经「恢复」打开、仍处于空闲且尚未接收任何输入或任务的 Codex 对话。新版宿主会以只读方式打开同一对话，并保留角色和交接信息。其他已绑定历史的对话，可在完成工作后从客户端内部正常退出，升级后会重新打开。工作台的「关闭」则会移除窗口。
 

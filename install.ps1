@@ -1,12 +1,14 @@
 [CmdletBinding()]
 param(
     [string]$Version,
+    [ValidateSet('stable','preview')][string]$Channel,
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'MAID\workbench'),
     [string]$DataDir,
     [switch]$InstallSkill,
     [switch]$NoPath
 )
 
+function Invoke-MaidInstaller {
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -17,7 +19,7 @@ function Write-TextFile([string]$Path, [string]$Text) {
 
 function Get-MaidVersion([string]$Path) {
     $value = (Get-Content -LiteralPath $Path -Raw).Trim()
-    if ($value -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid MAID version pointer.' }
+    if ($value -cnotmatch '^\d+\.\d+\.\d+(-rc\.\d+)?$') { throw 'Invalid MAID version pointer.' }
     return $value
 }
 
@@ -48,8 +50,25 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr window, uint
         [IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 1000, [ref]$result)
 }
 
-function Get-ReleaseAsset([string]$Tag) {
+function Get-ReleaseAsset([string]$Tag, [string]$Track) {
     $releaseRoot = 'https://github.com/cgy0071/MAID/releases'
+    if (-not $Tag -and $Track -eq 'preview') {
+        # Public feed avoids the anonymous GitHub API quota. Ignore drafts,
+        # stable tags and non-RC builds. Never silently fall back to stable.
+        $feed = Invoke-WebRequest -UseBasicParsing -Uri "$releaseRoot.atom" -TimeoutSec 30
+        $xml = [xml]$feed.Content
+        $latest = [version]'0.0.0.0'
+        foreach ($entry in $xml.feed.entry) {
+            if ($entry.link.href -cmatch '^https://github\.com/cgy0071/MAID/releases/tag/v(\d+\.\d+\.\d+)-rc\.(\d+)$') {
+                $order = [version]($Matches[1] + '.' + $Matches[2])
+                if ($order -gt $latest) {
+                    $latest = $order
+                    $Tag = "v$($Matches[1])-rc.$($Matches[2])"
+                }
+            }
+        }
+        if (-not $Tag) { throw 'No preview release found. Current installation unchanged.' }
+    }
     if (-not $Tag) {
         # GitHub redirects this public URL to the latest stable release tag.
         $response = Invoke-WebRequest -UseBasicParsing -Uri "$releaseRoot/latest" -Method Head -TimeoutSec 30
@@ -63,8 +82,8 @@ function Get-ReleaseAsset([string]$Tag) {
         }
         $Tag = $Matches[1]
     }
-    if ($Tag -notmatch '^v(\d+\.\d+\.\d+)$') {
-        throw 'Expected a stable MAID release with a numeric version.'
+    if ($Tag -cnotmatch '^v(\d+\.\d+\.\d+(?:-rc\.\d+)?)$') {
+        throw 'Invalid MAID release tag.'
     }
 
     $number = $Matches[1]
@@ -89,6 +108,8 @@ function Expand-MaidPackage([string]$Archive, [string]$Destination) {
         foreach ($entry in $zip.Entries) {
             $name = $entry.FullName
             if ($name -cnotin @('maid.exe', 'LICENSE', 'START-HERE.md', 'START-HERE.zh-CN.md', 'secretary-guide.en.md', 'secretary-guide.zh-CN.md', 'skills/maid-workbench/SKILL.md', 'skills/maid-workbench/agents/openai.yaml') -and
+                $name -cnotin @('MAID-Preview.cmd','MAID-Demo.cmd','docs/roadmap.zh-CN.md','docs/project-skills.zh-CN.md',
+                    'skills/maid-project-files/SKILL.md','skills/maid-project-files/agents/openai.yaml') -and
                 $name -cnotmatch '^licenses/[A-Za-z0-9][A-Za-z0-9_.+\-]*/[A-Za-z0-9][A-Za-z0-9_.+ -]*$') {
                 throw "Unexpected path in the MAID release package: $name"
             }
@@ -132,17 +153,22 @@ function Prepare-MaidWorkspaceHost([string]$Destination) {
             if ($check.ExitCode) { Write-Warning 'The host for this workspace could not be checked. Open MAID to inspect it.' }
             elseif ($check.Output -match 'Kept this workspace.s previous host') {
                 Write-Warning 'Host update pending. Closing the workbench leaves clients running.'
-                if ($help.Output -match '--upgrade-host ') {
-                    Write-Host 'Save drafts, finish tasks and release typing (Ctrl+]). In a new PowerShell outside MAID, run'
+                if ($help.Output -match '--upgrade-host\b') {
+                    Write-Host 'Save drafts, finish tasks and release typing (Ctrl+]). Open a new PowerShell outside MAID.'
+                    if (-not $NoPath) {
+                        Write-Host '   maid --upgrade-host'
+                        Write-Host 'Preview blockers with maid --upgrade-host --check. If blocked, resolve the listed items and retry.'
+                        Write-Host 'Only if maid --diagnose points to another installation, use this command instead:'
+                    }
                     Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --upgrade-host')
-                    Write-Host 'Add --check for a read-only preview. If blocked, review the listed windows.'
-                    Write-Host 'After switching, open MAID and verify saved chats. Manual steps if needed:'
+                    Write-Host 'Reopen MAID and verify saved chats. Check host compatibility with --diagnose.'
+                } else {
+                    Write-Host '1. Save drafts and Shell work. Release typing with Ctrl+]. Check tasks (Alt+J) and replies (Alt+I).'
+                    Write-Host '2. After work finishes, save history and exit remaining clients from inside each one. Avoid Close, which removes the window.'
+                    Write-Host '3. Quit old workbenches. In a new PowerShell outside MAID, run:'
+                    Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --prepare-host-upgrade')
+                    Write-Host '4. If Kept persists, check remaining work. Otherwise reopen MAID and verify Host: compatible with --diagnose.'
                 }
-                Write-Host '1. Save drafts and Shell work. Release typing with Ctrl+]. Check tasks (Alt+J) and replies (Alt+I).'
-                Write-Host '2. After work finishes, save history and exit remaining clients from inside each one. Avoid Close, which removes the window.'
-                Write-Host '3. Quit old workbenches. In a new PowerShell outside MAID, run:'
-                Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --prepare-host-upgrade')
-                Write-Host '4. If Kept persists, check remaining work. Otherwise reopen MAID and verify Host: compatible with --diagnose.'
                 Write-Host 'English / Chinese guide: https://github.com/cgy0071/MAID#switching-the-background-host'
             }
             elseif (-not $check.Output.Trim()) {
@@ -165,7 +191,8 @@ function Install-MaidRelease {
         [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
         throw 'This installer requires Windows x64.'
     }
-    if ($Version -and $Version -notmatch '^v\d+\.\d+\.\d+$') { throw 'Use a stable tag such as v0.4.2.' }
+    if ($Version -and $Version -cnotmatch '^v\d+\.\d+\.\d+(-rc\.\d+)?$') { throw 'Invalid release version.' }
+    if ($Version -and $Channel) { throw 'Specify either -Version or -Channel.' }
     $root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir).TrimEnd('\', '/')
     if ($root -match '^[A-Za-z]:$|[%;]' -or $root -notmatch '^[A-Za-z]:\\') {
         throw 'Use a local installation folder below a drive root, without percent signs or semicolons.'
@@ -185,6 +212,7 @@ function Install-MaidRelease {
     $staging = Join-Path $root ('.install-' + [Guid]::NewGuid().ToString('N'))
     try {
         $settings = $null
+        $previous = ''
         $index = if ($DataDir) {
             Join-Path $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDir) 'projects.json'
         } else {
@@ -200,8 +228,13 @@ function Install-MaidRelease {
             $index = $settings.index
         }
 
-        $package = Get-ReleaseAsset $Version
+        $track = if ($Channel) { $Channel } elseif ($previous -match '-rc\.') { 'preview' } else { 'stable' }
+        $package = Get-ReleaseAsset $Version $track
         $number = $package.Version
+        if ($previous -and -not $Version -and ($previous.Contains('-') -eq $number.Contains('-')) -and
+            [version]($number.Replace('-rc.', '.')) -lt [version]($previous.Replace('-rc.', '.'))) {
+            throw "Refusing an automatic downgrade from $previous to $number. Use -Version for an explicit rollback."
+        }
         Write-Host "Downloading MAID $number for Windows x64..."
         [void][IO.Directory]::CreateDirectory($staging)
         $archive = Join-Path $staging 'maid.zip'
@@ -246,23 +279,69 @@ function Install-MaidRelease {
         } else {
             [IO.Directory]::Move($unpacked, $destination)
         }
-        # Keep this launcher stable so existing terminals use the new pointer too.
-        if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
-            $batch = @'
+        # Cache the same implementation for managed updates, including installs via irm | iex.
+        $manager = Join-Path $bin 'manage.ps1'
+        if ($PSCommandPath -ine $manager) {
+            $script = @'
+param([ValidateSet('stable','preview','current')][string]$Track)
+$InstallDir = Split-Path -Parent $PSScriptRoot
+$NoPath = $true
+$InstallSkill = $false
+$DataDir = $Version = $Channel = $null
+if ($Track -ne 'current') { $Channel = $Track }
+'@
+            $script += "`n" + ${function:Invoke-MaidInstaller}.ToString()
+            $nextManager = Join-Path $staging 'manage.ps1'
+            Write-TextFile $nextManager $script
+            if (Test-Path -LiteralPath $manager) {
+                [IO.File]::Replace($nextManager, $manager, (Join-Path $staging 'old.ps1'))
+            } else { [IO.File]::Move($nextManager, $manager) }
+        }
+        $batch = @'
 @echo off
 setlocal DisableDelayedExpansion
+if /i "%~1"=="install" goto install
+if /i "%~1"=="update" goto update
 set "MAID_VERSION="
 set /p "MAID_VERSION=" < "%~dp0..\current.txt"
 if not defined MAID_VERSION (
     echo MAID has no active release. Run the MAID installer again. 1>&2
     exit /b 1
 )
+if not "%MAID_VERSION:-rc.=%"=="%MAID_VERSION%" (
+    set MAID_CODEX_COPY_ON_SELECT=1
+    set CLAUDE_CODE_NO_FLICKER=1
+)
 "%~dp0..\releases\%MAID_VERSION%\maid.exe" %*
 exit /b %errorlevel%
+:install
+if not "%~3"=="" goto usage
+if /i "%~2"=="stable" goto stable
+if /i "%~2"=="preview" goto preview
+goto usage
+:update
+if not "%~2"=="" goto usage
+set "TRACK=current"
+goto manage
+:stable
+set "TRACK=stable"
+goto manage
+:preview
+set "TRACK=preview"
+:manage
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0manage.ps1" %TRACK%
+exit /b %errorlevel%
+:usage
+echo Usage: maid install stable ^| maid install preview ^| maid update
+exit /b 2
 '@
+        $content = ($batch -replace '\r?\n', "`r`n") + "`r`n"
+        if (!(Test-Path -LiteralPath $launcher) -or [IO.File]::ReadAllText($launcher) -cne $content) {
             $newLauncher = Join-Path $staging 'maid.cmd'
-            Write-TextFile $newLauncher (($batch -replace '\r?\n', "`r`n") + "`r`n")
-            [IO.File]::Move($newLauncher, $launcher)
+            Write-TextFile $newLauncher $content
+            if (Test-Path -LiteralPath $launcher) {
+                [IO.File]::Replace($newLauncher, $launcher, (Join-Path $staging 'old.cmd'))
+            } else { [IO.File]::Move($newLauncher, $launcher) }
         }
         $newPointer = Join-Path $staging 'current.txt'
         Write-TextFile $newPointer "$number`r`n"
@@ -285,13 +364,33 @@ exit /b %errorlevel%
                 Write-Host "Installed MAID skill at $skillTarget"
             } else { Write-Warning 'This release has no bundled skill.' }
         }
-        Prepare-MaidWorkspaceHost $destination
-        Write-Host "Installed MAID $number."
+        if ($previous -and ($previous.Contains('-') -ne $number.Contains('-'))) {
+            # A channel change can be a downgrade. Never retire a running host here.
+            try {
+                $diagnosis = Invoke-MaidInstallerCommand (Join-Path $destination 'maid.exe') '--diagnose'
+                if ($diagnosis.Output -match '(?m)^Host: (.+)$') {
+                    Write-Host $Matches[0].Trim()
+                    if ($Matches[1] -match 'older than the background host') {
+                        Write-Warning 'Keep using the previous channel until live sessions finish. Run maid install preview to switch back.'
+                    } elseif ($Matches[1] -match 'Update ready') {
+                        Write-Warning 'Check maid --upgrade-host --check outside MAID before switching the host.'
+                    }
+                } else { Write-Host 'Open MAID to start the host, then run maid --diagnose.' }
+            } catch {
+                Write-Warning 'Channel changed. Check the host with maid --diagnose.'
+            }
+        } else {
+            Prepare-MaidWorkspaceHost $destination
+        }
+        Write-Host "Installed MAID $number. Run maid update to stay on this channel."
+        Write-Host 'Switch channels with maid install stable or maid install preview.'
         Write-Host "Launcher: $launcher"
         Write-Host "Project index: $index"
         if (-not $NoPath) { Write-Host 'Open a new terminal, run maid --version, then run maid.' }
+        if ($NoPath) { return }
         foreach ($previousCommand in $previousCommands) {
             if ($previousCommand.Source -ieq $launcher) { continue }
+            if ($previousCommands[0].Source -ieq $launcher) { break }
             Write-Host "Other command: $($previousCommand.Source) ($($previousCommand.CommandType))"
             Write-Warning 'Another maid command was found before installation. If a new terminal still starts it, run maid --diagnose and Get-Command maid -All to find the earlier entry.'
         }
@@ -311,3 +410,5 @@ exit /b %errorlevel%
 }
 
 Install-MaidRelease
+}
+Invoke-MaidInstaller
