@@ -823,6 +823,12 @@ impl Hub{
             ensure!(entry.writer.is_none(),"{} cannot be safely reopened: {err}",entry.info.name);
         }
     }
+    for entry in self.entries.values().filter(|e|e.writer.is_some() && e.session.alive()) {
+        if let Some(key)=entry.history.as_ref() {
+            crate::history::verify_saved_identity(key,Path::new(&entry.info.cwd))
+                .with_context(||format!("{} saved conversation changed",entry.info.name))?;
+        }
+    }
     let (target, tracked) = self.upgrading.get_or_insert_with(|| (build.into(), Default::default()));
     ensure!(target == build, "A different replacement host is already planned");
     tracked.extend(self.entries.iter().filter_map(|(id, entry)| {
@@ -1000,6 +1006,9 @@ impl Hub{
             Some(NoBoundHistory)
         } else if entry.quit.in_progress() {
             Some(SavingClient)
+        } else if entry.history.as_ref().is_some_and(|key|
+            crate::history::verify_saved_identity(key,Path::new(&entry.info.cwd)).is_err()) {
+            Some(NoBoundHistory)
         } else {
             Some(AwaitingClientCheckpoint)
         };

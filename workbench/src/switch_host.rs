@@ -116,6 +116,9 @@ fn drain(host:&Host, plan:&[(Info,u64)]) -> Result<()> {
             ensure!(current.iter().any(|v|v.id==w.id && v.alive && v.receive_left==0),"Window changed");
             stable(host,w,*g)?;
         }
+        // All input leases are held here. Recheck the complete batch before
+        // sending the first exit key, including saved histories on disk.
+        host.watch_upgrade()?;
         for (w,g) in plan {
             ensure!(!host.tasks()?.iter().any(|t|matches!(t["status"].as_str(),Some("queued"|"sent"))),"Task pending");
             stable(host,w,*g)?;
@@ -274,6 +277,14 @@ mod tests {
             let key=crate::history::Key{client:crate::history::Client::Codex,id,log:Some(Path::new("2026/12/10").join(file))};
             ids.push(writer.resume(&base,&key,24,80)?.id);
         }
+        let unbound=writer.create(&base,"codex",false,24,80)?;
+        let blockers=writer.upgrade_blockers()?;
+        assert_eq!(blockers.get(&unbound.id),Some(&UpgradeBlocker::NoBoundHistory));
+        for id in &ids {assert_eq!(blockers.get(id),Some(&UpgradeBlocker::AwaitingClientCheckpoint));}
+        assert!(run(&state,true).is_err());
+        assert!(run(&state,false).is_err());
+        assert_eq!(writer.list()?.iter().filter(|w|w.alive).count(),3);
+        writer.close(&unbound.id)?;
         writer.acquire(&ids[1])?;
         assert!(run(&state,false).is_err());
         assert_eq!(writer.list()?.iter().filter(|w|w.alive).count(),2);
@@ -282,6 +293,20 @@ mod tests {
             if writer.list()?.iter().all(|w|w.activity=="Idle"){break}
             sleep(Duration::from_millis(40));
         }
+        run(&state,true)?;
+        let path=logs.join("rollout-2026-12-10T00-00-00-22000000-0000-0000-0000-000000000002.jsonl");
+        let checker=Host::negotiated_existing(&state)?;
+        let stale=inspect(&checker)?;
+        let original=fs::read(&path)?;
+        fs::write(&path,b"{}")?;
+        let error=drain(&checker,&stale).unwrap_err();
+        assert!(error.to_string().contains("saved conversation changed"),"{error}");
+        assert_eq!(writer.list()?.iter().filter(|w|w.alive).count(),2);
+        assert_eq!(writer.upgrade_blockers()?.get(&ids[1]),Some(&UpgradeBlocker::NoBoundHistory));
+        assert!(run(&state,true).is_err());
+        assert!(run(&state,false).is_err());
+        assert_eq!(writer.list()?.iter().filter(|w|w.alive).count(),2);
+        fs::write(&path,original)?;
         run(&state,true)?;
         let mut current=None;
         switch(&state,false,|_|{
