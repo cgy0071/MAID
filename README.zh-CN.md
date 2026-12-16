@@ -15,15 +15,33 @@
 
 ## 一、Windows 原生终端工作台（开箱即用）
 
-在 PowerShell 运行下面一行即可安装或升级工作台，无需管理员权限。
+### 安装与版本管理
+
+首次安装默认使用**稳定版**。在 Windows x64 的 PowerShell 中运行以下命令，无需管理员权限。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1 | iex"
 ```
 
-首次安装默认使用稳定版。安装后始终用 `maid` 启动，`maid install preview` 切到预览版，`maid install stable` 切回稳定版。`maid update` 更新当前通道。两个通道共用真实项目和会话数据，试用示例请运行 `maid --demo`。
+打开新的 PowerShell 或 CMD，输入 `maid` 即可启动。**旧版用户**如果遇到 `install` 或 `update` 命令无法识别，请先重跑上方安装命令一次，再打开新终端。
 
-打开新终端，输入 `maid` 即可启动。如果想使用便携版，可从 [GitHub Releases](https://github.com/cgy0071/MAID/releases/latest) 下载 `MAID-<version>-windows-x64.zip`：
+| 操作 | 命令 |
+|---|---|
+| 启动当前版本 | `maid` |
+| 更新当前通道，保持稳定版或预览版的选择 | `maid update` |
+| 下载并切换到最新预览版 | `maid install preview` |
+| 下载并切回最新稳定版 | `maid install stable` |
+| 查看当前版本 | `maid --version` |
+| 查看程序路径、项目索引和后台宿主状态 | `maid --diagnose` |
+| 用隔离的示例项目试用 | `maid --demo` |
+
+**预览版**可提前体验新功能，也可能存在影响日常工作的缺陷。两个通道共用真实项目和会话数据，切回稳定版不会撤销数据变更。只想试用界面时，请运行 `maid --demo`。
+
+切换通道后运行 `maid --diagnose`。若显示 `Host: compatible`，可继续使用。若显示 `Update ready`，请参阅[更新后台宿主](#更新后台宿主)。若回退后提示宿主比工作台新，请用 `maid install preview` 切回预览版，等当前工作结束后再降级。
+
+### 便携版与首次使用
+
+如需免安装运行，可从 [GitHub Releases](https://github.com/cgy0071/MAID/releases/latest) 下载 `MAID-<version>-windows-x64.zip`。上表的 `install` 和 `update` 命令由安装器生成的 `maid.cmd` 提供，便携版需手动下载新版。
 
 1. **完整解压**压缩包后，直接双击 `maid.exe` 启动（命令行下可用 `maid.exe --demo` 进入隔离示例，`maid.exe --pty-smoke` 做本地终端自检）。
 2. 新建对话选择 **Local Shell** 即可零门槛体验；本机已安装 Codex CLI、Claude Code 或 Antigravity CLI 时可直接选用。
@@ -63,7 +81,7 @@ flowchart LR
 
 工作台采用极简的 **3 对象左树右视口**（置顶秘书 / 项目 / 对话窗口），正文只展示数据与控件，快捷键提示统一收口在最底部 1 行随焦点动态切换：
 
-![MAID v0.10.0 Windows 原生终端工作台实机截图](docs/images/workbench-overview.png)
+![MAID v0.11.2 Windows 原生终端工作台实机截图](docs/images/workbench-overview.png)
 
 截图来自 Windows 下实际运行的 MAID，使用示例项目和对话。
 
