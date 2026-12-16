@@ -487,7 +487,7 @@ fn startup_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
     match kind {
         "codex" if menu(|row| row == "update available" || row == "update available!"
             || row.strip_prefix("update available").is_some_and(|rest|
-                rest.trim_start_matches(['!', ':', ' ']).starts_with(|c: char| c.is_ascii_digit())),
+                rest.trim_start_matches(['!', ':', ' ', '\u{b7}']).starts_with(|c: char| c.is_ascii_digit())),
             &["1. update now", "2. skip"]) => Some("update_available"),
         "claude" if text.last().is_some_and(|line| line.starts_with("enter to confirm") && line.contains("esc to cancel"))
             && text.iter().any(|line| line=="no, exit")
