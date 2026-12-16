@@ -4,6 +4,70 @@ use super::*;
 pub(crate) mod gate;
 use rusqlite::{params, Connection, OptionalExtension};
 
+fn recipient(list:&Value, role:&str)->Result<Value>{
+    let mut found=list.as_array().context("Invalid contacts")?.iter().filter(|c|c["role"]==role);
+    let target=found.next().context("No permitted contact with this role")?;
+    ensure!(found.next().is_none(),"Ambiguous role. Use the exact contact identity via bridge.");
+    field(&target["identity"],"session_id")?;
+    Ok(target["identity"].clone())
+}
+#[test]
+fn message_role_requires_one_contact(){
+    let c=json!({"role":"draw","identity":{"session_id":"one"}});
+    assert_eq!(recipient(&json!([c]),"draw").unwrap(),c["identity"]);
+    assert!(recipient(&json!([c,c]),"draw").is_err());
+    assert!(recipient(&json!([]),"draw").is_err());
+}
+
+pub(crate) fn msg(mut args:Vec<String>)->Result<()>{
+    const HELP:&str="maid msg contacts\nmaid msg send ROLE --key KEY (--body TEXT | --body-file UTF8_FILE) [--wait SECONDS]\nmaid msg lookup KEY [--wait SECONDS]\nmaid msg setup-agy (register or update the user-level maid_receipts MCP server)";
+    if args.is_empty() || matches!(args[0].as_str(),"--help"|"-h"){println!("{HELP}");return Ok(())}
+    if args==["setup-agy"]{
+        let status=std::process::Command::new("agy.exe")
+            .args(["mcp","add","maid_receipts","--"]).arg(std::env::current_exe()?).arg("--receipt-tool")
+            .env_remove("MAID_REPLY_TOKEN").env_remove("MAID_REPLY_STATE").status()?;
+        ensure!(status.success(),"AGY registration failed");
+        return Ok(())
+    }
+    let wait=if args.len()>=4 && args[args.len()-2]=="--wait"{
+        let n=args.pop().unwrap().parse::<u64>()?;
+        args.pop();
+        ensure!(n<=300,"Maximum wait is 300 seconds");
+        n
+    }else{0};
+    let state=std::env::var("MAID_REPLY_STATE").context("Run inside a MAID conversation")?;
+    let token=std::env::var("MAID_REPLY_TOKEN").context("Missing window credential")?;
+    let call=|q|submit(&state,&token,q);
+    let contacts=||call(json!({"op":"contacts"}));
+    let (key,mut res)=match args.as_slice(){
+        [cmd] if cmd=="contacts"=>{println!("{}",contacts()?);return Ok(())},
+        [cmd,k] if cmd=="lookup"=>(k,call(json!({"op":"lookup","key":k}))?),
+        [cmd,role,flag,k,opt,val] if cmd=="send" && flag=="--key"=>{
+            let body=match opt.as_str(){
+                "--body"=>val.clone(),
+                "--body-file"=>{
+                    let mut s=String::new();
+                    std::fs::File::open(val)?.take(65537).read_to_string(&mut s)?;
+                    ensure!(s.len()<=65536,"Message file too large");
+                    s.trim_start_matches('\u{feff}').to_owned()
+                },
+                _=>bail!("{HELP}"),
+            };
+            let to=recipient(&contacts()?,role)?;
+            (k,call(json!({"op":"message","key":k,"to":to,"body":body}))?)
+        }
+        _=>bail!("{HELP}"),
+    };
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(wait);
+    while res["status"]=="queued" && std::time::Instant::now()<until{
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        res=call(json!({"op":"lookup","key":key}))?;
+    }
+    println!("{res}");
+    if wait>0 {ensure!(res["status"]=="delivered","Delivery unconfirmed. Check maid msg lookup with the original key.")}
+    Ok(())
+}
+
 pub(crate) fn cli() -> Result<()> {
     if let Err(error)=run_cli(){
         let message=error.to_string();
