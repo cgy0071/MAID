@@ -704,6 +704,31 @@ mod tests {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "isolated trusted AGY directory; only edits a temporary draft"]
+fn live_agy_draft_model() -> Result<()> {
+    use crate::host::bridge::gate;
+    let dir=std::env::var("MAID_AGY_TEST_DIR")?;
+    let s=Session::spawn_with_args(Path::new(&dir),"agy",36,180,Some(true),&[],&["--sandbox","--model","gemini-4-neon-medium"])?;
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(18);
+    let pin=loop {
+        let obs=gate::observe("agy",s.parser.lock().unwrap().screen());
+        if obs["model"]=="Gemini 4 Neon" && obs["reasoning"]=="medium"{break obs}
+        if std::time::Instant::now()>=deadline{anyhow::bail!("No matching AGY footer")}
+        thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let text="MAID isolated draft verification ".repeat(16);
+    s.input(&prompt_frame(&text,true)?)?;
+    thread::sleep(std::time::Duration::from_millis(1500));
+    let p=s.parser.lock().unwrap();
+    let screen=p.screen();
+    assert!(screen.contents().contains("draft verification"));
+    assert!(gate::observe("agy",screen)["model"].is_null());
+    assert!(gate::matches_after_paste("agy",screen,&pin));
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
 #[ignore = "requires an isolated trusted AGY project and installed client"]
 fn live_agy_quotes() -> Result<()> {
     let dir=std::env::var("MAID_AGY_TEST_DIR")?;
