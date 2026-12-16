@@ -554,6 +554,20 @@ mod tests{
             crate::ledger::edit_fields(&dir.join("roles.sqlite3"),id,&Default::default(),&[name.into(),String::new(),String::new()])?;
             ids.push(identity(h.db()?,&h.entries[id])?);
         }
+        // Wait for the actual shell prompt before injecting synthetic client frames.
+        // Keep the reader, dispatch preflight and writer on the same parser.
+        #[cfg(windows)]
+        {
+            let draw=ids[1]["session_id"].as_str().unwrap();
+            let session=&h.entries[draw].session;
+            let deadline=std::time::Instant::now()+Duration::from_secs(8);
+            loop {
+                let screen=session.parser.lock().unwrap().screen().contents();
+                if screen.contains("MAID local shell ready.") && screen.trim_end().ends_with('>'){break}
+                ensure!(std::time::Instant::now()<deadline,"Fixture shell prompt not ready");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         Ok((h,ids[0].clone(),ids[1].clone()))
     }
     fn call(h:&mut Hub,who:&Value,req:Value)->Result<Value>{
@@ -712,7 +726,6 @@ mod tests{
         let row=call(&mut h,&a,q.clone())?;
         assert_eq!(row["reason"],"input_held");
         assert!(row["checked_at"].is_number());
-        std::thread::sleep(Duration::from_millis(300));
         parser.lock().unwrap().process("\x1b[2J\x1b[H› Ask Codex to do anything".as_bytes());
         h.op(3,json!({"op":"release","id":dst}))?;
         for _ in 0..100{
@@ -766,7 +779,6 @@ mod tests{
         q["op"]=json!("queue_checked");
         q["constraint"]=json!({"models":["gpt-a","gpt-b","gpt-c"]});
         let set=|model:&str|parser.lock().unwrap().process(format!("\x1b[2J\x1b[H› Ask Codex to do anything\r\n{model} high · 80% left").as_bytes());
-        std::thread::sleep(Duration::from_millis(350));
         for model in ["gpt-a","gpt-c","unknown"]{
             set("gpt-b");
             q["key"]=json!(model);
@@ -935,7 +947,6 @@ mod tests{
         let mut q=request(&a,&b);
         q["op"]=json!("queue_checked");
         q["constraint"]=json!({"models":["gpt-b"]});
-        std::thread::sleep(Duration::from_millis(300));
         h.entries[b["session_id"].as_str().unwrap()].session.parser.lock().unwrap()
             .process("\x1b[2J\x1b[H› Ask Codex to do anything\r\ngpt-b high · 80% left".as_bytes());
         h.db()?.execute_batch("CREATE TEMP TRIGGER fail_insert BEFORE INSERT ON bridge BEGIN SELECT RAISE(ABORT,'test'); END;")?;
