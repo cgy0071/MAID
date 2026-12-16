@@ -3,7 +3,8 @@ import json
 from pathlib import Path
 import sys
 
-awo, root = map(Path, sys.argv[1:])
+awo, root = map(Path, sys.argv[1:3])
+plan = Path(sys.argv[3]) if len(sys.argv) == 4 else None
 sys.path.insert(0, str(awo / "scripts"))
 from awo_agent import run
 from maid_rpc import MaidRPC
@@ -40,9 +41,19 @@ grant = json.loads(grant_path.read_text(encoding="utf-8"))
 grant["reviewer_constraint"] = reviewer_rule
 grant["routing"] = dict(harness="codex", policy="preferred", model="gpt-primary",
                         fallback=["gpt-test"], reasoning="high")
+if plan:
+    grant["routing"] = dict(harness="codex", policy="strict", model="gpt-test", reasoning="high")
 grant_path.write_text(json.dumps(grant), encoding="utf-8")
 args = ("dispatch", "--to", "draw", "--task-file", str(awo / "docs/maid-isolated-svg.json"))
-row = cli(*args)
+if plan:
+    name = json.loads(plan.read_text(encoding="utf-8-sig"))["id"]
+    assert not cli("plan-add", str(plan))["dispatched"]
+    step = ("plan-step", name)
+    nodes = cli(*step)["nodes"]
+    assert nodes["caption"]["phase"] == "waiting"
+    row = nodes["figure"]
+else:
+    row = cli(*args)
 for seq, verdict in enumerate(("repair", "accept"), 1):
     delivery = next(reversed(host.packets))
     packet = host.packets[delivery]
@@ -51,6 +62,12 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
     spec = packet["completion"]
     tag = task + " " + packet["nonce"]
     output = root / spec["artifacts"][0]
+    if plan:
+        assert output.parent == root / "awo-test-output"
+        if seq == 1:
+            assert output.name == "Fig5.svg"
+        else:
+            assert output.name.startswith("repair-") and output.name.endswith("-Fig5.svg")
     label = "10" if seq == 1 else "10 ms"
     svg = f'<svg xmlns="http://www.w3.org/2000/svg"><text x="5" y="20">{label}</text></svg>'
     output.write_text(svg, encoding="utf-8")
@@ -81,6 +98,10 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
         finally:
             original.write_bytes(saved)
     row = cli(*decision)
+    if plan and seq == 1:
+        nodes = cli(*step)["nodes"]
+        assert nodes["caption"]["phase"] == "waiting"
+        row = nodes["figure"]
     if seq == 2:
         assert cli("status", task)["notification"] == "cancelled"
 
@@ -90,3 +111,29 @@ assert chain[1]["parent"] == chain[0]["task"]
 assert [r["delivery"] for r in chain] == list(host.packets)
 assert [e["id"] for e in host.events()] == list(host.packets)
 assert not host.events(2)
+
+if plan:
+    caption = cli(*step)["nodes"]["caption"]
+    delivery = next(reversed(host.packets))
+    packet = host.packets[delivery]
+    assert packet["task_id"] == caption["task"]
+    assert packet["dependencies"]["figure"]["task"] == task
+    assert original.read_bytes() == saved and "10 ms" in output.read_text(encoding="utf-8")
+    spec = packet["completion"]
+    assert spec["artifacts"] == ["awo-test-output/caption.md"]
+    text = "The accepted figure shows a time of 10 ms."
+    (root / spec["artifacts"][0]).write_text(text, encoding="utf-8")
+    tag = caption["task"] + " " + packet["nonce"]
+    Path(spec["binding_artifact"]).write_text(tag, encoding="utf-8")
+    report = dict(summary=text, checks=["unit matches"], issues=[], paths=spec["artifacts"])
+    assert host.report(delivery, report)["seq"] == 3
+    cli("resume")
+    cli("resume")
+    review = root / "caption-review.md"
+    review.write_text(tag + "\nVerdict: accept\nEvidence: " + text, encoding="utf-8")
+    cli("review", caption["task"], "--file", str(review), "--verdict", "accept")
+    final = cli(*step)
+    assert final["phase"] == "complete" and cli(*step) == final
+    assert final["manifest"]["nodes"]["figure"]["task"] == task
+    assert final["manifest"]["nodes"]["caption"]["task"] == caption["task"]
+    assert len(host.packets) == 3

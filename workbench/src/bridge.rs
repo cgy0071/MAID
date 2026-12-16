@@ -606,16 +606,27 @@ mod tests{
     #[test]
     #[ignore = "requires AWO_ROOT and AWO_PYTHON"]
     fn awo_two_round_contract() -> Result<()> {
+        run_awo_contract(false)
+    }
+    #[test]
+    #[ignore = "requires AWO_ROOT, AWO_PYTHON and an offline AWO_TEST_PLAN"]
+    fn awo_figure_caption_contract() -> Result<()> {
+        run_awo_contract(true)
+    }
+    fn run_awo_contract(plan:bool) -> Result<()> {
         use std::io::{BufRead, BufReader, Write};
         use std::process::{Command, Stdio};
-        let (mut h, lead, draw) = fixture("awo-rounds")?;
+        let (mut h, lead, draw) = fixture(if plan {"awo-plan"} else {"awo-rounds"})?;
         let root = Path::new(lead["launch_cwd"].as_str().unwrap());
         crate::ledger::edit_fields(&root.join("roles.sqlite3"), lead["session_id"].as_str().unwrap(),
             &["lead".into(), String::new(), String::new()], &["PaperLead".into(), String::new(), String::new()])?;
         let lead_id = lead["session_id"].as_str().unwrap();
-        let mut child = Command::new(std::env::var("AWO_PYTHON")?)
+        let mut command=Command::new(std::env::var("AWO_PYTHON")?);
+        command
             .args(["-I", "-B", "-X", "utf8", "tests/awo_rounds.py"])
-            .arg(std::env::var("AWO_ROOT")?).arg(root)
+            .arg(std::env::var("AWO_ROOT")?).arg(root);
+        if plan {command.arg(std::env::var("AWO_TEST_PLAN")?);}
+        let mut child = command
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let mut input = child.stdin.take().unwrap();
         for line in BufReader::new(child.stdout.take().unwrap()).lines() {
@@ -641,7 +652,7 @@ mod tests{
             // Simulate terminal acknowledgement only, never send to real clients.
             let notices:i64=h.db()?.query_row("SELECT count(*) FROM bridge WHERE notice=1",[],|r|r.get(0))?;
             // Leave the second reminder queued until the controller records the verdict.
-            if (q["op"]=="queue_checked" || (q["op"]=="notify" && notices==1)) && reply["status"]=="queued" {
+            if (q["op"]=="queue_checked" || (q["op"]=="notify" && notices!=2)) && reply["status"]=="queued" {
                 let notice = q["op"]=="notify";
                 let key = if notice { &q["event"] } else { &q["key"] };
                 let id: String = h.db()?.query_row(
@@ -661,7 +672,7 @@ mod tests{
         ensure!(child.wait()?.success(), "AWO workflow failed");
         for notice in [false,true] {
             let n:i64=h.db()?.query_row("SELECT count(*) FROM bridge JOIN tasks ON delivery=task_id WHERE notice=? AND status='done'",[notice],|r|r.get(0))?;
-            assert_eq!(n,if notice {1} else {2});
+            assert_eq!(n,(if plan {3} else {2}) - i64::from(notice));
         }
         assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE mode='notice' AND status='cancelled' AND failure_reason='already_reviewed'",[],|r|r.get::<_,i64>(0))?,1);
         Ok(())
