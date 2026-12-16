@@ -299,7 +299,7 @@ fn message_binding(h:&Hub,id:&str,global:bool,local:bool)->Result<Value>{
     let who=if e.history.is_some(){identity(db,e)?}else{
         // A live window address is not a verified workflow identity.
         let host:String=db.query_row("SELECT id FROM bridge_instance",[],|r|r.get(0))?;
-        json!({"host_id":host,"session_id":id,"kind":e.info.kind,"scope":"window_message",
+        json!({"host_id":host,"session_id":id,"kind":e.info.kind,"scope":"window_message","launch_id":e.launch_id,
             "project":Path::new(&e.info.cwd).file_name().and_then(|s|s.to_str())})
     };
     Ok(json!({"identity":who,"role":label,"secretary":e.info.secretary}))
@@ -822,6 +822,32 @@ mod tests{
     fn message_delivered_without_receipt()->Result<()>{
         check_message_delivery("msg-delivery",false)
     }
+    #[test]
+    fn fresh_recipient_relaunch_invalidates_old_contact_and_queue()->Result<()>{
+        let(mut h,a,b)=fixture("fresh-relaunch")?;
+        let dst=b["session_id"].as_str().unwrap();
+        h.entries.get_mut(dst).unwrap().history=None;
+        let contacts=json!({"op":"contacts"});
+        let old=recipient(&call(&mut h,&a,contacts.clone())?,"draw")?;
+        h.op(3,json!({"op":"acquire","id":dst}))?;
+        let mut q=json!({"op":"message","key":"before-restart","to":old,"body":"check"});
+        assert_eq!(call(&mut h,&a,q.clone())?["reason"],"input_held");
+        let mut info=h.entries[dst].info.clone();
+        info.kind="shell".into();
+        let mut replacement=h.spawn_entry(info,None,12,80,None)?;
+        replacement.info.kind="codex".into();
+        h.entries.insert(dst.to_owned(),replacement);
+        let current=recipient(&call(&mut h,&a,contacts)?,"draw")?;
+        assert_ne!(old,current);
+        h.pump()?;
+        assert_eq!(call(&mut h,&a,json!({"op":"lookup","key":"before-restart"}))?["reason"],"binding_changed");
+        q["key"]=json!("after-restart");
+        assert!(call(&mut h,&a,q.clone()).is_err());
+        q["to"]=current;
+        assert_eq!(call(&mut h,&a,q)?["status"],"queued");
+        Ok(())
+    }
+
     #[test]
     fn fresh_pair_delivers_once_after_input_release()->Result<()>{
         check_message_delivery("msg-new-pair",true)
