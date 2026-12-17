@@ -4,6 +4,7 @@ use anyhow::{ensure, Context, Result};
 use std::{path::Path, thread::sleep, time::{Duration, Instant}};
 
 fn empty(kind: &str, shot: &Snapshot) -> bool {
+    if kind=="grok" {return grok_prompt(shot,false)}
     let Some((row, 2)) = shot.cursor_position else { return false };
     if shot.hide_cursor || shot.scroll != 0 || row == 0 || row >= shot.rows { return false }
     let mut parser = vt100::Parser::new(shot.rows, shot.cols, 0);
@@ -31,6 +32,10 @@ fn empty(kind: &str, shot: &Snapshot) -> bool {
 }
 
 fn inspect(host: &Host) -> Result<Vec<(Info,u64)>> {
+    inspect_batch(host,false)
+}
+
+fn inspect_batch(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
     let blockers = host.upgrade_blockers()?;
     let mut plan = vec![];
     let mut blocked = false;
@@ -55,14 +60,42 @@ fn inspect(host: &Host) -> Result<Vec<(Info,u64)>> {
         println!("Wait   {} - {}",w.name,reason);
         blocked=true;
     }
-    ensure!(!blocked && blockers.len()==plan.len(),"Upgrade paused. Check tasks and input leases, then retry.");
+    if partial {
+        ensure!(blocked,"All windows ready. Use maid --upgrade-host to switch directly.");
+        ensure!(!plan.is_empty(),"No idle saved windows to stage. No input sent.");
+    } else {
+        ensure!(!blocked && blockers.len()==plan.len(),"Upgrade paused. Resolve Wait items or use --upgrade-host --stage-ready to exit only ready clients for later recovery.");
+    }
     Ok(plan)
 }
 
 fn stable(host:&Host, w:&Info, generation:u64) -> Result<()> {
-    let shot=host.snapshot(&w.id,0)?;
-    ensure!(shot.generation==generation && empty(&w.kind,&shot),"{} changed. Retry when idle.",w.name);
-    Ok(())
+    let mut previous=generation;
+    for attempt in 0..=3 {
+        let shot=host.snapshot(&w.id,0)?;
+        ensure!(empty(&w.kind,&shot),"{} no longer has an empty prompt",w.name);
+        if shot.generation==previous {return Ok(())}
+        previous=shot.generation;
+        if attempt<3 { sleep(Duration::from_millis(400)); }
+    }
+    anyhow::bail!("{} is still redrawing. Retry when idle.",w.name)
+}
+
+fn grok_prompt(shot:&Snapshot,confirm:bool)->bool {
+    let Some((row,6))=shot.cursor_position else{return false};
+    if shot.hide_cursor || shot.scroll!=0 || row==0 {return false}
+    let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
+    p.process(&shot.data);
+    let rows:Vec<_>=p.screen().rows(0,shot.cols).collect();
+    let i=row as usize;
+    if i+2>=rows.len() || !rows[i-1].trim().starts_with('┌')
+        || rows[i].trim().trim_matches('│').trim()!=">"
+        || !rows[i+1].trim().starts_with('└') {return false}
+    let mut footer=rows[i+2..].iter().map(|s|s.trim()).filter(|s|!s.is_empty());
+    let Some(line)=footer.next() else{return false};
+    if footer.next().is_some(){return false}
+    if confirm { line.eq_ignore_ascii_case("Ctrl+d:press again to quit") }
+    else { activity_label("grok",p.screen())=="Idle" }
 }
 
 fn confirm_agy(shot:&Snapshot)->bool {
@@ -103,6 +136,10 @@ pub(crate) fn drain_fixture(host:&Host)->Result<()> {
 }
 
 fn drain(host:&Host, plan:&[(Info,u64)]) -> Result<()> {
+    drain_batch(host,plan,false)
+}
+
+fn drain_batch(host:&Host,plan:&[(Info,u64)],partial:bool)->Result<()> {
     // This connection owns leases only for this attempt. Disconnect also
     // releases them if a pipe fails or the command is interrupted.
     let mut held=vec![];
@@ -111,7 +148,7 @@ fn drain(host:&Host, plan:&[(Info,u64)]) -> Result<()> {
         host.watch_upgrade()?;
         sleep(Duration::from_millis(1200));
         let current=host.list()?;
-        ensure!(current.iter().filter(|w|w.alive).count()==plan.len(),"Window list changed");
+        ensure!(partial || current.iter().filter(|w|w.alive).count()==plan.len(),"Window list changed");
         for (w,g) in plan {
             ensure!(current.iter().any(|v|v.id==w.id && v.alive && v.receive_left==0),"Window changed");
             stable(host,w,*g)?;
@@ -120,17 +157,20 @@ fn drain(host:&Host, plan:&[(Info,u64)]) -> Result<()> {
         // sending the first exit key, including saved histories on disk.
         host.watch_upgrade()?;
         for (w,g) in plan {
-            ensure!(!host.tasks()?.iter().any(|t|matches!(t["status"].as_str(),Some("queued"|"sent"))),"Task pending");
+            ensure!(!host.tasks()?.iter().any(|t|matches!(t["status"].as_str(),Some("queued"|"sent"))
+                && (!partial || t["from"]==w.id || t["to"]==w.id || t["from"].is_null() || t["to"].is_null())),"Task pending");
             stable(host,w,*g)?;
-            if w.kind=="agy" {
+            if matches!(w.kind.as_str(),"agy"|"grok") {
+                let grok=w.kind=="grok";
+                let key=if grok {4} else {3};
                 let mut confirmed=false;
-                host.input(&w.id,&[3])?;
+                host.input(&w.id,&[key])?;
                 let until=Instant::now()+Duration::from_millis(900);
                 while Instant::now()<until {
                     sleep(Duration::from_millis(50));
                     let shot=host.snapshot(&w.id,0)?;
-                    if shot.generation!=*g && confirm_agy(&shot) && Instant::now()<until {
-                        host.input(&w.id,&[3])?;
+                    if shot.generation!=*g && (if grok {grok_prompt(&shot,true)} else {confirm_agy(&shot)}) && Instant::now()<until {
+                        host.input(&w.id,&[key])?;
                         confirmed=true;
                         break
                     }
@@ -145,6 +185,23 @@ fn drain(host:&Host, plan:&[(Info,u64)]) -> Result<()> {
     result
 }
 
+pub(super) fn stage_ready(state:&Path)->Result<()> {
+    ensure!(std::env::var_os("MAID_REPLY_STATE").is_none(),"Run from outside MAID.");
+    let host=Host::negotiated_existing(state)?;
+    ensure!(host.skew && host.warning().is_some_and(|s|s.starts_with("Update ready.")),"No eligible host upgrade");
+    let plan=inspect_batch(&host,true)?;
+    drain_batch(&host,&plan,true)?;
+    let until=Instant::now()+Duration::from_secs(8);
+    loop {
+        let live=host.list()?;
+        if !live.iter().any(|w|w.alive && plan.iter().any(|(p,_)|p.id==w.id)){break}
+        ensure!(Instant::now()<until,"Some clients remain open. Check --upgrade-host --check before continuing.");
+        sleep(Duration::from_millis(200));
+    }
+    println!("{} clients exited. Resolve remaining windows and run maid --upgrade-host to restore saved chats.",plan.len());
+    Ok(())
+}
+
 pub(super) fn run(state:&Path, check:bool)->Result<()> {
     switch(state,check,Host::connect)
 }
@@ -157,6 +214,7 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
         }
         Err(e)=>return Err(e),
     };
+    println!("Upgrade client: {} | Running host: {}",env!("CARGO_PKG_VERSION"),host.version);
     if !host.skew { println!("Host compatible.");return Ok(()) }
     ensure!(host.warning().is_some_and(|s|s.starts_with("Update ready.")),"Cannot replace a newer or unknown host");
     let plan=inspect(&host)?;
@@ -193,7 +251,11 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
             .with_context(||format!("Check Resume for {}",w.name))?;
     }
     ensure!(!next.upgrade_recovery()?,"Check saved conversations in Resume");
-    println!("Host compatible. {} windows restarted. Check client prompts in MAID.",plan.len());
+    let extra:Vec<_>=rows.iter().filter(|v|v.alive && !plan.iter().any(|(w,_)|w.id==v.id)).collect();
+    println!("Host compatible. {} planned windows restarted, {} additional live, {} live total.",
+        plan.len(),extra.len(),rows.iter().filter(|v|v.alive).count());
+    for w in extra {println!("Additional live window: {}",w.name);}
+    println!("Check client prompts in MAID.");
     Ok(())
 }
 
@@ -242,7 +304,17 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn batch_restores_two_windows_and_respects_a_writer()->Result<()> {
+    fn batch_restores_two_windows_and_respects_a_writer()->Result<()> { batch(false,false) }
+    #[cfg(windows)]
+    #[test]
+    fn staged_windows_reopen_after_unbound_client_is_resolved()->Result<()> { batch(true,false) }
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn installed_grok_shutdown()->Result<()> {batch(false,true)}
+
+    #[cfg(windows)]
+    fn batch(stage:bool,grok:bool)->Result<()> {
         use std::{fs,process::{Child,Command}};
         struct Guard(Child);
         impl Drop for Guard {fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
@@ -269,6 +341,34 @@ mod tests {
         // Simulate the original frontend before attaching the upgrade client.
         writer.skew=false;
         let mut ids=vec![];
+        if grok {
+            let cwd=std::env::var("MAID_GROK_TEST_CWD")?;
+            let project=Path::new(&cwd);
+            let key=crate::history::catalog(project,&["grok".into()])?.rows.into_iter().next().context("Missing isolated test history")?.key;
+            let w=writer.resume(project,&key,30,120)?;
+            let wait_idle=|h:&Host|->Result<()> {
+                for _ in 0..100 {
+                    if grok_prompt(&h.snapshot(&w.id,0)?,false){return Ok(())}
+                    sleep(Duration::from_millis(150));
+                }
+                anyhow::bail!("Grok prompt unavailable")
+            };
+            wait_idle(&writer)?;
+            let mut current=None;
+            switch(&state,false,|_|{
+                assert!(old.0.wait()?.success());
+                let (guard,h)=launch(false)?;
+                current=Some(guard);
+                Ok(h)
+            })?;
+            let new=Host::negotiated_existing(&state)?;
+            wait_idle(&new)?;
+            assert_eq!(new.resume(project,&key,30,120)?.id,w.id);
+            assert_eq!(new.list()?.len(),1);
+            new.close(&w.id)?;
+            new.stop_if_idle()?;
+            return Ok(())
+        }
         for n in 1..=2{
             let id=format!("22000000-0000-0000-0000-{:012}",n);
             let file=format!("rollout-2026-12-10T00-00-00-{id}.jsonl");
@@ -284,6 +384,25 @@ mod tests {
         assert!(run(&state,true).is_err());
         assert!(run(&state,false).is_err());
         assert_eq!(writer.list()?.iter().filter(|w|w.alive).count(),3);
+        if stage {
+            for _ in 0..80{
+                if writer.list()?.iter().filter(|w|ids.contains(&w.id)).all(|w|w.activity=="Idle"){break}
+                sleep(Duration::from_millis(40));
+            }
+            let checker=Host::negotiated_existing(&state)?;
+            let mut plan=inspect_batch(&checker,true)?;
+            assert_eq!(plan.len(),2);
+            plan[0].1=u64::MAX; // harmless frame change must settle without replaying exit
+            drain_batch(&checker,&plan,true)?;
+            for _ in 0..80 {
+                if writer.list()?.iter().filter(|w|w.alive).count()==1{break}
+                sleep(Duration::from_millis(50));
+            }
+            let live=writer.list()?.into_iter().filter(|w|w.alive).collect::<Vec<_>>();
+            assert_eq!(live.len(),1);
+            assert_eq!(live[0].id,unbound.id);
+            writer.close(&unbound.id)?;
+        } else {
         writer.close(&unbound.id)?;
         writer.acquire(&ids[1])?;
         assert!(run(&state,false).is_err());
@@ -308,6 +427,7 @@ mod tests {
         assert_eq!(writer.list()?.iter().filter(|w|w.alive).count(),2);
         fs::write(&path,original)?;
         run(&state,true)?;
+        }
         let mut current=None;
         switch(&state,false,|_|{
             assert!(old.0.wait()?.success());
@@ -316,7 +436,12 @@ mod tests {
             Ok(h)
         })?;
         let new=Host::negotiated_existing(&state)?;
-        for id in ids {new.close(&id)?;}
+        let restored=new.list()?;
+        assert_eq!(restored.iter().filter(|r|r.alive).count(),2);
+        for id in ids {
+            assert!(restored.iter().any(|r|r.id==id && r.alive));
+            new.close(&id)?;
+        }
         new.stop_if_idle()?;
         Ok(())
     }

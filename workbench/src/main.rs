@@ -129,8 +129,12 @@ fn main() -> Result<()> {
         Some("--upgrade-host") => {
             let check = match args.next().as_deref() {
                 None => false,
+                Some("--stage-ready") if args.next().is_none() => {
+                    let index=startup::installed_index(&env::current_exe()?)?;
+                    return switch_host::stage_ready(&startup::installed_host_state(&index)?)
+                }
                 Some("--check") if args.next().is_none() => true,
-                _ => bail!("Usage: maid --upgrade-host [--check]"),
+                _ => bail!("Usage: maid --upgrade-host [--check | --stage-ready]"),
             };
             let index=startup::installed_index(&env::current_exe()?)?;
             switch_host::run(&startup::installed_host_state(&index)?,check)
@@ -177,7 +181,23 @@ fn main() -> Result<()> {
             println!("MAID {}\nBinary: {}\nProject index: {} ({})",env!("CARGO_PKG_VERSION"),exe.display(),index.display(),if index.is_file(){"present"}else{"missing"});
             let state=startup::installed_host_state(&index)?;
             match host::Host::negotiated_existing(&state) {
-                Ok(h)=>println!("Host: {} | {} live",h.warning().unwrap_or("compatible"),h.list()?.iter().filter(|w|w.alive).count()),
+                Ok(h)=>{
+                    let rows=h.list()?;
+                    println!("Host: {} | {} live",h.warning().unwrap_or("compatible"),rows.iter().filter(|w|w.alive).count());
+                    println!("Running host version: {}",h.version);
+                    if h.skew {
+                        for (id,why) in h.upgrade_blockers()? {
+                            let row=rows.iter().find(|w|w.id==id);
+                            if why==host::UpgradeBlocker::AwaitingClientCheckpoint && row.is_some_and(|w|w.activity=="Idle" && w.receive_left==0){continue}
+                            println!("  {} - {}", row.map_or(id.as_str(),|w|&w.name),
+                                match row {
+                                    Some(w) if why==host::UpgradeBlocker::AwaitingClientCheckpoint && w.receive_left!=0=>"Active receiving grant",
+                                    Some(w) if why==host::UpgradeBlocker::AwaitingClientCheckpoint=>&w.activity,
+                                    _=>why.message()
+                                });
+                        }
+                    }
+                },
                 Err(e)=>println!("Host unavailable: {e}"),
             }
             Ok(())
@@ -194,7 +214,7 @@ fn main() -> Result<()> {
             Ok(())
         },
         Some("--version"|"-V")=>{println!("MAID {}",env!("CARGO_PKG_VERSION"));Ok(())},
-        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --secretary-guide [en|zh-CN] (troubleshooting guide, default zh-CN)\nmaid --clients (local discovery and capabilities)\nmaid --pty-smoke | --version | --diagnose (show active installation and index)\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nmaid msg --help (contacts, send, lookup, AGY MCP setup)\nmaid bridge (one JSON request on stdin inside MAID: help, window_context, role, set_role, secretary-only workspace_status and secretary_note; workflow operations require resume)\nmaid --upgrade-host [--check] (restart idle saved clients for a pending update)\nInstaller maintenance: --prepare-host-upgrade | --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
+        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --secretary-guide [en|zh-CN] (troubleshooting guide, default zh-CN)\nmaid --clients (local discovery and capabilities)\nmaid --pty-smoke | --version | --diagnose (show active installation and index)\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nmaid msg --help (contacts, send, lookup, AGY MCP setup)\nmaid bridge (one JSON request on stdin inside MAID: help, window_context, role, set_role, secretary-only workspace_status and secretary_note; workflow operations require resume)\nmaid --upgrade-host [--check | --stage-ready] (restart idle saved clients for a pending update)\nInstaller maintenance: --prepare-host-upgrade | --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
         first => {
             let mut rest: Vec<_> = first.map(String::from).into_iter().chain(args).collect();
             if let Some(command)=rest.first(){if !command.starts_with("-") || command=="--thread"{return startup::legacy(&env::current_exe()?, &rest);}}

@@ -21,7 +21,7 @@ adapters! {
     ("claude", None, Some("--resume"), false),
     ("agy", None, Some("--conversation"), false),
     ("dsh", None, None, true),
-    ("grok", None, None, false),
+    ("grok", None, Some("--resume"), false),
     ("opencode", None, None, false),
     ("pi", None, None, false),
     ("gemini", Some("@google/gemini-cli"), None, false),
@@ -56,7 +56,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for a in ALL {
             assert!(seen.insert(a.kind));
-            assert_eq!(a.resume.is_some(), matches!(a.kind, "codex" | "claude" | "agy"));
+            assert_eq!(a.resume.is_some(), matches!(a.kind, "codex" | "claude" | "agy" | "grok"));
             assert_eq!(crate::host::supports_followup(a.kind),
                 matches!(a.kind,"codex" | "dsh") || cfg!(windows) && a.kind=="shell");
         }

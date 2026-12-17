@@ -17,15 +17,15 @@ const LOG_PREFIX: u64 = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Client { Codex, Claude, Agy }
+pub enum Client { Codex, Claude, Agy, Grok }
 
 impl Client {
     pub fn kind(self) -> &'static str {
-        match self { Self::Codex => "codex", Self::Claude => "claude", Self::Agy => "agy" }
+        match self { Self::Codex => "codex", Self::Claude => "claude", Self::Grok => "grok", Self::Agy => "agy" }
     }
 
     pub fn label(self) -> &'static str {
-        match self { Self::Codex => "Codex", Self::Claude => "Claude", Self::Agy => "Antigravity" }
+        match self { Self::Codex => "Codex", Self::Claude => "Claude", Self::Grok => "Grok", Self::Agy => "Antigravity" }
     }
 
     pub fn args(self, id: &str) -> Result<[&str; 2]> {
@@ -59,7 +59,7 @@ pub struct Catalog {
     pub unavailable: Vec<&'static str>,
 }
 
-struct Roots { codex: PathBuf, claude: PathBuf, agy: PathBuf }
+struct Roots { grok: PathBuf, codex: PathBuf, claude: PathBuf, agy: PathBuf }
 
 impl Roots {
     fn current() -> Result<Self> {
@@ -67,7 +67,7 @@ impl Roots {
             .map(PathBuf::from).filter(|p| p.is_absolute()).context("Cannot locate local client history")?;
         let configured = |var, default: &str| std::env::var_os(var).map(PathBuf::from)
             .filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(default));
-        Ok(Self { codex: configured("CODEX_HOME", ".codex"), claude: configured("CLAUDE_CONFIG_DIR", ".claude"),
+        Ok(Self { grok: configured("GROK_HOME",".grok"), codex: configured("CODEX_HOME", ".codex"), claude: configured("CLAUDE_CONFIG_DIR", ".claude"),
             agy: home.join(".gemini/antigravity-cli") })
     }
 
@@ -75,6 +75,7 @@ impl Roots {
         match client {
             Client::Codex => Some(self.codex.join("sessions")),
             Client::Claude => Some(self.claude.join("projects")),
+            Client::Grok => Some(self.grok.join("sessions")),
             Client::Agy => None,
         }
     }
@@ -168,7 +169,7 @@ fn files_at(root: &Path, levels: usize) -> Result<Vec<(PathBuf, u64)>> {
 
 #[cfg(all(test, windows))]
 pub(crate) fn test_codex_key(home:&Path,project:&Path,excluded:&str)->Result<Key>{
-    let roots=Roots{codex:home.into(),claude:home.into(),agy:home.into()};
+    let roots=Roots{grok:home.into(),codex:home.into(),claude:home.into(),agy:home.into()};
     let keys=files_at(&home.join("sessions"),4)?.into_iter()
         .filter_map(|(path,_)|log_key(Client::Codex,&path))
         .filter(|k|k.id!=excluded && verify_identity_in(&roots,k,project).is_ok()).collect::<Vec<_>>();
@@ -190,7 +191,7 @@ fn log_key(client: Client, log: &Path) -> Option<Key> {
             thread.get(thread.len().checked_sub(36)?..)?
         },
         Client::Claude => stem,
-        Client::Agy => return None,
+        Client::Grok | Client::Agy => return None,
     };
     uuid(id).then(|| Key { client, id: id.to_ascii_lowercase(), log: Some(log.to_owned()) })
 }
@@ -239,7 +240,7 @@ fn read_log(roots: &Roots, key: &Key, project: &Path) -> Option<String> {
                     }
                 }
             }
-            Client::Agy => unreachable!(),
+            Client::Grok | Client::Agy => unreachable!(),
         }
         true
     }).ok()?;
@@ -353,6 +354,39 @@ fn scan_agy(roots: &Roots, project: &Path, id: Option<&str>) -> Result<Vec<Row>>
         if rows.len() >= MAX_ROWS { break; }
     }
     Ok(rows)
+}
+
+fn scan_grok(roots:&Roots, project:&Path, wanted:Option<&str>)->Result<Vec<Row>> {
+    let root=roots.grok.join("sessions");
+    if !root.try_exists()? {return Ok(vec![])}
+    let mut rows=Vec::new();
+    for folder in fs::read_dir(&root)?.flatten().take(MAX_FILES) {
+        if !folder.file_type()?.is_dir(){continue}
+        let Some(name)=folder.file_name().to_str().map(str::to_owned) else{continue};
+        let encoded=name.replace("%5C","/").replace("%5c","/");
+        if !agy_workspace(&format!("file:///{encoded}")).is_some_and(|p|same_project(&p,project)){continue}
+        for dir in fs::read_dir(folder.path())?.flatten().take(MAX_FILES) {
+            let id=dir.file_name().to_string_lossy().into_owned();
+            if !uuid(&id) || wanted.is_some_and(|v|v!=id) || !dir.file_type()?.is_dir(){continue}
+            let rel=Path::new(&name).join(&id).join("summary.json");
+            let Some(path)=safe_log(&root,&rel) else{continue};
+            let Some(log)=safe_log(&root,&rel.with_file_name("chat_history.jsonl")) else{continue};
+            if log.metadata()?.len()==0 || path.metadata()?.len()>2*1024*1024 {continue}
+            let Ok(meta)=serde_json::from_reader::<_,Value>(File::open(path)?) else{continue};
+            if meta["info"]["id"]!=id || !meta["info"]["cwd"].as_str().is_some_and(|v|same_project(Path::new(v),project))
+                || meta["num_chat_messages"].as_u64().unwrap_or_default()==0 {continue}
+            let key=Key{client:Client::Grok,id,log:Some(rel)};
+            rows.push(Row{key,updated:timestamp(log.metadata()?.modified()?),role_hint:None,
+                title:title(meta["generated_title"].as_str().unwrap_or_default(),Client::Grok),availability:Availability::Ready});
+        }
+    }
+    Ok(rows)
+}
+
+pub(crate) fn grok_saved(project:&Path,id:&str)->Result<Key>{
+    let mut rows=scan_grok(&Roots::current()?,&project.canonicalize()?,Some(id))?;
+    ensure!(rows.len()==1,"Expected one saved Grok conversation");
+    Ok(rows.remove(0).key)
 }
 
 fn lock_held(path: &Path) -> std::io::Result<bool> {
@@ -520,6 +554,10 @@ fn active(roots: &Roots, key: &Key, claude: &ClaudePresence) -> std::io::Result<
     let file = format!("{}.lock", key.id);
     match key.client {
         Client::Codex => lock_held(&roots.codex.join("thread-writer-locks").join(file)),
+        Client::Grok => {
+            let rel=key.log.as_ref().ok_or_else(||std::io::Error::other("Missing Grok history"))?;
+            lock_held(&roots.grok.join("sessions").join(rel).with_file_name("chat_history.jsonl.lock"))
+        }
         Client::Claude => claude.active(&key.id),
         Client::Agy => {
             let own=lock_held(&roots.agy.join("presence").join(&file));
@@ -538,9 +576,9 @@ pub fn catalog(project: &Path, clients: &[String]) -> Result<Catalog> {
 fn scan(roots: &Roots, project: &Path, clients: &[String]) -> Result<Catalog> {
     let mut catalog = Catalog { rows: Vec::new(), unavailable: Vec::new() };
     let open_claude = if clients.iter().any(|kind|kind==Client::Claude.kind()){active_claude(roots)}else{ClaudePresence::default()};
-    for client in [Client::Codex, Client::Claude, Client::Agy] {
+    for client in [Client::Codex, Client::Claude, Client::Agy, Client::Grok] {
         if !clients.iter().any(|kind| kind == client.kind()) { continue; }
-        let result = if client == Client::Agy { scan_agy(roots, project, None) } else { scan_logs(roots, client, project) };
+        let result = if client == Client::Grok { scan_grok(roots,project,None) } else if client == Client::Agy { scan_agy(roots, project, None) } else { scan_logs(roots, client, project) };
         match result {
             Ok(mut rows) => {
                 let root=roots.resume_root(client);
@@ -607,6 +645,7 @@ pub fn messages(key:&Key,project:&Path)->Result<String>{
 }
 
 fn messages_in(roots:&Roots,key:&Key,project:&Path)->Result<String>{
+    ensure!(key.client!=Client::Grok,"Grok: use native Resume to read this conversation.");
     ensure!(key.client!=Client::Agy,"Antigravity: use native Resume to read this conversation.");
     verify_identity_in(roots,key,project)?;
     let root=roots.log_root(key.client).context("History unavailable")?;
@@ -675,6 +714,7 @@ pub fn verify_saved_identity(key: &Key, project: &Path) -> Result<()> {
 fn verify_identity_in(roots: &Roots, key: &Key, project: &Path) -> Result<()> {
     key.client.args(&key.id)?;
     let matches = match key.client {
+        Client::Grok => scan_grok(roots,project,Some(&key.id))?.iter().any(|r|r.key.log==key.log),
         Client::Agy => key.log.is_none() && !scan_agy(roots, project, Some(&key.id))?.is_empty(),
         _ => read_log(roots, key, project).is_some(),
     };
@@ -793,6 +833,22 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    #[cfg(windows)]
+    fn grok_identity_requires_project_id_and_saved_messages()->Result<()> {
+        let f=Fixture::new()?;
+        let name=file_uri(&f.project).trim_start_matches("file:///").replace(":","%3A").replace("/","%5C");
+        let dir=f.roots.grok.join("sessions").join(name).join(OLD);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("chat_history.jsonl"),"{}")?;
+        for (id,cwd,count,expected) in [(OLD,&f.project,1,1),(NEW,&f.project,1,0),(OLD,&f.other,1,0),(OLD,&f.project,0,0)]{
+            fs::write(dir.join("summary.json"),json!({"info":{"id":id,"cwd":cwd},"num_chat_messages":count}).to_string())?;
+            assert_eq!(scan_grok(&f.roots,&f.project,None)?.len(),expected);
+        }
+        assert_eq!(Client::Grok.args(OLD)?,["--resume",OLD]);
+        Ok(())
+    }
+
     struct Fixture { base: PathBuf, roots: Roots, project: PathBuf, other: PathBuf }
 
     impl Fixture {
@@ -801,7 +857,7 @@ mod tests {
             let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let base = std::env::temp_dir().join(format!("maid history {} {n}", std::process::id()));
             fs::create_dir(&base)?;
-            let roots = Roots { codex: base.join("codex"), claude: base.join("claude"), agy: base.join("antigravity-cli") };
+            let roots = Roots { grok:base.join("grok"), codex: base.join("codex"), claude: base.join("claude"), agy: base.join("antigravity-cli") };
             let project = base.join("app one");
             let other = base.join("app one copy");
             fs::create_dir(&project)?;
@@ -817,7 +873,7 @@ mod tests {
                 Client::Claude => (PathBuf::from(format!("workspace/{id}.jsonl")),
                     vec![json!({"type":"mode","sessionId":id}),
                          json!({"type":"user","sessionId":id,"cwd":cwd,"message":{"content":[{"type":"text","text":text}]}})]),
-                Client::Agy => unreachable!(),
+                Client::Grok | Client::Agy => unreachable!(),
             };
             let path = self.roots.log_root(client).unwrap().join(&relative);
             fs::create_dir_all(path.parent().unwrap())?;

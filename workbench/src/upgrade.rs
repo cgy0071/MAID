@@ -104,15 +104,24 @@ pub(super) fn begin(db: &Connection, id: &str) -> Result<()> {
 
 pub(super) fn finish(db: &Connection, id: &str) -> Result<()> {
     let tx=db.unchecked_transaction()?;
-    let (target,record):(String,String)=tx.query_row(
-        "SELECT target,record FROM upgrade_checkpoints WHERE id=?1 AND progress='starting'",
-        [id], |r|Ok((r.get(0)?,r.get(1)?)))?;
+    let record:String=tx.query_row(
+        "SELECT record FROM upgrade_checkpoints WHERE id=?1 AND progress='starting'",
+        [id], |r|r.get(0))?;
     let restored:Checkpoint=serde_json::from_str(&record)?;
+    archive_resolved(&tx,id,&restored)?;
+    ensure!(tx.execute(
+        "DELETE FROM upgrade_checkpoints WHERE id=?1 AND progress='starting'", [id]
+    )? == 1, "Saved window launch could not be committed");
+    tx.commit()?;
+    Ok(())
+}
+
+pub(super) fn archive_resolved(tx:&Connection,id:&str,restored:&Checkpoint)->Result<()> {
     restored.validate_identity(id)?;
-    let failed=tx.prepare("SELECT id,record FROM upgrade_checkpoints WHERE target=?1 AND progress='failed'")?
-        .query_map([&target], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?
+    let failed=tx.prepare("SELECT id,target,record FROM upgrade_checkpoints WHERE progress='failed'")?
+        .query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (old,data) in failed {
+    for (old,target,data) in failed {
         let Ok(cp)=serde_json::from_str::<Checkpoint>(&data) else {continue};
         if cp.validate_identity(&old).is_ok() && cp.key.client==restored.key.client &&
             cp.key.id==restored.key.id && cp.info.cwd==restored.info.cwd && cp.info.secretary==restored.info.secretary {
@@ -121,10 +130,6 @@ pub(super) fn finish(db: &Connection, id: &str) -> Result<()> {
             tx.execute("DELETE FROM upgrade_checkpoints WHERE id=?1 AND progress='failed'",[old])?;
         }
     }
-    ensure!(tx.execute(
-        "DELETE FROM upgrade_checkpoints WHERE id=?1 AND progress='starting'", [id]
-    )? == 1, "Saved window launch could not be committed");
-    tx.commit()?;
     Ok(())
 }
 
@@ -210,6 +215,26 @@ mod tests {
     }
 
     #[test]
+    fn manual_recovery_keeps_other_projects_and_secretary_failures()->Result<()> {
+        let mut db=Connection::open_in_memory()?;
+        init(&db)?;
+        let mut other=cp("native-other");
+        other.info.cwd.push_str("/other");
+        let mut sec=cp("native-sec");
+        sec.info.secretary=!sec.info.secretary;
+        stage(&db,OTHER,&[cp("native-a"),other,sec])?;
+        for id in ["native-a","native-other","native-sec"] {fail(&db,id)?;}
+        for _ in 0..2 {
+            let tx=db.transaction()?;
+            archive_resolved(&tx,"native-new",&cp("native-new"))?;
+            tx.commit()?;
+        }
+        assert_eq!(db.query_row("SELECT count(*) FROM upgrade_recovered_failures",[],|r|r.get::<_,usize>(0))?,1);
+        assert_eq!(db.query_row("SELECT count(*) FROM upgrade_checkpoints",[],|r|r.get::<_,usize>(0))?,2);
+        Ok(())
+    }
+
+    #[test]
     fn previous_failure_is_auditable_but_does_not_flag_new_build() -> Result<()> {
         let db = Connection::open_in_memory()?;
         init(&db)?;
@@ -220,7 +245,8 @@ mod tests {
         begin(&db, "native-new")?;
         finish(&db, "native-new")?;
         assert!(!needs_review(&db, CURRENT)?);
-        assert!(needs_review(&db, OTHER)?);
+        assert!(!needs_review(&db, OTHER)?);
+        assert_eq!(db.query_row("SELECT target FROM upgrade_recovered_failures WHERE id='native-old'",[],|r|r.get::<_,String>(0))?,OTHER);
         Ok(())
     }
 
