@@ -750,32 +750,47 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "child process for the writer ownership test"]
+    fn writer_fixture() -> Result<()> {
+        let id = std::env::var("MAID_FIXTURE_LOCK")?;
+        ensure!(id == OLD || id == NEW, "Invalid fixture ID");
+        let path = Path::new("../codex/thread-writer-locks").join(format!("{id}.lock"));
+        let file = File::options().read(true).write(true).create_new(true).open(&path)?;
+        file.lock()?;
+        fs::write(path.with_extension("ready"), std::process::id().to_string())?;
+        std::thread::sleep(Duration::from_secs(60));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn new_codex_requires_matching_live_writer_job_and_project() -> Result<()> {
         let f=Fixture::new()?;
         f.log(Client::Codex,OLD,&f.project,1,"correct")?;
         f.log(Client::Codex,NEW,&f.project,2,"wrong")?;
         let locks=f.roots.codex.join("thread-writer-locks");
         fs::create_dir_all(&locks)?;
-        fs::write(locks.join(format!("{NEW}.lock")),b"")?;
-        let session=crate::session::Session::spawn(&crate::projects::friendly_path(&f.project),24,100)?;
-        let path=crate::projects::friendly_path(&locks).join(format!("{OLD}.lock"));
-        let cmd=format!("powershell -NoProfile -Command \"$f=[IO.File]::Open('{}','OpenOrCreate','ReadWrite','ReadWrite'); $f.Lock(0,1); Start-Sleep 20\"\r",path.display());
-        session.input(cmd.as_bytes())?;
+        let start = |id: &str| -> Result<crate::session::Session> {
+            let session = crate::session::Session::spawn(&crate::projects::friendly_path(&f.project),24,100)?;
+            let exe = crate::projects::friendly_path(&std::env::current_exe()?);
+            session.input(format!("set MAID_FIXTURE_LOCK={id}\r\"{}\" --exact history::tests::writer_fixture --ignored\r",exe.display()).as_bytes())?;
+            let ready = locks.join(format!("{id}.ready"));
+            for _ in 0..200 {
+                if let Some(pid) = fs::read_to_string(&ready).ok().and_then(|v|v.parse::<u32>().ok()) {
+                    ensure!(session.owns_pid(pid), "Fixture writer outside terminal job");
+                    return Ok(session);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            anyhow::bail!("Writer fixture did not acquire its lock")
+        };
+        let session=start(OLD)?;
         let owns=|pid|session.owns_pid(pid);
-        for _ in 0..100 {
-            if discover_in(&f.roots,&f.project,owns).is_ok(){break}
-            std::thread::sleep(Duration::from_millis(50));
-        }
         assert_eq!(discover_in(&f.roots,&f.project,owns)?.id,OLD);
         assert!(discover_in(&f.roots,&f.project,|_|false).is_err());
         assert!(discover_in(&f.roots,&f.other,owns).is_err());
-        let second=crate::session::Session::spawn(&crate::projects::friendly_path(&f.project),24,100)?;
-        second.input(cmd.replace(OLD,NEW).as_bytes())?;
+        let second=start(NEW)?;
         let other=|pid|second.owns_pid(pid);
-        for _ in 0..100 {
-            if discover_in(&f.roots,&f.project,other).is_ok(){break}
-            std::thread::sleep(Duration::from_millis(50));
-        }
         assert_eq!(discover_in(&f.roots,&f.project,other)?.id,NEW);
         assert_eq!(discover_in(&f.roots,&f.project,owns)?.id,OLD);
         assert!(discover_in(&f.roots,&f.project,|pid|owns(pid)||other(pid)).is_err());
