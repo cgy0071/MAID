@@ -3,6 +3,65 @@ use crate::host::{activity_label, Host, Info, Snapshot, UpgradeBlocker};
 use anyhow::{ensure, Context, Result};
 use std::{path::Path, thread::sleep, time::{Duration, Instant}};
 
+// Annotate local display copies only. All host operations use the original IDs.
+pub(super) fn label_windows(rows: &mut [Info], use_env: bool) {
+    let Ok((index, config)) = std::env::current_exe()
+        .and_then(|exe| crate::startup::resolve_index(&exe,None,use_env).map_err(std::io::Error::other))
+        else { return };
+    let Some(parent) = index.parent() else { return };
+    let db = config.map(|p|p.with_extension("roles.sqlite3"))
+        .unwrap_or_else(||parent.join("native-workbench-state/roles.sqlite3"));
+    apply_labels(rows, &crate::projects::load(&index).unwrap_or_default(),
+        &crate::ledger::role_labels(&db).unwrap_or_default());
+}
+
+fn apply_labels(rows: &mut [Info], projects: &[(String,std::path::PathBuf)],
+                roles: &std::collections::HashMap<String,String>) {
+    let mut counts = std::collections::HashMap::new();
+    let labels: Vec<_> = rows.iter().map(|w| {
+        let cwd = crate::projects::friendly_path(Path::new(&w.cwd));
+        let project = if w.secretary { "Secretary" } else {
+            projects.iter().find(|(_,p)|p.to_string_lossy().eq_ignore_ascii_case(&cwd.to_string_lossy()))
+                .map(|(name,_)|name.as_str())
+                .or_else(||cwd.file_name()?.to_str()).unwrap_or("Project")
+        };
+        let role = roles.get(&w.id).map(|r|crate::plain(r)).unwrap_or_default();
+        let role = role.trim();
+        let raw = crate::plain(&w.name).replace(" (resumed) #"," #");
+        let (client, suffix) = raw.rsplit_once(" #")
+            .filter(|(_,n)|!n.is_empty() && n.bytes().all(|b|b.is_ascii_digit()))
+            .map_or((raw.as_str(),String::new()),|(base,n)|(base,format!(" #{n}")));
+        let mut label = crate::plain(project);
+        if !role.is_empty() && !(w.secretary && role.eq_ignore_ascii_case("secretary")) {
+            label.push_str(&format!(" / {role}"));
+        }
+        label.push_str(&format!(" ({client})"));
+        if w.alive { *counts.entry(label.to_lowercase()).or_insert(0usize) += 1; }
+        (label,suffix)
+    }).collect();
+    for (w,(mut label,suffix)) in rows.iter_mut().zip(labels) {
+        if counts.get(&label.to_lowercase()).copied().unwrap_or(0)>1 {
+            label.push_str(&suffix);
+        }
+        w.name=label;
+    }
+}
+
+#[test]
+fn old_host_labels_follow_sidebar_and_disambiguate_only_duplicates() {
+    let mut rows:Vec<Info>=(1..=5).map(|i|serde_json::from_value(serde_json::json!({
+        "id":i.to_string(),"kind":"codex","name":format!("codex #{i}"),
+        "cwd":if i==3 {"beta"} else {"alpha"},"secretary":i==4,"alive":true
+    })).unwrap()).collect();
+    let roles=std::collections::HashMap::from([
+        ("1".into(),"Planner".into()),("2".into(),"Planner".into()),("3".into(),"Planner".into())]);
+    apply_labels(&mut rows,&[("Docs".into(),"alpha".into())],&roles);
+    assert_eq!(rows.iter().map(|w|w.name.as_str()).collect::<Vec<_>>(),
+        ["Docs / Planner (codex) #1","Docs / Planner (codex) #2","beta / Planner (codex)",
+         "Secretary (codex)","Docs (codex)"]);
+    assert_eq!(rows[0].id,"1");
+}
+
 fn empty(kind: &str, shot: &Snapshot) -> bool {
     if kind=="grok" {return grok_prompt(shot,false)}
     let Some((row, 2)) = shot.cursor_position else { return false };
@@ -39,7 +98,9 @@ fn inspect_batch(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
     let blockers = host.upgrade_blockers()?;
     let mut plan = vec![];
     let mut blocked = false;
-    for w in host.list()?.into_iter().filter(|w| w.alive) {
+    let mut rows=host.list()?;
+    label_windows(&mut rows,false);
+    for w in rows.into_iter().filter(|w| w.alive) {
         let reason = match blockers.get(&w.id) {
             Some(UpgradeBlocker::AwaitingClientCheckpoint) => {
                 if w.receive_left != 0 { "Active receiving grant" }
@@ -216,7 +277,8 @@ fn expected_windows(host:&Host, plan:&[(Info,u64)])->Result<Vec<Info>> {
     if host.durable_stage {
         let saved=host.staged_windows()?;
         if !saved.is_empty() {
-            let rows=host.list()?;
+            let mut rows=host.list()?;
+            label_windows(&mut rows,false);
             for id in saved {
                 let row=rows.iter().find(|w|w.id==id && !w.alive)
                     .context("Saved window changed. Check Resume before switching.")?;
@@ -262,6 +324,8 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
             Err(e)=>return Err(e),
         };
         if Instant::now()>=until {
+            let mut rows=rows;
+            label_windows(&mut rows,false);
             for w in rows.iter().filter(|w|w.alive){println!("Still open: {}",w.name);}
             anyhow::bail!("Previous host retained. Check remaining clients and tasks. No forced termination.")
         }
@@ -269,7 +333,8 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
     };
     drop(host);
     ensure!(!next.skew,"Another host started. Check maid --diagnose.");
-    let rows=next.list()?;
+    let mut rows=next.list()?;
+    label_windows(&mut rows,false);
     for w in &expected {
         rows.iter().find(|v|v.id==w.id && v.alive && v.cwd==w.cwd && v.kind==w.kind)
             .with_context(||format!("Check Resume for {}",w.name))?;

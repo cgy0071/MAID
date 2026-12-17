@@ -182,7 +182,8 @@ fn main() -> Result<()> {
             let state=startup::installed_host_state(&index)?;
             match host::Host::negotiated_existing(&state) {
                 Ok(h)=>{
-                    let rows=h.list()?;
+                    let mut rows=h.list()?;
+                    switch_host::label_windows(&mut rows,true);
                     println!("Host: {} | {} live",h.warning().unwrap_or("compatible"),rows.iter().filter(|w|w.alive).count());
                     println!("Running host version: {}",h.version);
                     if h.skew {

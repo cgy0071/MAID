@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.12.0-rc.8 - Preview
+
+- Identify conversations by project and sidebar role in host upgrade checks and diagnostics. Keep numbers only when needed to distinguish windows.
+
 ## v0.12.0-rc.7 - Preview
 
 - Installed sessions prefer the channel launcher over stale release directories. Find update and channel commands in both --help and the workbench guide.
