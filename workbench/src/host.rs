@@ -586,12 +586,42 @@ pub(crate) fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
         Some(_)=>return "Needs input",
         None=>{}
     }
+    if kind == "grok" {
+        let mut tail = rows.iter().rev().map(|s| s.trim()).filter(|s| !s.is_empty());
+        let footer = tail.next().unwrap_or_default();
+        let mut keys = footer.split('│').map(str::trim);
+        if !keys.next().is_some_and(|s| s.eq_ignore_ascii_case("Shift+Tab:mode")) {
+            return "Unknown";
+        }
+        if keys.clone().any(|s| s.eq_ignore_ascii_case("Ctrl+c:cancel")) {
+            return "Working";
+        }
+        if keys.any(|s| s.eq_ignore_ascii_case("Ctrl+x:shortcuts"))
+            && tail.next().is_some_and(|s| s.starts_with('└'))
+            && tail.next().is_some_and(|s| s.trim_matches('│').trim() == ">")
+            && tail.next().is_some_and(|s| s.starts_with('┌'))
+        {
+            return "Idle";
+        }
+        return "Unknown";
+    }
     if kind=="agy" && agy_busy_footer(screen){return "Working"}
     if rows.iter().rev().take(8).any(|s|s.to_ascii_lowercase().contains("esc to interrupt")) {return "Working"}
     if rows.iter().rev().take(5).any(|s|idle_composer(kind,s)) {return "Idle"}
     "Unknown"
 }
 
+#[test]
+fn grok_footer_distinguishes_activity_from_history_and_drafts() {
+    let status = |input: &str, keys: &str| {
+        let mut p = vt100::Parser::new(12, 90, 0);
+        p.process(format!("Waiting for response… 5s\r\nesc to interrupt\r\n┌────┐\r\n│ > {input} │\r\n└────┘\r\nShift+Tab:mode  │  {keys}Ctrl+x:shortcuts").as_bytes());
+        activity_label("grok", p.screen())
+    };
+    assert_eq!(status("", "Ctrl+c:cancel  │  "), "Working");
+    assert_eq!(status("", ""), "Idle");
+    assert_eq!(status("draft", ""), "Unknown");
+}
 #[test]
 fn activity_has_conservative_defaults(){
     let mut p=vt100::Parser::new(10,80,0);
