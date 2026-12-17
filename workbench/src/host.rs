@@ -977,8 +977,7 @@ impl Hub{
         "SELECT lower(hex(randomblob(16))),lower(hex(randomblob(32)))",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let exe = std::env::current_exe()?;
     let bin = exe.to_string_lossy();
-    let child_path = std::env::join_paths(std::iter::once(exe.parent().context("Missing binary directory")?.to_owned())
-        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())))?;
+    let child_path = session_path(&exe, &std::env::var_os("PATH").unwrap_or_default())?;
     #[cfg(test)]
     if history.is_some() && std::env::var_os("MAID_TEST_RESUME_SHELL").is_some() {
         let session = Session::spawn(Path::new(&info.cwd), rows, cols)?;
@@ -1517,6 +1516,39 @@ impl Hub{
 
 const BUILD:&str=env!("MAID_BUILD");
 const HOST_BUILD:&str=env!("MAID_HOST_BUILD");
+
+// Installed shells follow the channel pointer, even when the host predates
+// an update. MAID_REPLY_EXE remains pinned to the owning host.
+fn session_path(exe: &Path, inherited: &std::ffi::OsStr) -> Result<std::ffi::OsString> {
+    let dir = exe.parent().context("Missing binary directory")?;
+    let releases = dir.parent().filter(|p| p.ends_with("releases"));
+    let bin = releases.and_then(Path::parent).filter(|root| {
+        root.join("current.txt").is_file() && root.join("bin/maid.cmd").is_file()
+    }).map(|root| root.join("bin"));
+    let first = bin.as_deref().unwrap_or(dir);
+    let rest = std::env::split_paths(inherited).filter(|p| {
+        p != first && !(bin.is_some() && p.parent() == releases)
+    });
+    Ok(std::env::join_paths(std::iter::once(first.to_owned()).chain(rest))?)
+}
+
+#[test]
+fn installed_shell_prefers_launcher_and_portable_stays_local() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("maid-path-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+    let bin = root.join("bin");
+    let old = root.join("releases/old");
+    let tools = root.join("tools");
+    let exe = old.join("maid.exe");
+    std::fs::create_dir_all(&bin)?;
+    std::fs::write(bin.join("maid.cmd"), "")?;
+    let path = std::env::join_paths([&old, &tools, &bin])?;
+    assert_eq!(std::env::split_paths(&session_path(&exe, &path)?).next(), Some(old));
+    std::fs::write(root.join("current.txt"), "new")?;
+    assert_eq!(std::env::split_paths(&session_path(&exe, &path)?).collect::<Vec<_>>(), [bin, tools]);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
 pub struct Host{ pipe:Mutex<Option<pipe::Client>>, connected:Arc<AtomicBool>, pub(crate) durable_stage:bool, pub(crate) version:String, pub(crate) skew:bool, legacy_protocol:bool, upgrade_protocol:bool, pub(crate) view_resize:bool, pub(crate) receipt_review:bool, can_replace:bool }
 const SKEW_NOTE:&str="Update ready. The previous host can switch only after conversations, input leases, and unfinished tasks are clear.";
 impl Host { pub fn warning(&self)->Option<&'static str>{self.skew.then_some(if self.can_replace {SKEW_NOTE} else {"This frontend is older than the background host. Reopen MAID with the current installation."})} }

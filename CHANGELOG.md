@@ -2,6 +2,8 @@
 
 ## v0.12.0-rc.7 - Preview
 
+- Installed sessions prefer the channel launcher over stale release directories. Find update and channel commands in both --help and the workbench guide.
+
 - Bind new Codex chats when the saved history and writer can be verified. Detect Grok activity and support native Grok resume and graceful upgrades.
 - Retry harmless redraws before exiting. Show host and client versions, separate planned and additional windows, and archive matching recovery failures.
 - Use `maid --upgrade-host --stage-ready` to save ready windows while other clients remain open. This requires a running rc.7 or newer host. Finish with `maid --upgrade-host` after resolving blockers.

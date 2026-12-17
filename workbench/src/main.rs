@@ -214,7 +214,7 @@ fn main() -> Result<()> {
             Ok(())
         },
         Some("--version"|"-V")=>{println!("MAID {}",env!("CARGO_PKG_VERSION"));Ok(())},
-        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --secretary-guide [en|zh-CN] (troubleshooting guide, default zh-CN)\nmaid --clients (local discovery and capabilities)\nmaid --pty-smoke | --version | --diagnose (show active installation and index)\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nmaid msg --help (contacts, send, lookup, AGY MCP setup)\nmaid bridge (one JSON request on stdin inside MAID: help, window_context, role, set_role, secretary-only workspace_status and secretary_note; workflow operations require resume)\nmaid --upgrade-host [--check | --stage-ready] (restart idle saved clients for a pending update)\nInstaller maintenance: --prepare-host-upgrade | --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
+        Some("--help" | "-h") => { println!("MAID {} - Windows workbench\nmaid [--demo | --index FILE] [--roles-db FILE]\nmaid --secretary-guide [en|zh-CN] (troubleshooting guide, default zh-CN)\nmaid --clients (local discovery and capabilities)\nmaid --pty-smoke | --version | --diagnose (show active installation and index)\nmaid reply TASK_ID SUMMARY (inside the receiving session)\nmaid msg --help (contacts, send, lookup, AGY MCP setup)\nmaid bridge (one JSON request on stdin inside MAID: help, window_context, role, set_role, secretary-only workspace_status and secretary_note; workflow operations require resume)\n\nUpdates (run in a separate terminal)\n{UPDATE_HELP}\nmaid --upgrade-host --stage-ready (stage eligible windows)\n\nInstaller maintenance: --prepare-host-upgrade | --retire-idle-host STATE\nOptional Python workflow: doctor, study, request, board, inbox, register, runs, shared, direct.\nNo arguments: open saved projects. Press ? for controls.",env!("CARGO_PKG_VERSION")); Ok(()) },
         first => {
             let mut rest: Vec<_> = first.map(String::from).into_iter().chain(args).collect();
             if let Some(command)=rest.first(){if !command.starts_with("-") || command=="--thread"{return startup::legacy(&env::current_exe()?, &rest);}}
@@ -281,3 +281,12 @@ mod tests {
         assert_eq!(p.screen().cell(0, 2).unwrap().fgcolor(), vt100::Color::Rgb(1,2,3));
     }
 }
+
+const UPDATE_HELP: &str = "Installed launcher (maid.cmd only)
+  maid update          Update on the current channel
+  maid install stable  Switch to stable
+  maid install preview Switch to preview
+Background host
+  maid --diagnose             Check installed version and host status
+  maid --upgrade-host --check Preview blockers without switching
+  maid --upgrade-host         Switch a pending host and reopen saved chats";

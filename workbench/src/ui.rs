@@ -935,6 +935,10 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             Node::Window(_)=>screen=true,
         }
     }
+    if matches!(a.page, Page::Help(_)) {
+        text.splice(1..1, std::iter::once("Updates (run in a separate terminal)".to_owned())
+            .chain(crate::UPDATE_HELP.lines().map(String::from)));
+    }
     if matches!(a.page,Page::Help(_)) && a.host.receipt_review{
         text.insert(1,"Alt+R or Review receipt: inspect a missing receipt in its target conversation.".into());
     }
