@@ -68,9 +68,13 @@ If the installer reports a compatible host, keep your conversations open. If the
 
 ### Switching the background host
 
-With v0.9.1 or later, save drafts, finish tasks and release input with Ctrl+]. In PowerShell outside MAID, run `maid --upgrade-host --check` to inspect blockers. Run `maid --upgrade-host` to restart idle Codex and AGY clients with bound history and empty prompts. If interrupted, keep exited entries and check the remaining clients before retrying. Verify restored chats after the switch.
+After installation, open PowerShell outside MAID and run `maid --diagnose`. If the host is compatible, keep working. If an update is pending, save drafts, finish tasks and release input with `Ctrl+]`. Run `maid --upgrade-host --check` for a read-only check.
 
-An update can install the new app while the previous host keeps your clients running. Closing the workbench leaves them running too. If `maid --diagnose` shows **Update ready** or the installer reports **Kept** because sessions are active, follow these steps. [中文说明](README.zh-CN.md#更新后台宿主)
+- **Ready** means MAID can restart the idle client with verified history. When all windows are ready, run `maid --upgrade-host` and verify the restored chats.
+- **Wait** gives the reason for each blocked window. For missing history, check Resume before exiting. For working clients, wait for completion and check again.
+- **Preview rc.7** adds Grok recovery. If the running host offers `maid --upgrade-host --stage-ready`, this optional command exits ready clients now. Keep their entries. They remain unavailable until you resolve the remaining blockers and run `maid --upgrade-host`. A running rc.6 host requires the regular switch first.
+
+**Manual fallback** if automatic recovery is unavailable. Closing the workbench leaves clients running. [中文说明](README.zh-CN.md#更新后台宿主)
 
 1. Save drafts and Shell work. Press `Ctrl+]` to release input. Check tasks with `Alt+J` and replies with `Alt+I`. Wait for work to finish.
 2. Even idle clients count as live. For clients still running, verify that history is saved and exit from inside each client. **Close** removes the window and can prevent automatic recovery. Shell processes cannot be restored.
