@@ -108,7 +108,9 @@ pub(super) fn finish(db: &Connection, id: &str) -> Result<()> {
         "SELECT record FROM upgrade_checkpoints WHERE id=?1 AND progress='starting'",
         [id], |r|r.get(0))?;
     let restored:Checkpoint=serde_json::from_str(&record)?;
-    archive_resolved(&tx,id,&restored)?;
+    // Spawning consumes this checkpoint, but a trust or occupancy prompt
+    // can still block recovery. Only the host's idle check clears old failures.
+    restored.validate_identity(id)?;
     ensure!(tx.execute(
         "DELETE FROM upgrade_checkpoints WHERE id=?1 AND progress='starting'", [id]
     )? == 1, "Saved window launch could not be committed");
@@ -198,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn successful_retry_archives_only_matching_failure() -> Result<()> {
+    fn spawn_preserves_failures_until_idle_reconciliation() -> Result<()> {
         let db=Connection::open_in_memory()?;
         init(&db)?;
         let mut different=cp("native-other");
@@ -208,6 +210,12 @@ mod tests {
         fail(&db,"native-other")?;
         begin(&db,"native-retry")?;
         finish(&db,"native-retry")?;
+        assert_eq!(db.query_row("SELECT count(*) FROM upgrade_checkpoints WHERE progress='failed'",[],|r|r.get::<_,usize>(0))?,2);
+        assert_eq!(db.query_row("SELECT count(*) FROM upgrade_recovered_failures",[],|r|r.get::<_,usize>(0))?,0);
+        assert!(pending(&db,CURRENT)?.is_empty());
+        let tx=db.unchecked_transaction()?;
+        archive_resolved(&tx,"native-retry",&cp("native-retry"))?;
+        tx.commit()?;
         assert!(needs_review(&db,CURRENT)?);
         assert_eq!(db.query_row("SELECT id FROM upgrade_checkpoints",[],|r|r.get::<_,String>(0))?,"native-other");
         assert_eq!(db.query_row("SELECT id FROM upgrade_recovered_failures",[],|r|r.get::<_,String>(0))?,"native-first");
@@ -245,6 +253,10 @@ mod tests {
         begin(&db, "native-new")?;
         finish(&db, "native-new")?;
         assert!(!needs_review(&db, CURRENT)?);
+        assert!(needs_review(&db, OTHER)?);
+        let tx=db.unchecked_transaction()?;
+        archive_resolved(&tx,"native-new",&cp("native-new"))?;
+        tx.commit()?;
         assert!(!needs_review(&db, OTHER)?);
         assert_eq!(db.query_row("SELECT target FROM upgrade_recovered_failures WHERE id='native-old'",[],|r|r.get::<_,String>(0))?,OTHER);
         Ok(())
