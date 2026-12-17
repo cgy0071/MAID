@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.12.0-rc.7 - Preview
+
+- Bind new Codex chats when the saved history and writer can be verified. Detect Grok activity and support native Grok resume and graceful upgrades.
+- Retry harmless redraws before exiting. Show host and client versions, separate planned and additional windows, and archive matching recovery failures.
+- Use `maid --upgrade-host --stage-ready` to save ready windows while other clients remain open. This requires a running rc.7 or newer host. Finish with `maid --upgrade-host` after resolving blockers.
+
 ## v0.12.0-rc.6 - Preview
 
 - A new Codex chat can be reopened after a host upgrade or Ctrl+C exit when MAID can verify its writer process, saved thread and project. The running host must already contain this fix.
