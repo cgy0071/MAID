@@ -64,7 +64,12 @@ fn inspect_batch(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
         ensure!(blocked,"All windows ready. Use maid --upgrade-host to switch directly.");
         ensure!(!plan.is_empty(),"No idle saved windows to stage. No input sent.");
     } else {
-        ensure!(!blocked && blockers.len()==plan.len(),"Upgrade paused. Resolve Wait items or use --upgrade-host --stage-ready to exit only ready clients for later recovery.");
+        if blocked || blockers.len()!=plan.len() {
+            if host.durable_stage && !plan.is_empty() && blocked {
+                anyhow::bail!("Upgrade paused. Resolve Wait items or use maid --upgrade-host --stage-ready to exit only ready clients for later recovery.");
+            }
+            anyhow::bail!("Upgrade paused. Resolve remaining windows or pending tasks, then run maid --upgrade-host --check.");
+        }
     }
     Ok(plan)
 }
