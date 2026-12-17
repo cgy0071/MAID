@@ -415,7 +415,7 @@ fn dsh_does_not_append_to_existing_or_multiline_drafts(){
     }
 }
 #[derive(Default)]
-struct Hub{last_dispatch:BTreeMap<String,(Instant,u64)>,db:Option<rusqlite::Connection>,state:String,entries:BTreeMap<String,Entry>,next:u64,upgrading:Option<(String,std::collections::BTreeSet<String>)>}
+struct Hub{staged:std::collections::BTreeSet<String>,last_dispatch:BTreeMap<String,(Instant,u64)>,db:Option<rusqlite::Connection>,state:String,entries:BTreeMap<String,Entry>,next:u64,upgrading:Option<(String,std::collections::BTreeSet<String>)>}
 const MAX:usize=4*1024*1024;
 pub(crate) const TERMINAL_UNAVAILABLE: &str = "Terminal unavailable";
 const STOP_BUSY:&str="Host still owns a live session, input lease, or unfinished task";
@@ -938,10 +938,26 @@ impl Hub{
         .map_err(|_|anyhow!("Cannot checkpoint the saved terminal size"))?.screen().size();
     Ok(crate::upgrade::Checkpoint { info:entry.info.clone(), key, rows, cols, color:entry.color })
  }
+ fn stage_clean_exits(&mut self)->Result<()> {
+    let Some((target,tracked))=&self.upgrading else{return Ok(())};
+    for id in tracked {
+        if self.staged.contains(id){continue}
+        let Some(entry)=self.entries.get(id) else{continue};
+        if entry.info.kind.starts_with("recovery-") || entry.history.is_none()
+            || !entry.session.exited_cleanly() || !entry.session.tree_exited()
+            || entry.writer.is_some() || entry.session.submitting() || entry.delivery.is_some(){continue}
+        // Persist each confirmed exit while the other clients are still running.
+        // A crash must never promote a reservation with an uncertain outcome.
+        crate::upgrade::stage(self.db()?,target,&[self.checkpoint(entry)?])?;
+        self.staged.insert(id.clone());
+    }
+    Ok(())
+ }
  fn checkpoint_upgrade(&mut self) -> Result<()> {
     let Some((target, tracked)) = &self.upgrading else { return Ok(()) };
     let mut checkpoints = Vec::new();
     for id in tracked {
+        if self.staged.contains(id){continue}
         // Explicitly closed or unbound windows are no longer in the roster.
         let Some(entry) = self.entries.get(id) else { continue };
         if !entry.info.kind.starts_with("recovery-") && entry.history.is_some() && entry.session.exited_cleanly() {
@@ -1211,6 +1227,7 @@ impl Hub{
  match op{
  #[cfg(test)]
  "upgrade-blockers" if std::env::var_os("MAID_OLD_PROTOCOL_FIXTURE").is_some()=>bail!("Unknown host operation"),
+ "staged-windows"=>{self.stage_clean_exits()?;Ok(json!(self.staged))}
  "upgrade-blockers"=>Ok(serde_json::to_value(self.upgrade_blockers()?)?),
  "watch-upgrade"=>{self.track_upgrade(v["build"].as_str().context("Missing replacement build")?)?;Ok(Value::Null)}
  "upgrade-recovery"=>Ok(json!(crate::upgrade::needs_review(self.db()?, reported_host_build())?)),
@@ -1363,6 +1380,7 @@ impl Hub{
  let entry=self.entries.get(id).context("Conversation no longer available")?;
  ensure!(entry.writer.is_none()||entry.writer==Some(conn),"Release input in the other window before closing");
  ensure!(!entry.quit.in_progress() || !entry.session.alive(), "Conversation is saving for the upgrade");
+ ensure!(!self.staged.contains(id),"Already saved for host upgrade. Finish the switch before removing this window.");
  crate::upgrade::discard_reservation(self.db()?, id)?;
  self.db()?.execute("UPDATE tasks SET status='failed',failure_reason='target_closed',delivery_started=0 WHERE to_window=? AND status IN ('sent','queued')",[id])?;drop(self.entries.remove(id));Ok(Value::Null)}
  "create"|"resume"=>{let cwd=std::fs::canonicalize(v["cwd"].as_str().context("No project directory")?)?;let cwd=crate::projects::friendly_path(&cwd);
@@ -1499,11 +1517,11 @@ impl Hub{
 
 const BUILD:&str=env!("MAID_BUILD");
 const HOST_BUILD:&str=env!("MAID_HOST_BUILD");
-pub struct Host{ pipe:Mutex<Option<pipe::Client>>, connected:Arc<AtomicBool>, pub(crate) version:String, pub(crate) skew:bool, legacy_protocol:bool, upgrade_protocol:bool, pub(crate) view_resize:bool, pub(crate) receipt_review:bool, can_replace:bool }
+pub struct Host{ pipe:Mutex<Option<pipe::Client>>, connected:Arc<AtomicBool>, pub(crate) durable_stage:bool, pub(crate) version:String, pub(crate) skew:bool, legacy_protocol:bool, upgrade_protocol:bool, pub(crate) view_resize:bool, pub(crate) receipt_review:bool, can_replace:bool }
 const SKEW_NOTE:&str="Update ready. The previous host can switch only after conversations, input leases, and unfinished tasks are clear.";
 impl Host { pub fn warning(&self)->Option<&'static str>{self.skew.then_some(if self.can_replace {SKEW_NOTE} else {"This frontend is older than the background host. Reopen MAID with the current installation."})} }
 impl Host{
- #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{version:String::new(),skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:true,receipt_review:true,can_replace:true,pipe:Mutex::new(None),connected:Arc::new(AtomicBool::new(false))}}
+ #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{durable_stage:false,version:String::new(),skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:true,receipt_review:true,can_replace:true,pipe:Mutex::new(None),connected:Arc::new(AtomicBool::new(false))}}
  // The pipe identifies the state directory, not protocol compatibility.
  pub(crate) fn negotiated_existing(state:&Path)->Result<Self>{Self::negotiated(pipe::Client::open(&pipe::name(state)?)?)}
  pub(crate) fn prepare_upgrade(state:&Path)->Result<()>{
@@ -1528,10 +1546,11 @@ impl Host{
     Ok(())
  }
  fn negotiated(client:pipe::Client)->Result<Self>{
-    let mut host=Self{version:String::new(),skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:false,receipt_review:false,can_replace:true,pipe:Mutex::new(Some(client)),connected:Arc::new(AtomicBool::new(true))};
+    let mut host=Self{durable_stage:false,version:String::new(),skew:false,legacy_protocol:false,upgrade_protocol:false,view_resize:false,receipt_review:false,can_replace:true,pipe:Mutex::new(Some(client)),connected:Arc::new(AtomicBool::new(true))};
     let hello=host.rpc(json!({"op":"hello","protocol":1})).context("Session host handshake failed")?;
     ensure!(hello["service"]=="maid.sessions" && hello["protocol"]==1 && hello["ready"]==true,
         "Incompatible session host; existing conversations were left open");
+    host.durable_stage=hello["durable_stage"]==true;
     host.version=hello["version"].as_str().unwrap_or("unknown").to_owned();
     host.legacy_protocol=hello["host_build"].as_str().is_none();
     host.upgrade_protocol=hello["upgrade_resume"]==1;
@@ -1653,6 +1672,9 @@ impl Host{
     self.rpc(json!({"op":"project-skill","root":root,"window":id,"set":set}))
  }
  pub fn list(&self)->Result<Vec<Info>>{Ok(serde_json::from_value(self.rpc(json!({"op":"list"}))?)?)}
+ pub(crate) fn staged_windows(&self)->Result<Vec<String>>{
+    Ok(serde_json::from_value(self.rpc(json!({"op":"staged-windows"}))?)?)
+ }
  pub(crate) fn watch_upgrade(&self) -> Result<()> {
     if self.skew && self.upgrade_protocol && self.can_replace {
         self.rpc(json!({"op":"watch-upgrade","build":HOST_BUILD}))?;
@@ -1859,6 +1881,7 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
         let _=e.bind_saved_client();
     }
  }
+ if let Err(e)=h.stage_clean_exits(){eprintln!("Saving exited windows: {e}");}
  if let Err(e)=h.advance_upgrade(){eprintln!("Upgrade shutdown: {e}");}
  if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}h.recover_interrupts();}}});let next=AtomicU64::new(1);
  loop{let connected=pipe::accept(&listener)?;let mut f=listener;if connected{clients.lock().unwrap().0+=1;}listener=pipe::listener(&name,false)?;if !connected{continue}
@@ -1869,7 +1892,7 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  if v["op"]=="hello" {
     negotiated=v["protocol"]==1;
     let reply=if negotiated{
-        let hello=json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true,"build":reported_build(),"version":reported_version(),"host_build":reported_host_build(),"upgrade_resume":1,"view_resize":true,"receipt_review":true}});
+        let hello=json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true,"build":reported_build(),"version":reported_version(),"host_build":reported_host_build(),"upgrade_resume":1,"durable_stage":true,"view_resize":true,"receipt_review":true}});
         #[cfg(test)]
         let hello=if std::env::var_os("MAID_OLD_PROTOCOL_FIXTURE").is_some(){
             let mut legacy=hello;

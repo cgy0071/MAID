@@ -189,13 +189,14 @@ pub(super) fn stage_ready(state:&Path)->Result<()> {
     ensure!(std::env::var_os("MAID_REPLY_STATE").is_none(),"Run from outside MAID.");
     let host=Host::negotiated_existing(state)?;
     ensure!(host.skew && host.warning().is_some_and(|s|s.starts_with("Update ready.")),"No eligible host upgrade");
+    ensure!(host.durable_stage,"This older host cannot save individual exits. Resolve Wait items and use maid --upgrade-host.");
     let plan=inspect_batch(&host,true)?;
     drain_batch(&host,&plan,true)?;
     let until=Instant::now()+Duration::from_secs(8);
     loop {
-        let live=host.list()?;
-        if !live.iter().any(|w|w.alive && plan.iter().any(|(p,_)|p.id==w.id)){break}
-        ensure!(Instant::now()<until,"Some clients remain open. Check --upgrade-host --check before continuing.");
+        let saved=host.staged_windows()?;
+        if plan.iter().all(|(p,_)|saved.contains(&p.id)){break}
+        ensure!(Instant::now()<until,"Not all exits were saved. Run maid --upgrade-host --check and verify History before continuing.");
         sleep(Duration::from_millis(200));
     }
     println!("{} clients exited. Resolve remaining windows and run maid --upgrade-host to restore saved chats.",plan.len());
@@ -401,6 +402,17 @@ mod tests {
             let live=writer.list()?.into_iter().filter(|w|w.alive).collect::<Vec<_>>();
             assert_eq!(live.len(),1);
             assert_eq!(live[0].id,unbound.id);
+            drop(checker);
+            let reconnected=Host::negotiated_existing(&state)?;
+            let until=Instant::now()+Duration::from_secs(4);
+            while reconnected.staged_windows()?.len()!=2 {
+                ensure!(Instant::now()<until,"Staged windows did not persist");
+                sleep(Duration::from_millis(60));
+            }
+            let audit=rusqlite::Connection::open_with_flags(state.join("window-tasks.sqlite3"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            assert_eq!(audit.query_row("SELECT count(*) FROM upgrade_checkpoints WHERE progress='pending'",[],|r|r.get::<_,usize>(0))?,2);
+            assert!(writer.close(&ids[0]).is_err());
+            assert!(writer.list()?.iter().any(|w|w.id==unbound.id && w.alive));
             writer.close(&unbound.id)?;
         } else {
         writer.close(&unbound.id)?;
