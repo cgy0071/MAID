@@ -211,6 +211,23 @@ pub(super) fn stage_ready(state:&Path)->Result<()> {
 pub(super) fn run(state:&Path, check:bool)->Result<()> {
     switch(state,check,Host::connect)
 }
+fn expected_windows(host:&Host, plan:&[(Info,u64)])->Result<Vec<Info>> {
+    let mut expected:Vec<_>=plan.iter().map(|(w,_)|w.clone()).collect();
+    if host.durable_stage {
+        let saved=host.staged_windows()?;
+        if !saved.is_empty() {
+            let rows=host.list()?;
+            for id in saved {
+                let row=rows.iter().find(|w|w.id==id && !w.alive)
+                    .context("Saved window changed. Check Resume before switching.")?;
+                ensure!(!expected.iter().any(|w|w.id==id),"Window changed during upgrade. Check again.");
+                expected.push(row.clone());
+            }
+        }
+    }
+    Ok(expected)
+}
+
 fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Result<()> {
     let host=match Host::negotiated_existing(state) {
         Ok(h)=>h,
@@ -226,6 +243,7 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
     let plan=inspect(&host)?;
     if check { println!("Check only. No input sent.");return Ok(()) }
     ensure!(std::env::var_os("MAID_REPLY_STATE").is_none(),"Run from a terminal outside MAID.");
+    let expected=expected_windows(&host,&plan)?;
     drain(&host,&plan)?;
     let until=Instant::now()+Duration::from_secs(8);
     let next=loop {
@@ -252,14 +270,14 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
     drop(host);
     ensure!(!next.skew,"Another host started. Check maid --diagnose.");
     let rows=next.list()?;
-    for (w,_) in &plan {
+    for w in &expected {
         rows.iter().find(|v|v.id==w.id && v.alive && v.cwd==w.cwd && v.kind==w.kind)
             .with_context(||format!("Check Resume for {}",w.name))?;
     }
     ensure!(!next.upgrade_recovery()?,"Check saved conversations in Resume");
-    let extra:Vec<_>=rows.iter().filter(|v|v.alive && !plan.iter().any(|(w,_)|w.id==v.id)).collect();
+    let extra:Vec<_>=rows.iter().filter(|v|v.alive && !expected.iter().any(|w|w.id==v.id)).collect();
     println!("Host compatible. {} planned windows restarted, {} additional live, {} live total.",
-        plan.len(),extra.len(),rows.iter().filter(|v|v.alive).count());
+        expected.len(),extra.len(),rows.iter().filter(|v|v.alive).count());
     for w in extra {println!("Additional live window: {}",w.name);}
     println!("Check client prompts in MAID.");
     Ok(())
@@ -418,6 +436,9 @@ mod tests {
             assert_eq!(audit.query_row("SELECT count(*) FROM upgrade_checkpoints WHERE progress='pending'",[],|r|r.get::<_,usize>(0))?,2);
             assert!(writer.close(&ids[0]).is_err());
             assert!(writer.list()?.iter().any(|w|w.id==unbound.id && w.alive));
+            let expected=expected_windows(&reconnected,&[])?;
+            assert_eq!(expected.len(),2);
+            assert!(ids.iter().all(|id|expected.iter().any(|w|&w.id==id)));
             writer.close(&unbound.id)?;
         } else {
         writer.close(&unbound.id)?;
