@@ -654,7 +654,7 @@ fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
 
 fn grant_blocker(kind:&str,screen:&vt100::Screen)->Option<&'static str>{
     if matches!(kind,"dsh"|"pi") {
-        if let Some(hint @ ("dsh_setup"|"dsh_startup"|"dsh_provider"|"pi_no_models"))=target_hint(kind,screen){
+        if let Some(hint @ ("dsh_setup"|"dsh_startup"|"dsh_provider"|"pi_no_models" | "model_error"))=target_hint(kind,screen){
             return Some(hint)
         }
     }
@@ -727,7 +727,7 @@ fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
 pub(crate) fn client_blocks_submission(kind: &str, screen: &vt100::Screen) -> bool {
     matches!(target_hint(kind, screen),
         Some("codex_occupied" | "project_trust" | "update_available" | "approval_prompt" |
-             "agy_eligibility_failed" | "agy_theme_setup" | "agy_data_consent" | "dsh_setup" | "dsh_startup" | "dsh_provider" | "pi_no_models"))
+             "agy_eligibility_failed" | "agy_theme_setup" | "agy_data_consent" | "dsh_setup" | "dsh_startup" | "dsh_provider" | "pi_no_models" | "model_error"))
 }
 
 #[cfg(test)]
@@ -1411,7 +1411,7 @@ impl Hub{
          let waiting = matches!(h, "waiting_for_editor" | "waiting_for_prompt");
          if (t["status"] == "sent" && !waiting) ||
              (t["status"] == "queued" && (waiting || matches!(h, "codex_occupied" | "project_trust" | "update_available" |
-                 "agy_eligibility_failed" | "approval_prompt" | "agy_theme_setup" | "agy_data_consent" | "dsh_setup" | "dsh_startup" | "dsh_provider" | "pi_no_models"))) {
+                 "agy_eligibility_failed" | "approval_prompt" | "agy_theme_setup" | "agy_data_consent" | "dsh_setup" | "dsh_startup" | "dsh_provider" | "pi_no_models" | "model_error"))) {
              t["target_hint"] = json!(h);
          }
      }
@@ -1453,6 +1453,7 @@ impl Hub{
      if let Some(h)=grant_blocker(&e.info.kind,p.screen()) {
          e.grant=None;
          match h {
+             "model_error"=>bail!("Pi reports model_not_found. Choose an available model with /model before allowing delivery."),
              "pi_no_models"=>bail!("Pi has no models. Check /login before allowing delivery."),
              "dsh_setup"|"dsh_provider"=>bail!("Finish DSH provider setup with /provider or /auth before allowing delivery."),
              "dsh_startup"=>bail!("Wait for DSH to finish starting before allowing delivery."),
@@ -2553,6 +2554,7 @@ mod tests {
         ("dsh","Add a model provider (API key)\r\nSkip this step","dsh_setup",100),
         ("dsh","Turn error - no API key for provider route","dsh_provider",100),
         ("dsh","\u{25cf} Starting DSH\u{2026}","dsh_startup",100),
+        ("pi","Error: model_not_found","model_error",100),
         ("pi","No models available. Use /login to log into a provider","pi_no_models",100),
         ("claude","\u{276f} No, exit\r\nYes, I trust this folder\r\nEnter to confirm \u{b7} Esc to cancel","project_trust",84),
         ("codex","Update available!\r\n1. Update now\r\n2. Skip","update_available",120),
