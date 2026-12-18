@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.12.0-rc.15 - Preview
+
+- DSH: during a pending upgrade, save work and exit idle DSH with Ctrl+D following its confirmation prompt. MAID can reopen the same window after verifying the original mount, clean exit and matching resume command.
+- Pi: keep tasks queued on model_not_found. Select a working model with /model before allowing delivery.
+- Both features require an updated running host. Older hosts cannot retroactively save the handoff. Check History before exiting and verify restored windows after switching. Pi still requires manual exit and confirmation.
+
 ## v0.12.0-rc.14 - Preview
 
 - Ignore stale DSH mounts only when the owning Windows process has exited. Recognize the compact editor and keep drafts protected.
