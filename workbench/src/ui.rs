@@ -891,7 +891,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     match &a.page{
         Page::Skills(..)=>{},
         Page::Reply(body,..)=>text.push(body.clone()),
-        Page::Help(_)=>{text.push("Quick guide".into());text.push("Project or managed chat: Alt+K file management skill. Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. V reads saved messages; L pins them. Enter resumes. Tab switches lists. R refreshes both lists.","Ctrl+C goes to the client. If it exits, Restart resumes a linked chat. New chat keeps role fields only. Type exit after using the shell.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: Message sends text only. Task requests a receipt. Task + return also shows the reply in the source chat.","Send task sends work to another chat. Edit role changes the role, task and notes. Move role transfers them to another chat. Stop waiting ends the receipt wait without stopping the client.","Receiving: Automatic waits for an empty, idle Codex or AGY prompt. Other clients require Allow limited. Manual holds messages. Disabled rejects new messages.","Drag the divider to resize the sidebar.","Typing: Codex and Claude handle dragging when supported. For AGY and other clients, drag and press Ctrl+C. Alt+drag uses MAID selection. In guides and panels, drag plain text and press Ctrl+C.","Copy across screens: hold the left button and scroll or drag to an edge. Release and press Ctrl+C.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Typing: Esc and shortcuts go to the client. Ctrl+] returns to read only, then Esc returns to Projects. Q quits from home."].map(String::from));},
+        Page::Help(_)=>{text.push("Quick guide".into());text.push("Home or read only: Ctrl+L redraws the screen after remote terminal reflow.".into());text.push("Project or managed chat: Alt+K file management skill. Alt+D changes. W creates a Git worktree. V requests review from another AI in this project.".into());text.push("Read only: Alt+V pin/unpin, select another chat to split, Tab swaps panes. Ctrl+F finds text; Ctrl+C copies the selected line.".into());text.push("Home or read only: / Search, Alt+I Inbox, Alt+J Tasks. Tab switches views. Esc returns.".into());text.extend(index_info(&a.index));text.extend(["Forms: Up/Down or Tab moves fields. Left/Right or Space changes choices.","Folders: Left or Backspace opens the parent (drives at root). Right opens a child; Enter selects. Ctrl+L edits the path.","Projects: Up/Down selects a project or conversation; Enter moves focus to the chat.","N: start a new chat in the selected project.","P: browse and register a folder. S: configure secretary.","Alt+E: edit role, task and handoff note.","Alt+T: transfer to an existing or new conversation across projects.","A: resume or link a window. V reads saved messages; L pins them. Enter resumes. Tab switches lists. R refreshes both lists.","Ctrl+C goes to the client. If it exits, Restart resumes a linked chat. New chat keeps role fields only. Type exit after using the shell.","Delete: close, unbind or remove.","Below 72 columns the tree and conversation share one pane. Click Conversation or Projects at the top to switch. Esc returns to the tree.","Ctrl+K: Message sends text only. Task requests a receipt. Task + return also shows the reply in the source chat.","Send task sends work to another chat. Edit role changes the role, task and notes. Move role transfers them to another chat. Stop waiting ends the receipt wait without stopping the client.","Receiving: Automatic waits for an empty, idle Codex or AGY prompt. Other clients require Allow limited. Manual holds messages. Disabled rejects new messages.","Drag the divider to resize the sidebar.","Typing: Codex and Claude handle dragging when supported. For AGY and other clients, drag and press Ctrl+C. Alt+drag uses MAID selection. In guides and panels, drag plain text and press Ctrl+C.","Copy across screens: hold the left button and scroll or drag to an edge. Release and press Ctrl+C.","Focused chat: Up/Down scrolls in read only. Wheel or Page Up/Down scrolls output.","In a MAID chat, Enter enables typing and arrow keys go to the client. Ctrl+] returns to read only.","Typing: Esc and shortcuts go to the client. Ctrl+] returns to read only, then Esc returns to Projects. Q quits from home."].map(String::from));},
         Page::SecBrowse(..)|Page::Folder(..)=>unreachable!(),
 
         Page::Send(..)|Page::New(..)|Page::Setup(..)|Page::Edit(..)|Page::Transfer(..)|Page::TransferNew(..)|Page::SecPath(..)|Page::Changes(_)|Page::Center(_)|Page::Reopen(..)=>unreachable!(),
@@ -2099,6 +2099,22 @@ impl LegacyScrollBounds{
         Ok(frame)
     }
 }
+// An SSH client can reflow its display even if the final PTY size is
+// unchanged. Reset the diff baseline once after a burst of size events.
+#[derive(Default)]
+struct Repaint(Option<Instant>);
+impl Repaint {
+    fn resize(&mut self, now:Instant){self.0=Some(now+Duration::from_millis(200));}
+    fn due(&mut self, now:Instant)->bool{
+        if self.0.is_some_and(|t|now>=t){self.0=None;true}else{false}
+    }
+}
+fn redraw_key(a:&App,k:&KeyEvent)->bool{
+    !a.typing && matches!(a.page,Page::Home|Page::Conversation)
+        && a.layout.find.is_none() && k.kind==KeyEventKind::Press
+        && k.modifiers==Mod::CONTROL && k.code==K::Char('l')
+}
+
 // A console can change size without delivering Event::Resize. Read the
 // backend geometry before using the last frame's hitboxes or fitting a PTY.
 fn refresh_layout<B: ratatui::backend::Backend>(
@@ -2300,6 +2316,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
     let mut dragging_divider=false;
     let mut pending=None; let mut dirty=true; let mut hit=(Rect::default(),Vec::new());
     let mut drawn=ratatui::layout::Size::default();
+    let mut repaint=Repaint::default();
     loop{
         *xroots.lock().unwrap()=a.projects.iter().map(|(_,p)|p.clone()).collect();
         while let Ok(u)=rx.try_recv(){if matches!(u,Update::ConnectionPending){continue}dirty=true;if let Err(e)=apply(&mut a,db,u){a.note=e.to_string()}}
@@ -2322,10 +2339,16 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         if focused{dirty|=workspace::tick(&mut a);}
         dirty|=changes::poll(&mut a);
         if let Some(find)=&mut a.layout.find{dirty|=find.poll();}
-        if term.size()?!=drawn {claim_view=focused;dirty=true;}
+        if term.size()?!=drawn {
+            if drawn.width!=0 {repaint.resize(Instant::now());}
+            claim_view=focused;dirty=true;
+        }
+        let force=repaint.due(Instant::now());
+        dirty|=force;
         if dirty {
             crossterm::queue!(term.backend_mut(),BeginSynchronizedUpdate)?;
-            let result=refresh_layout(&mut term,&mut a,&mut drawn,&mut hit,true);
+            let result=(if force {term.clear()} else {Ok(())})
+                .and_then(|_|refresh_layout(&mut term,&mut a,&mut drawn,&mut hit,true));
             execute!(term.backend_mut(),EndSynchronizedUpdate)?;
             result?;
         }
@@ -2376,7 +2399,9 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         }else{input};
         match &input {
             Event::FocusLost=>{workspace::stop_drag(&mut a);focused=false;claim_view=false;continue}
-            Event::FocusGained=>{focused=true;claim_view=true;dirty=true;retry_resize=Instant::now();continue}
+            Event::Resize(..)=>{repaint.resize(Instant::now());dirty=true;continue}
+            Event::FocusGained=>{focused=true;claim_view=true;dirty=true;retry_resize=Instant::now();repaint.0=Some(Instant::now());continue}
+            Event::Key(k) if redraw_key(&a,k)=>{repaint.0=Some(Instant::now());continue}
             Event::Key(_) | Event::Mouse(event::MouseEvent{kind:MouseEventKind::Down(_),..})=>{
                 if !focused {focused=true;dirty=true;}
                 claim_view=true;
@@ -3047,6 +3072,36 @@ mod tests{
             assert_eq!((a.selected,a.scroll),(Node::Window(0),3));
         }
     }
+    #[test]
+    fn remote_reflow_same_size_needs_one_full_repaint() -> Result<()> {
+        let mut a=test_app();
+        let mut term=Terminal::new(TestBackend::new(96,24))?;
+        let mut drawn=ratatui::layout::Size::default();
+        let mut hit=(Rect::default(),Vec::new());
+        refresh_layout(&mut term,&mut a,&mut drawn,&mut hit,true)?;
+        let expected=term.backend().buffer().clone();
+        ratatui::backend::Backend::clear(term.backend_mut())?;
+        refresh_layout(&mut term,&mut a,&mut drawn,&mut hit,true)?;
+        assert_ne!(term.backend().buffer(),&expected);
+        let mut repaint=Repaint::default();
+        let t=Instant::now();
+        repaint.resize(t);
+        repaint.resize(t+Duration::from_millis(150));
+        assert!(!repaint.due(t+Duration::from_millis(210)));
+        assert!(repaint.due(t+Duration::from_millis(351)));
+        assert!(!repaint.due(t+Duration::from_secs(1)));
+        term.clear()?;
+        refresh_layout(&mut term,&mut a,&mut drawn,&mut hit,true)?;
+        assert_eq!(term.backend().buffer(),&expected);
+        let ctrl_l=KeyEvent::new(K::Char('l'),Mod::CONTROL);
+        assert!(redraw_key(&a,&ctrl_l));
+        a.page=Page::Conversation;
+        assert!(redraw_key(&a,&ctrl_l));
+        a.typing=true;
+        assert!(!redraw_key(&a,&ctrl_l));
+        Ok(())
+    }
+
     #[test]
     fn idle_size_changes_redraw_preview_and_read_only_conversation() -> Result<()> {
         for page in [Page::Home, Page::Conversation] {
