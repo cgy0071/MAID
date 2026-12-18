@@ -588,7 +588,7 @@ pub(crate) fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
     match prompt_hint(kind,&rows) {
         Some("codex_occupied")=>return "Occupied",
         Some("approval_prompt")=>return "Approval",
-        Some("model_error"|"agy_eligibility_failed"|"provider_certificate"|"missing_receipt_credential")=>return "Error",
+        Some("dsh_provider"|"model_error"|"agy_eligibility_failed"|"provider_certificate"|"missing_receipt_credential")=>return "Error",
         Some(_)=>return "Needs input",
         None=>{}
     }
@@ -657,6 +657,22 @@ fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
     if let Some(hint) = startup_hint(kind, rows) { return Some(hint); }
     let tail = rows.iter().rev().collect::<Vec<_>>();
     let has=|needle:&str| tail.iter().any(|s|s.to_ascii_lowercase().contains(needle));
+    if kind=="dsh" {
+        let recent=|needle:&str|tail.iter().take(10).any(|s|s.to_ascii_lowercase().contains(needle));
+        if (recent("add a model provider") && recent("skip this step"))
+            || (recent("\u{6dfb}\u{52a0}\u{6a21}\u{578b}\u{63d0}\u{4f9b}\u{65b9}") && recent("\u{8df3}\u{8fc7}\u{8fd9}\u{4e00}\u{6b65}"))
+            || (recent("choose an account to sign in") && recent("not signed in"))
+        {return Some("dsh_setup")}
+        if tail.iter().take(7).any(|s|{
+            let line=s.trim_start_matches(|c:char|c.is_whitespace() || matches!(c,'\u{25cf}'|'\u{2717}'|'\u{2502}')).to_ascii_lowercase();
+            line.starts_with("starting dsh\u{2026}") || line.starts_with("dsh did not start")
+                || line.starts_with("[dsh-tui] dsh profile exited")
+        }) {return Some("dsh_startup")}
+        if tail.iter().take(8).any(|s|{
+            let line=s.trim().to_ascii_lowercase();
+            line.contains("turn error") && line.contains("no api key for provider route")
+        }) {return Some("dsh_provider")}
+    }
     let approval=match kind {
         "agy"=>{
             // Newest first: choices and cancellation belong to the current
@@ -697,7 +713,7 @@ fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
 pub(crate) fn client_blocks_submission(kind: &str, screen: &vt100::Screen) -> bool {
     matches!(target_hint(kind, screen),
         Some("codex_occupied" | "project_trust" | "update_available" | "approval_prompt" |
-             "agy_eligibility_failed" | "agy_theme_setup" | "agy_data_consent"))
+             "agy_eligibility_failed" | "agy_theme_setup" | "agy_data_consent" | "dsh_setup" | "dsh_startup" | "dsh_provider"))
 }
 
 #[cfg(test)]
@@ -705,6 +721,24 @@ fn target_hint_fixture(kind: &str, rows: &str) -> Option<&'static str> {
     let mut parser = vt100::Parser::new(32, 96, 0);
     parser.process(rows.replace('\n', "\r\n").as_bytes());
     target_hint(kind, parser.screen())
+}
+
+#[test]
+fn dsh_onboarding_and_provider_errors_block_submission(){
+    for (text,hint) in [
+        ("\u{25cf} Starting DSH\u{2026}","dsh_startup"),
+        ("Add a model provider (API key)\r\nCheck again\r\nSkip this step","dsh_setup"),
+        ("Choose an account to sign in\r\nopenai-codex - not signed in","dsh_setup"),
+        ("Turn error \u{b7} llm-deepseek: no API key for provider route","dsh_provider")
+    ]{
+        let mut p=vt100::Parser::new(32,120,0);
+        p.process(text.as_bytes());
+        assert_eq!(target_hint("dsh",p.screen()),Some(hint));
+        assert!(client_blocks_submission("dsh",p.screen()));
+        assert!(!client_blocks_submission("shell",p.screen()));
+        p.process(b"\x1b[2J\x1b[HPlease explain how to add a model provider");
+        assert!(!client_blocks_submission("dsh",p.screen()));
+    }
 }
 
 #[test]
@@ -1348,7 +1382,7 @@ impl Hub{
          let waiting = matches!(h, "waiting_for_editor" | "waiting_for_prompt");
          if (t["status"] == "sent" && !waiting) ||
              (t["status"] == "queued" && (waiting || matches!(h, "codex_occupied" | "project_trust" | "update_available" |
-                 "agy_eligibility_failed" | "approval_prompt" | "agy_theme_setup" | "agy_data_consent"))) {
+                 "agy_eligibility_failed" | "approval_prompt" | "agy_theme_setup" | "agy_data_consent" | "dsh_setup" | "dsh_startup" | "dsh_provider"))) {
              t["target_hint"] = json!(h);
          }
      }
@@ -1563,7 +1597,7 @@ impl Hub{
     if !reviewing {e.grant=None;}
     e.quit.touched = true;
     e.session.input(&b)?;
-    e.interrupt=((b==[3] || (b==[4] && e.info.kind=="pi")) && e.info.kind!="shell" && !e.info.kind.starts_with("recovery-")).then(Instant::now);
+    e.interrupt=((b==[3] || (b==[4] && matches!(e.info.kind.as_str(),"pi"|"dsh"))) && e.info.kind!="shell" && !e.info.kind.starts_with("recovery-")).then(Instant::now);
     Ok(Value::Null)}
  "resize"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Size belongs to another window");let (r,c)=dims(&v)?;e.session.resize(r,c)?;Ok(Value::Null)}
  "fit-view"=>{

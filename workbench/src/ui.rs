@@ -984,6 +984,9 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     let dst=destination(a,t["to"].as_str().unwrap_or(""));
                     format!("Queued: resolve project trust in {dst}, then check Receiving.")
                 },
+                Some("queued"|"sent") if t["target_hint"]=="dsh_setup"=>format!("Open {} and finish DSH account setup.",destination(a,t["to"].as_str().unwrap_or(""))),
+                Some("queued"|"sent") if t["target_hint"]=="dsh_startup"=>format!("Check DSH startup in {} before delivery.",destination(a,t["to"].as_str().unwrap_or(""))),
+                Some("queued"|"sent") if t["target_hint"]=="dsh_provider"=>format!("Open {}: DSH needs provider credentials. Check /provider or /auth.",destination(a,t["to"].as_str().unwrap_or(""))),
                 Some("queued") if t["target_hint"]=="agy_theme_setup"=>format!(
                     "Queued: choose a color scheme in {}, then allow delivery.",destination(a,t["to"].as_str().unwrap_or(""))),
                 Some("queued") if t["target_hint"]=="agy_data_consent"=>format!(
