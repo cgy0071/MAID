@@ -143,17 +143,28 @@ fn isolated_mcp_config_lifetime()->Result<()>{
 }
 
 struct ReceiptOverlay(std::path::PathBuf);
-impl Drop for ReceiptOverlay {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+impl Drop for ReceiptOverlay {
+    fn drop(&mut self){
+        if self.0.extension().is_some_and(|ext|ext=="mjs") {
+            for ext in ["mjs.current","mjs.current.tmp"] {
+                let _=std::fs::remove_file(self.0.with_extension(ext));
+            }
+        }
+        let _=std::fs::remove_file(&self.0);
+    }
+}
 impl ReceiptOverlay {
-    fn create(state:&Path)->Result<Self> {
+    fn create(state:&Path,pi:bool)->Result<Self> {
         use std::io::Write;
         static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
         let seq=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
         let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
-        let path=state.join(format!("dsh-receipts-{}-{stamp}-{seq}.yml",std::process::id()));
+        let path=if pi {state.join(format!("pi-session-{}-{stamp}-{seq}.mjs",std::process::id()))}
+            else {state.join(format!("dsh-receipts-{}-{stamp}-{seq}.yml",std::process::id()))};
         let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
         let overlay=Self(path);
-        file.write_all(include_bytes!("dsh_receipts.yml"))?;
+        if pi {file.write_all(include_bytes!("pi_session.mjs"))?;}
+        else {file.write_all(include_bytes!("dsh_receipts.yml"))?;}
         Ok(overlay)
     }
 }
@@ -222,10 +233,10 @@ impl Session {
             }
         }
         let mut receipt_overlay=None;
-        if kind=="dsh" && vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
+        if matches!(kind,"dsh"|"pi") && vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
             let state=vars.iter().find(|(k,_)|*k=="MAID_REPLY_STATE").context("Missing host state")?.1;
-            let overlay=ReceiptOverlay::create(Path::new(state))?;
-            cmd.arg("--patch");cmd.arg(&overlay.0);
+            let overlay=ReceiptOverlay::create(Path::new(state),kind=="pi")?;
+            cmd.arg(if kind=="pi" {"--extension"}else{"--patch"});cmd.arg(&overlay.0);
             receipt_overlay=Some(overlay);
         }
         if !fixture && kind=="codex" && vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
@@ -390,6 +401,19 @@ impl Session {
     #[cfg(windows)]
     pub(crate) fn owns_pid(&self, pid:u32)->bool {
         self.job.as_ref().is_some_and(|job|job.contains(pid))
+    }
+    #[cfg(windows)]
+    pub(crate) fn pi_identity(&self)->Result<(String,std::path::PathBuf)> {
+        use std::io::Read;
+        let path=self._receipt_overlay.as_ref().context("Missing Pi observer")?.0.with_extension("mjs.current");
+        let mut data=Vec::new();
+        std::fs::File::open(path)?.take(65537).read_to_end(&mut data)?;
+        ensure!(data.len()<=65536,"Invalid Pi marker");
+        #[derive(serde::Deserialize)]
+        struct Marker { pid:u32, id:String, file:std::path::PathBuf }
+        let m:Marker=serde_json::from_slice(&data)?;
+        ensure!(self.owns_pid(m.pid) && m.file.is_absolute(),"Pi session owner changed");
+        Ok((m.id,m.file))
     }
     pub fn tree_exited(&self) -> bool {
         if !self.exit_confirmed(){return false}
@@ -702,6 +726,53 @@ mod tests {
         assert_eq!(unsafe { WaitForSingleObject(process.as_raw_handle().cast(), 3000) }, WAIT_OBJECT_0);
     }
 
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "real Pi 1.6 isolated local history; no model calls"]
+fn live_pi_identity_switch() -> Result<()> {
+    let root=std::path::PathBuf::from(std::env::var("MAID_PI_TEST_ROOT")?);
+    ensure!(root.is_absolute() && root.starts_with(std::env::temp_dir()) && !root.exists(),"Need fresh isolated root");
+    std::fs::create_dir(&root)?;
+    let dir=root.to_str().unwrap();
+    let agent=root.join("agent");
+    let id="10000000-0000-4000-8000-000000000001";
+    let log=root.join(format!("test_{id}.jsonl"));
+    let header=serde_json::json!({"type":"session","version":3,"id":id,"cwd":dir,"timestamp":"2026-12-18T00:00:00Z"});
+    std::fs::write(&log,format!("{header}\n"))?;
+    let s=Session::spawn_with_args(&root,"pi",32,120,Some(true),
+        &[("PI_CODING_AGENT_DIR",agent.to_str().unwrap()),("PI_CODING_AGENT_SESSION_DIR",dir),("PI_OFFLINE","1"),
+          ("MAID_REPLY_STATE",dir),("MAID_REPLY_TOKEN","offline-fixture")],
+        &["-ne","--no-skills","--no-themes","--no-prompt-templates","--session",log.to_str().unwrap()])?;
+    let wait=|test:&dyn Fn()->bool|->Result<()> {
+        for _ in 0..120 {
+            if test(){return Ok(())}
+            thread::sleep(std::time::Duration::from_millis(75));
+        }
+        anyhow::bail!("Timed out waiting for isolated Pi: {} / {:?}",s.parser.lock().unwrap().screen().contents().chars().take(230).collect::<String>(),s.pi_identity().map(|v|v.0))
+    };
+    let trust=||s.parser.lock().unwrap().screen().contents().contains("Trust (this session only)");
+    wait(&||trust() || s.pi_identity().is_ok())?;
+    if trust(){
+        s.input(b"\x1b[B")?;
+        thread::sleep(std::time::Duration::from_millis(200));
+        s.input(b"\r")?;
+    }
+    wait(&||s.pi_identity().is_ok_and(|v|v.0==id && v.1==log))?;
+    assert_eq!(crate::history::discover_pi(&root,&s)?.id,id);
+    wait(&||s.parser.lock().unwrap().screen().contents().contains("/ commands"))?;
+    thread::sleep(std::time::Duration::from_millis(400));
+    s.input(b"/new")?;
+    thread::sleep(std::time::Duration::from_millis(400));
+    s.input(b"\r")?;
+    wait(&||s.pi_identity().is_ok_and(|v|v.0!=id))?;
+    assert!(crate::history::discover_pi(&root,&s).is_err(),"unsaved chat must not inherit old ID");
+    s.input(b"\x04")?;
+    wait(&||s.tree_exited())?;
+    drop(s);
+    assert!(!std::fs::read_dir(&root)?.flatten().any(|e|e.file_name().to_string_lossy().starts_with("pi-session-")));
+    Ok(())
 }
 
 #[cfg(windows)]

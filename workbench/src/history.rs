@@ -485,8 +485,15 @@ fn scan_pi(roots:&Roots,project:&Path,wanted:Option<&str>)->Result<Vec<Row>> {
     Ok(rows)
 }
 
-pub(crate) fn pi_saved(project:&Path,id:&str)->Result<Key>{
-    scan_pi(&Roots::current()?,&project.canonicalize()?,Some(id))?.pop().map(|r|r.key).context("No unique saved Pi conversation")
+#[cfg(windows)]
+pub(crate) fn discover_pi(project:&Path,session:&crate::session::Session)->Result<Key>{
+    let observed=session.pi_identity()?;
+    let roots=Roots::current()?;
+    let key=scan_pi(&roots,&project.canonicalize()?,Some(&observed.0))?.pop()
+        .context("No unique saved Pi conversation")?.key;
+    let path=safe_log(&roots.pi,key.log.as_deref().context("Missing Pi log")?).context("Pi history moved")?;
+    ensure!(observed.1.canonicalize()?==path && session.pi_identity()?==observed,"Pi changed conversations");
+    Ok(key)
 }
 
 pub(crate) fn pi_path(key:&Key,project:&Path)->Result<String>{

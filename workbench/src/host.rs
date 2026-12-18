@@ -842,10 +842,11 @@ impl Entry {
  fn bind_saved_client(&mut self) -> Result<()> {
     if !self.session.alive(){return Ok(())}
     let project=Path::new(&self.info.cwd);
-    // DSH can switch chats without replacing its process. Never retain a stale
+    // Pi and DSH can switch chats without replacing its process. Never retain a stale
     // resume target when an interrupt arrives during a switch.
-    if self.info.kind=="dsh" {
-        let key=crate::history::discover_dsh(project,&self.session);
+    if matches!(self.info.kind.as_str(),"pi"|"dsh") {
+        let key=if self.info.kind=="pi" {crate::history::discover_pi(project,&self.session)}
+            else {crate::history::discover_dsh(project,&self.session)};
         if key.as_ref().is_ok_and(|k|self.history.as_ref().is_some_and(|old|
             old.client==k.client && old.id==k.id && old.log==k.log)) {return Ok(())}
         self.history=None;
@@ -858,7 +859,6 @@ impl Entry {
     if self.history.is_some(){return Ok(())}
     let key=match self.info.kind.as_str(){
         "codex"=>crate::history::discover_codex(project,&self.session)?,
-        "pi"=>crate::history::pi_saved(project,self.launch_session_id.as_deref().context("Missing Pi launch ID")?)?,
         "grok"=>crate::history::grok_saved(project,self.launch_session_id.as_deref().context("Missing Grok launch ID")?)?,
         _=>return Ok(())
     };
@@ -1024,7 +1024,7 @@ impl Hub{
     }
     let mut launch_args=Vec::new();
     if info.secretary {bridge::check_secretary_folder(Path::new(&info.cwd))?;launch_args.extend_from_slice(secretary_limits(&info.kind));}
-    let launch_session_id=(matches!(info.kind.as_str(),"grok"|"pi") && history.is_none()).then(||format!("{}-{}-4{}-8{}-{}",
+    let launch_session_id=(info.kind=="grok" && history.is_none()).then(||format!("{}-{}-4{}-8{}-{}",
         &launch_id[..8],&launch_id[8..12],&launch_id[13..16],&launch_id[17..20],&launch_id[20..]));
     if let Some(id)=launch_session_id.as_deref(){launch_args.extend_from_slice(&["--session-id",id]);}
     let pi_path;
@@ -1438,6 +1438,11 @@ impl Hub{
      key.client.args(&key.id)?;
      if let Some(existing)=self.entries.values().find(|e|e.session.alive() && !e.info.kind.starts_with("recovery-") && e.history.as_ref().is_some_and(|h|h.client==key.client && h.id==key.id)){
          ensure!(Path::new(&existing.info.cwd)==cwd,"Conversation is already open in another project");
+         #[cfg(windows)]
+         if key.client==crate::history::Client::Pi {
+             let current=crate::history::discover_pi(&cwd,&existing.session)?;
+             ensure!(current.id==key.id && current.log==key.log,"Pi changed conversations. Refresh History.");
+         }
          #[cfg(windows)]
          if key.client==crate::history::Client::Dsh {
              let mounted=crate::history::discover_dsh(&cwd,&existing.session)?;
@@ -1978,11 +1983,14 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
         }
     }
     }
-    if let Some(e)=h.entries.values_mut().find(|e|e.history.is_none()
-        && matches!(e.info.kind.as_str(),"codex"|"grok"|"pi") && e.session.alive()
+    if let Some(e)=h.entries.values_mut().find(|e|(e.info.kind=="pi" || (e.history.is_none()
+        && matches!(e.info.kind.as_str(),"codex"|"grok"))) && e.session.alive()
         && probes.get(&e.info.id).is_none_or(|t|t.elapsed()>=Duration::from_secs(5))) {
         probes.insert(e.info.id.clone(),Instant::now());
-        let _=e.bind_saved_client();
+        // An unchanged observer does not need a catalog scan under the hub lock.
+        let unchanged=e.info.kind=="pi" && e.history.as_ref().is_some_and(|old|
+            e.session.pi_identity().is_ok_and(|(id,file)|id==old.id && old.log.as_ref().is_some_and(|rel|file.ends_with(rel))));
+        if !unchanged {let _=e.bind_saved_client();}
     }
  }
  if let Err(e)=h.stage_clean_exits(){eprintln!("Saving exited windows: {e}");}
