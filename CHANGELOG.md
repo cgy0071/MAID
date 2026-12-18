@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.12.0-rc.18 - Preview
+
+- Show how to release typing before retrying a host upgrade. Offer a read-only check for a previous plan only when its executable shares the installation and project index.
+- The installer in this tag suggests preflight only when the target is blocked. Existing installers retain their own prompts. A running host still controls session handoff.
+
 ## v0.12.0-rc.17 - Preview
 
 - Closing a window now removes only its own pending upgrade tracking. If storage fails, the window and its tasks stay intact.
