@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.12.0-rc.11 - Preview
+
+- Compare saved chat IDs per window across host upgrades. Use committed handoff records for older hosts when available and report missing verification explicitly.
+
 ## v0.12.0-rc.10 - Preview
 
 - Explain uncertain AGY editor states during diagnostics and host checks without printing drafts or treating an unverified prompt as idle.
