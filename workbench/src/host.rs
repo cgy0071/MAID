@@ -1227,6 +1227,9 @@ impl Hub{
         ensure!(e.session.tree_exited(),"Exit the client first");
     }
     ensure!(e.delivery.is_none()&&!e.session.submitting(),"Delivery pending");
+    // An explicit restart can beat the periodic exited-claim sweep. Release
+    // only this fully exited process tree before checking other hosts.
+    if e.session.tree_exited(){e.resume_claim=None;}
     if let Some(key)=e.history.as_ref().filter(|_|!validated){
         ensure!(!crate::external::active_history(Path::new(&self.state),Path::new(&info.cwd),key).unwrap_or(false),"Conversation active in another window");
         crate::history::validate(key,Path::new(&info.cwd))?;
@@ -3197,6 +3200,23 @@ mod tests {
     wait("MAID local shell ready")?;
     assert_eq!(h.list()?[0].kind,"recovery-resume-dsh");
     h.rpc(json!({"op":"watch-upgrade","build":"host-1-1111111111111111","version":"0.12.0-rc.99"}))?;
+    h.restart_client(&w.id)?;
+    wait("deepseek-flash")?;
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(h.resume(&dir,&key,35,120)?.id,w.id);
+    assert_eq!(crate::ledger::snapshot(&db,&w.id)?,fields);
+    // A pending switch must not create a new shell that blocks retirement.
+    h.acquire(&w.id)?;
+    h.input(&w.id,&[4])?;
+    wait("again to exit")?;
+    h.input(&w.id,&[4])?;
+    h.release(&w.id)?;
+    let deadline=Instant::now()+Duration::from_secs(10);
+    while h.list()?[0].alive || !h.upgrade_blockers()?.is_empty(){
+        ensure!(Instant::now()<deadline,"Manual DSH exit still blocks upgrade");
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(h.staged_windows()?.is_empty());
     h.restart_client(&w.id)?;
     wait("deepseek-flash")?;
     thread::sleep(Duration::from_secs(4));
