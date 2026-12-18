@@ -144,7 +144,7 @@ fn inspect_batch(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
 
 fn checked_plan(target:Result<()>,plan:Result<Vec<(Info,u64)>>)->Result<Vec<(Info,u64)>> {
     if let Err(error)=target {
-        anyhow::bail!("Upgrade target paused: {error} No input sent. Run maid --diagnose for window details.");
+        anyhow::bail!("Upgrade target paused. No input sent. Run maid --diagnose for window details.\n{error}");
     }
     plan
 }

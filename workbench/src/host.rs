@@ -197,7 +197,7 @@ impl UpgradeBlocker {
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::LegacyHostNoCheckpoint => "This older host cannot verify or restore session checkpoints. Close its sessions before upgrading.",
-            Self::InputHeld => "Input is in use.",
+            Self::InputHeld => "Input is in use. Save drafts and press Ctrl+] to release typing.",
             Self::InputInFlight => "The client is receiving input.",
             Self::UnfinishedTask => "A task is queued or awaiting a reply.",
             Self::UnsupportedClient => "No auto-resume: save work and exit inside the client before switching.",
@@ -1582,6 +1582,32 @@ fn installed_shell_prefers_launcher_and_portable_stays_local() -> Result<()> {
 pub struct Host{ pipe:Mutex<Option<pipe::Client>>, connected:Arc<AtomicBool>, pub(crate) durable_stage:bool, pub(crate) version:String, pub(crate) skew:bool, identity_check:bool, target_check:bool, legacy_protocol:bool, upgrade_protocol:bool, pub(crate) view_resize:bool, pub(crate) receipt_review:bool, can_replace:bool }
 const SKEW_NOTE:&str="Update ready. The previous host can switch only after conversations, input leases, and unfinished tasks are clear.";
 impl Host { pub fn warning(&self)->Option<&'static str>{self.skew.then_some(if self.can_replace {SKEW_NOTE} else {"This frontend is older than the background host. Reopen MAID with the current installation."})} }
+// Legacy hosts combine writer contention and durable recovery in one error.
+// Offer only a read-only probe; never execute a path supplied by the host.
+fn target_advice(message:&str, current:&std::path::Path)->Option<String>{
+    let legacy=message.strip_prefix("Release input or finish upgrading to ")
+        .and_then(|s|s.strip_suffix(" before switching targets."));
+    let version=legacy.or_else(||{
+        let rest=message.strip_prefix("Recovery already started. Finish upgrading to ")?;
+        rest.strip_suffix(" before switching targets.").or_else(||rest.strip_suffix(" first."))
+    })?;
+    crate::update::build_version(version)?;
+    let mut hint=if legacy.is_some(){
+        "Save drafts, release typing with Ctrl+], then retry maid --upgrade-host --check. If still blocked, check".to_string()
+    }else{"Recovery already started. Check".to_string()};
+    hint.push_str(&format!(" the planned version {version} before switching."));
+    let releases=current.parent()?.parent()?;
+    if releases.file_name()? != "releases" {return Some(hint)}
+    let exe=releases.join(version).join("maid.exe");
+    if exe.is_file() && crate::startup::installed_index(current).ok()
+        .zip(crate::startup::installed_index(&exe).ok()).is_some_and(|(a,b)|a==b){
+        if let Some(path)=exe.to_str().filter(|v|!v.chars().any(char::is_control)){
+            hint.push_str(&format!(" External PowerShell:\n  & '{}' --upgrade-host --check",path.replace("'","''")));
+        }
+    }
+    Some(hint)
+}
+
 impl Host{
  #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{durable_stage:false,version:String::new(),skew:false,identity_check:false,target_check:false,legacy_protocol:false,upgrade_protocol:false,view_resize:true,receipt_review:true,can_replace:true,pipe:Mutex::new(None),connected:Arc::new(AtomicBool::new(false))}}
  // The pipe identifies the state directory, not protocol compatibility.
@@ -1752,7 +1778,13 @@ impl Host{
  }
  pub(crate) fn check_target(&self)->Result<()> {
     if self.target_check {
-        self.rpc(json!({"op":"check-target","build":HOST_BUILD,"version":env!("CARGO_PKG_VERSION")}))?;
+        self.rpc(json!({"op":"check-target","build":HOST_BUILD,"version":env!("CARGO_PKG_VERSION")})).map_err(|err|{
+            let Ok(current)=std::env::current_exe() else{return err};
+            match target_advice(&err.to_string(),&current){
+                Some(hint)=>err.context(hint),
+                None=>err,
+            }
+        })?;
     } else {
         println!("Older host: window checks only. The upgrade target cannot be verified until switching.");
     }
@@ -2180,6 +2212,36 @@ mod pipe{
 }
 #[cfg(all(test,windows))]
 mod tests {
+ #[test]
+ fn old_plan_guidance_is_read_only_and_requires_an_installed_build() -> Result<()> {
+    let root=std::env::temp_dir().join(format!("maid-owner's-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+    let old="Release input or finish upgrading to 0.12.0-rc.15 before switching targets.";
+    let current=root.join("releases/current/maid.exe");
+    let missing=target_advice(old,&current).unwrap();
+    assert!(missing.contains("Ctrl+]") && !missing.contains("maid.exe"));
+    assert!(target_advice(&old.replace("0.12.0-rc.15","../other"),&root).is_none());
+    assert!(target_advice("Connection lost",&root).is_none());
+    let dir=root.join("releases/0.12.0-rc.15");
+    std::fs::create_dir(&root)?;
+    std::fs::create_dir(root.join("releases"))?;
+    std::fs::create_dir(&dir)?;
+    let exe=dir.join("maid.exe");
+    std::fs::write(&exe,b"fixture")?;
+    assert!(!target_advice(old,&current).unwrap().contains("maid.exe"));
+    let config=dir.join("maid-install.json");
+    let index=crate::startup::installed_index(&current)?;
+    std::fs::write(&config,json!({"index":index}).to_string())?;
+    let hint=target_advice(old,&current).unwrap();
+    let started=target_advice("Recovery already started. Finish upgrading to 0.12.0-rc.15 first.",&current).unwrap();
+    std::fs::remove_file(config)?;
+    std::fs::remove_file(exe)?;
+    std::fs::remove_dir(dir)?;
+    std::fs::remove_dir(root.join("releases"))?;
+    std::fs::remove_dir(root)?;
+    assert!(hint.contains("owner''s") && hint.ends_with("maid.exe' --upgrade-host --check"));
+    assert!(!started.contains("Ctrl+]") && started.ends_with("--check"));
+    Ok(())
+ }
  #[test]
  fn close_releases_only_its_own_upgrade_tracking() -> Result<()> {
     let db=rusqlite::Connection::open_in_memory()?;
