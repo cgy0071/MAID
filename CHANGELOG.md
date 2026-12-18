@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.12.0-rc.17 - Preview
+
+- Closing a window now removes only its own pending upgrade tracking. If storage fails, the window and its tasks stay intact.
+- Upgrade checks distinguish input locks from a handoff already in progress. Existing hosts still enforce their own upgrade rules.
+
 ## v0.12.0-rc.16 - Preview
 
 - Show history support and host upgrade behavior separately in maid --clients. Diagnostics and upgrade preflight now share manual exit guidance.
