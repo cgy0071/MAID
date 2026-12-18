@@ -3,6 +3,7 @@ mod agy;
 mod claude;
 mod codex;
 mod dsh;
+mod grok;
 mod pi;
 
 // Read-only observations, visible rows in display order. Adapters cannot submit input.
@@ -79,7 +80,39 @@ pub fn has_blocker_probe(kind: &str) -> bool {
     find(kind).is_some_and(|adapter| adapter.blocker.is_some())
 }
 
+// Native history support alone does not imply safe automated shutdown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Handoff { None, ManualResume, VerifiedExit, ManualExit, Managed }
+
+impl Handoff {
+    pub fn tracks_exit(self) -> bool {
+        matches!(self, Self::Managed | Self::ManualExit)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::None => "exit manually",
+            Self::ManualResume => "manual exit + resume",
+            Self::VerifiedExit => "manual exit; verify ID",
+            Self::ManualExit => "manual exit; reopen",
+            Self::Managed => "when idle",
+        }
+    }
+}
+
+pub fn handoff(kind: &str) -> Handoff {
+    find(kind).map_or(Handoff::None, |a| a.handoff)
+}
+
+type Activity = fn(&[String]) -> Option<&'static str>;
+
+pub fn activity(kind: &str, rows: &[String]) -> Option<&'static str> {
+    (find(kind)?.activity?)(rows)
+}
+
 pub struct Adapter {
+    activity: Option<Activity>,
+    handoff: Handoff,
     blocker: Option<Blocker>,
     pub kind: &'static str,
     pub package: Option<&'static str>,
@@ -88,9 +121,10 @@ pub struct Adapter {
 }
 
 macro_rules! adapters {
-    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr $(, $probe:path)?)),+ $(,)?) => {
+    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, blocker=$probe:path)? $(, activity=$activity:path)?)),+ $(,)?) => {
         pub const CLIENTS: &[&str] = &[$($kind),+];
         const ALL: &[Adapter] = &[$(Adapter {
+            handoff: Handoff::$mode, activity: adapters!(@probe $($activity)?),
             blocker: adapters!(@probe $($probe)?), kind: $kind, package: $package, resume: $resume, followup: $followup,
         }),+];
     };
@@ -99,22 +133,22 @@ macro_rules! adapters {
 }
 
 adapters! {
-    ("shell", None, None, cfg!(windows)),
-    ("codex", None, Some("resume"), true, codex::blocker),
-    ("claude", None, Some("--resume"), false, claude::blocker),
-    ("agy", None, Some("--conversation"), false, agy::blocker),
-    ("dsh", None, Some("--resume"), true, dsh::blocker),
-    ("grok", None, Some("--resume"), false),
-    ("opencode", None, None, false),
-    ("pi", None, Some("--session"), false, pi::blocker),
-    ("gemini", Some("@google/gemini-cli"), None, false),
-    ("openclaw", Some("openclaw"), None, false),
-    ("hermes", None, None, false),
-    ("mcode", Some("@minimax-ai/code"), None, false),
-    ("kimi", None, None, false),
-    ("omp", Some("@oh-my-pi/pi-coding-agent"), None, false),
-    ("codebuddy", Some("@tencent-ai/codebuddy-code"), None, false),
-    ("qodercli", Some("@qoder-ai/qodercli"), None, false),
+    ("shell", None, None, cfg!(windows), None),
+    ("codex", None, Some("resume"), true, Managed, blocker=codex::blocker),
+    ("claude", None, Some("--resume"), false, ManualExit, blocker=claude::blocker),
+    ("agy", None, Some("--conversation"), false, Managed, blocker=agy::blocker, activity=agy::activity),
+    ("dsh", None, Some("--resume"), true, VerifiedExit, blocker=dsh::blocker),
+    ("grok", None, Some("--resume"), false, Managed, activity=grok::activity),
+    ("opencode", None, None, false, None),
+    ("pi", None, Some("--session"), false, ManualResume, blocker=pi::blocker),
+    ("gemini", Some("@google/gemini-cli"), None, false, None),
+    ("openclaw", Some("openclaw"), None, false, None),
+    ("hermes", None, None, false, None),
+    ("mcode", Some("@minimax-ai/code"), None, false, None),
+    ("kimi", None, None, false, None),
+    ("omp", Some("@oh-my-pi/pi-coding-agent"), None, false, None),
+    ("codebuddy", Some("@tencent-ai/codebuddy-code"), None, false, None),
+    ("qodercli", Some("@qoder-ai/qodercli"), None, false, None),
 }
 
 pub fn find(kind: &str) -> Option<&'static Adapter> {
@@ -137,12 +171,12 @@ fn delivery_probes_are_scoped_to_their_client() {
 }
 
 pub fn report() {
-    println!("Client       Detected   Resume     Receive");
+    println!("Client       Detected   Resume     Receive            Host upgrade");
     for a in ALL {
-        println!("{:<12} {:<10} {:<10} {}", a.kind,
+        println!("{:<12} {:<10} {:<10} {:<18} {}", a.kind,
             if crate::session::available(a.kind) { "yes" } else { "no" },
             if a.resume.is_some() { "yes" } else { "-" },
-            if a.followup { "multiple allowed" } else { "one at a time" });
+            if a.followup { "multiple allowed" } else { "one at a time" }, a.handoff.label());
     }
 }
 
@@ -154,6 +188,9 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for a in ALL {
             assert!(seen.insert(a.kind));
+            assert_eq!(a.resume.is_some(), a.handoff != Handoff::None);
+            assert_eq!(a.handoff.tracks_exit(), matches!(a.kind,"codex"|"agy"|"grok"|"claude"));
+            assert_eq!(a.handoff == Handoff::Managed, matches!(a.kind,"codex"|"agy"|"grok"));
             assert_eq!(a.resume.is_some(), matches!(a.kind, "codex" | "claude" | "agy" | "grok" | "dsh" | "pi"));
             assert_eq!(crate::host::supports_followup(a.kind),
                 matches!(a.kind,"codex" | "dsh") || cfg!(windows) && a.kind=="shell");

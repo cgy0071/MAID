@@ -189,11 +189,9 @@ fn main() -> Result<()> {
                     if h.skew {
                         for (id,why) in h.upgrade_blockers()? {
                             let row=rows.iter().find(|w|w.id==id);
-                            if why==host::UpgradeBlocker::AwaitingClientCheckpoint && row.is_some_and(|w|w.activity=="Idle" && w.receive_left==0){continue}
                             println!("  {} - {}", row.map_or(id.as_str(),|w|&w.name),
                                 match row {
-                                    Some(w) if why==host::UpgradeBlocker::AwaitingClientCheckpoint && w.receive_left!=0=>"Active receiving grant",
-                                    Some(w) if why==host::UpgradeBlocker::AwaitingClientCheckpoint=>switch_host::activity_reason(&h,w),
+                                    Some(w) if why==host::UpgradeBlocker::AwaitingClientCheckpoint=>match switch_host::checkpoint_wait(&h,w){Some(reason)=>reason,None=>continue},
                                     Some(w)=>why.for_client(&w.kind),
                                     None=>why.message()
                                 });

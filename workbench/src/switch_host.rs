@@ -149,6 +149,14 @@ fn checked_plan(target:Result<()>,plan:Result<Vec<(Info,u64)>>)->Result<Vec<(Inf
     plan
 }
 
+pub(super) fn checkpoint_wait<'a>(host:&Host,w:&'a Info)->Option<&'a str> {
+    if w.receive_left!=0 {return Some("Active receiving grant")}
+    if crate::adapters::handoff(&w.kind)!=crate::adapters::Handoff::Managed {
+        return Some(UpgradeBlocker::AwaitingClientCheckpoint.for_client(&w.kind))
+    }
+    (w.activity!="Idle").then(||activity_reason(host,w))
+}
+
 fn inspect_windows(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
     let blockers = host.upgrade_blockers()?;
     let mut plan = vec![];
@@ -158,8 +166,7 @@ fn inspect_windows(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
     for w in rows.into_iter().filter(|w| w.alive) {
         let reason = match blockers.get(&w.id) {
             Some(UpgradeBlocker::AwaitingClientCheckpoint) => {
-                if w.receive_left != 0 { "Active receiving grant" }
-                else if w.activity != "Idle" { activity_reason(host,&w) }
+                if let Some(reason)=checkpoint_wait(host,&w) { reason }
                 else {
                     let s = host.snapshot(&w.id,0)?;
                     if empty(&w.kind,&s) {
@@ -488,7 +495,10 @@ mod tests {
     #[test]
     fn input_lease_does_not_hide_manual_exit_requirement(){
         let held=UpgradeBlocker::InputHeld;
-        assert!(held.for_client("dsh").contains("No auto-resume"));
+        assert!(held.for_client("dsh").contains("Ctrl+D"));
+        assert!(held.for_client("pi").contains("No auto-resume"));
+        assert!(UpgradeBlocker::UnsupportedClient.for_client("pi").contains("other writers"));
+        assert!(UpgradeBlocker::AwaitingClientCheckpoint.for_client("claude").contains("exit inside"));
         assert_eq!(held.for_client("codex"),held.message());
         assert_eq!(UpgradeBlocker::UnfinishedTask.for_client("dsh"),UpgradeBlocker::UnfinishedTask.message());
     }

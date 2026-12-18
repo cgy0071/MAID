@@ -1,0 +1,20 @@
+// Only the current footer can establish readiness. Ignore older shortcut text.
+pub(super) fn activity(rows: &[String]) -> Option<&'static str> {
+    let mut tail = rows.iter().rev().map(|s| s.trim()).filter(|s| !s.is_empty());
+    let footer = tail.next().unwrap_or_default();
+    let mut keys = footer.split('│').map(str::trim);
+    if !keys.next().is_some_and(|s| s.eq_ignore_ascii_case("Shift+Tab:mode")) {
+        return Some("Unknown");
+    }
+    if keys.clone().any(|s| s.eq_ignore_ascii_case("Ctrl+c:cancel")) {
+        return Some("Working");
+    }
+    if keys.any(|s| s.eq_ignore_ascii_case("Ctrl+x:shortcuts"))
+        && tail.next().is_some_and(|s| s.starts_with('└'))
+        && tail.next().is_some_and(|s| s.trim_matches('│').trim() == ">")
+        && tail.next().is_some_and(|s| s.starts_with('┌'))
+    {
+        return Some("Idle");
+    }
+    return Some("Unknown");
+}

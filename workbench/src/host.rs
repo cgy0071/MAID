@@ -178,8 +178,19 @@ pub(crate) enum UpgradeBlocker {
 
 impl UpgradeBlocker {
     pub(crate) fn for_client(self,kind:&str)->&'static str {
-        if self==Self::InputHeld && (matches!(kind,"dsh"|"pi") || crate::adapters::find(kind).is_some_and(|a|a.resume.is_none())) {
-            return "Input in use. No auto-resume: save work and exit inside the client.";
+        use crate::adapters::{handoff,Handoff};
+        match (self,handoff(kind)) {
+            (Self::InputHeld,Handoff::None | Handoff::ManualResume) =>
+                return "Input in use. No auto-resume: save work and exit inside the client.",
+            (Self::InputHeld,Handoff::VerifiedExit) =>
+                return "Input in use. Save work, check History and exit idle DSH with Ctrl+D. Verify recovery after switching.",
+            (Self::UnsupportedClient,Handoff::VerifiedExit) =>
+                return "Check History, then exit idle DSH with Ctrl+D. Older hosts require manual resume.",
+            (Self::UnsupportedClient,Handoff::ManualResume) =>
+                return "Save work and exit Pi. Close other writers before resuming from History after switching.",
+            (Self::AwaitingClientCheckpoint,Handoff::ManualExit) =>
+                return "Save work and exit inside the client during the pending upgrade. Verify recovery after switching.",
+            _ => {}
         }
         self.message()
     }
@@ -322,7 +333,7 @@ fn empty_dispatch_prompt(kind: &str, screen: &vt100::Screen) -> bool {
             let lines = visible_prompt_lines(screen, usize::MAX);
             let recent = &lines[lines.len().saturating_sub(20)..];
             let Some(index) = recent.iter().rposition(|row| row.trim_start().starts_with('>')) else { return false; };
-            !agy_busy_footer(screen) && idle_composer(kind, &recent[index])
+            crate::adapters::activity(kind,recent)!=Some("Working") && idle_composer(kind, &recent[index])
                 && recent[index + 1..].iter().all(|row| {
                     let row = row.trim();
                     row.starts_with("? for shortcuts") || row.starts_with("auto \u{00b7}")
@@ -479,15 +490,7 @@ fn codex_startup_exit_reason(screen: &vt100::Screen) -> Option<&'static str> {
 
 // Observations only: never advance the ledger or authorize an action from screen text.
 // Display only: these observations must never authorize delivery or input.
-pub(crate) fn agy_busy_footer(screen:&vt100::Screen)->bool {
-    let rows=visible_prompt_lines(screen,6);
-    for row in rows.iter().rev() {
-        let text=row.trim().to_ascii_lowercase();
-        if text.starts_with('>') || text.starts_with("? for shortcuts"){break}
-        if text.starts_with("esc to cancel") || text.starts_with("esc to stop"){return true}
-    }
-    false
-}
+
 
 #[test]
 fn agy_cancel_footer_overrides_empty_editor_until_idle(){
@@ -509,26 +512,7 @@ pub(crate) fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
         Some(_)=>return "Needs input",
         None=>{}
     }
-    if kind == "grok" {
-        let mut tail = rows.iter().rev().map(|s| s.trim()).filter(|s| !s.is_empty());
-        let footer = tail.next().unwrap_or_default();
-        let mut keys = footer.split('│').map(str::trim);
-        if !keys.next().is_some_and(|s| s.eq_ignore_ascii_case("Shift+Tab:mode")) {
-            return "Unknown";
-        }
-        if keys.clone().any(|s| s.eq_ignore_ascii_case("Ctrl+c:cancel")) {
-            return "Working";
-        }
-        if keys.any(|s| s.eq_ignore_ascii_case("Ctrl+x:shortcuts"))
-            && tail.next().is_some_and(|s| s.starts_with('└'))
-            && tail.next().is_some_and(|s| s.trim_matches('│').trim() == ">")
-            && tail.next().is_some_and(|s| s.starts_with('┌'))
-        {
-            return "Idle";
-        }
-        return "Unknown";
-    }
-    if kind=="agy" && agy_busy_footer(screen){return "Working"}
+    if let Some(activity)=crate::adapters::activity(kind,&rows){return activity}
     if rows.iter().rev().take(8).any(|s|s.to_ascii_lowercase().contains("esc to interrupt")) {return "Working"}
     if rows.iter().rev().take(5).any(|s|idle_composer(kind,s)) {return "Idle"}
     "Unknown"
@@ -832,7 +816,7 @@ impl Hub{
  fn track_upgrade(&mut self,build:&str,version:Option<&str>,conn:u64)->Result<()> {
     self.check_target(build,version,conn)?;
     #[cfg(windows)]
-    for entry in self.entries.values_mut().filter(|e|!matches!(e.info.kind.as_str(),"dsh"|"pi")){
+    for entry in self.entries.values_mut().filter(|e|crate::adapters::handoff(&e.info.kind).tracks_exit()){
         if let Err(err)=entry.bind_saved_client(){
             ensure!(entry.writer.is_none(),"{} cannot be safely reopened: {err}",entry.info.name);
         }
@@ -849,7 +833,7 @@ impl Hub{
         self.upgrade_version=version.filter(|v|crate::update::release_order(v).is_some()).map(str::to_owned);
     }
     tracked.extend(self.entries.iter().filter_map(|(id, entry)| {
-        (!entry.info.kind.starts_with("recovery-") && !matches!(entry.info.kind.as_str(),"dsh"|"pi")
+        (crate::adapters::handoff(&entry.info.kind).tracks_exit()
             && entry.history.is_some() && entry.session.alive()).then(|| id.clone())
     }));
     Ok(())
@@ -1053,7 +1037,7 @@ impl Hub{
             Some(UnfinishedTask)
         } else if !entry.session.alive() {
             (!entry.session.tree_exited()).then_some(ChildStillRunning)
-        } else if matches!(entry.info.kind.as_str(),"dsh"|"pi") || !crate::adapters::find(&entry.info.kind).is_some_and(|a|a.resume.is_some()) {
+        } else if !crate::adapters::handoff(&entry.info.kind).tracks_exit() {
             Some(UnsupportedClient)
         } else if entry.history.is_none() {
             #[cfg(windows)]

@@ -70,3 +70,16 @@ fn agy_onboarding_hint(rows: &[String]) -> Option<DeliveryIssue> {
     }
     None
 }
+
+pub(super) fn busy_footer(rows: &[String]) -> bool {
+    for row in rows.iter().rev().take(6) {
+        let text=row.trim().to_ascii_lowercase();
+        if text.starts_with('>') || text.starts_with("? for shortcuts"){break}
+        if text.starts_with("esc to cancel") || text.starts_with("esc to stop"){return true}
+    }
+    false
+}
+
+pub(super) fn activity(rows: &[String]) -> Option<&'static str> {
+    busy_footer(rows).then_some("Working")
+}
