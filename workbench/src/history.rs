@@ -376,6 +376,14 @@ fn dsh_owners(roots: &Roots) -> std::io::Result<Vec<DshOwner>> {
     if mounts.version != 1 || mounts.owners.iter().flat_map(|o| &o.ids).any(|id| !uuid(id)) {
         return Err(std::io::Error::other("Unverified DSH mounts"));
     }
+    if mounts.owners.iter().any(|o|o.pid==0 || o.started==0) {
+        return Err(std::io::Error::other("Invalid DSH owner"));
+    }
+    // DSH leaves mounts after an abrupt exit. Match its PID witness without
+    // deleting client data. An inaccessible process still counts as occupied.
+    #[cfg(windows)]
+    return Ok(mounts.owners.into_iter().filter(|o|windows_process_alive(o.pid,None,false).unwrap_or(true)).collect());
+    #[cfg(not(windows))]
     Ok(mounts.owners)
 }
 
@@ -582,10 +590,15 @@ fn lock_conflicts(file: &File) -> std::io::Result<bool> {
 
 #[cfg(windows)]
 fn claude_process_alive(value: &Value) -> std::io::Result<bool> {
-    use winapi::{shared::minwindef::FILETIME, um::{handleapi::CloseHandle, processthreadsapi::{GetExitCodeProcess, GetProcessTimes, OpenProcess}, winnt::PROCESS_QUERY_LIMITED_INFORMATION}};
     let pid = value["pid"].as_u64().and_then(|p| u32::try_from(p).ok()).filter(|p|*p!=0)
         .ok_or_else(||std::io::Error::other("No valid client process ID"))?;
     let started = value["procStart"].as_str().and_then(|s| s.parse::<u64>().ok());
+    windows_process_alive(pid,started,true)
+}
+
+#[cfg(windows)]
+fn windows_process_alive(pid:u32,started:Option<u64>,require_time:bool)->std::io::Result<bool>{
+    use winapi::{shared::minwindef::FILETIME, um::{handleapi::CloseHandle, processthreadsapi::{GetExitCodeProcess, GetProcessTimes, OpenProcess}, winnt::PROCESS_QUERY_LIMITED_INFORMATION}};
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
@@ -600,6 +613,7 @@ fn claude_process_alive(value: &Value) -> std::io::Result<bool> {
         CloseHandle(handle);
         let born = (u64::from(times[0].dwHighDateTime) << 32) | u64::from(times[0].dwLowDateTime);
         if opened && status != 259{return Ok(false)}
+        if opened && !require_time {return Ok(true)}
         if !opened || !timed || started.is_none(){return Err(std::io::Error::other("Cannot verify client process identity"))}
         Ok(started==Some(born))
     }
@@ -1038,6 +1052,26 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn dsh_ignores_only_exited_owners_without_editing_mounts()->Result<()> {
+        let f=Fixture::new()?;
+        let mut child=std::process::Command::new("cmd.exe").args(["/d","/c","exit","0"]).spawn()?;
+        let pid=child.id();
+        child.wait()?;
+        let file=f.base.join(".dsh-tui/session-mounts.json");
+        fs::create_dir_all(file.parent().unwrap())?;
+        let data=serde_json::json!({"version":1,"owners":[
+            {"pid":pid,"startedAt":1,"sessionIds":[OLD]},
+            {"pid":std::process::id(),"startedAt":2,"sessionIds":[NEW]}]}).to_string();
+        fs::write(&file,&data)?;
+        let active=dsh_mounts(&f.roots)?;
+        assert!(!active.contains(OLD));
+        assert!(active.contains(NEW));
+        assert_eq!(fs::read_to_string(&file)?,data);
+        Ok(())
+    }
+
+    #[test]
     fn dsh_v4_requires_unique_top_level_project_identity() -> Result<()> {
         let f=Fixture::new()?;
         let root=f.base.join(".dsh/sessions");
@@ -1060,25 +1094,25 @@ mod tests {
         assert_eq!(row.key.client.args(&row.key.id)?,["--resume",OLD]);
         let mounts=f.base.join(".dsh-tui/session-mounts.json");
         fs::create_dir_all(mounts.parent().unwrap())?;
-        fs::write(&mounts,json!({"version":1,"owners":[{"pid":42,"startedAt":1,"sessionIds":[OLD]}]}).to_string())?;
+        fs::write(&mounts,json!({"version":1,"owners":[{"pid":std::process::id(),"startedAt":1,"sessionIds":[OLD]}]}).to_string())?;
         assert!(validate_in(&f.roots,&row.key,&f.project).is_err());
-        assert_eq!(discover_dsh_in(&f.roots,&f.project,|pid|pid==42)?.id,OLD);
-        assert!(discover_dsh_in(&f.roots,&f.project,|pid|pid==43).is_err());
+        assert_eq!(discover_dsh_in(&f.roots,&f.project,|pid|pid==std::process::id())?.id,OLD);
+        assert!(discover_dsh_in(&f.roots,&f.project,|pid|pid!=std::process::id()).is_err());
         assert!(discover_dsh_in(&f.roots,&f.other,|_|true).is_err());
         let swapped=std::cell::Cell::new(false);
         let result=discover_dsh_in(&f.roots,&f.project,|_|{
             if !swapped.replace(true) {
-                fs::write(&mounts,json!({"version":1,"owners":[{"pid":42,"startedAt":1,"sessionIds":[NEW]}]}).to_string()).unwrap();
+                fs::write(&mounts,json!({"version":1,"owners":[{"pid":std::process::id(),"startedAt":1,"sessionIds":[NEW]}]}).to_string()).unwrap();
             }
             true
         });
         assert!(result.unwrap_err().to_string().contains("changed while checking"));
         fs::write(&mounts,json!({"version":1,"owners":[
-            {"pid":42,"startedAt":1,"sessionIds":[OLD]},
-            {"pid":43,"startedAt":2,"sessionIds":[OLD]}]}).to_string())?;
-        assert!(discover_dsh_in(&f.roots,&f.project,|pid|pid==42).is_err());
+            {"pid":std::process::id(),"startedAt":1,"sessionIds":[OLD]},
+            {"pid":std::process::id(),"startedAt":2,"sessionIds":[OLD]}]}).to_string())?;
+        assert!(discover_dsh_in(&f.roots,&f.project,|pid|pid==std::process::id()).is_err());
         for ids in [vec![OLD,NEW],vec![NEW]] {
-            fs::write(&mounts,json!({"version":1,"owners":[{"pid":42,"startedAt":1,"sessionIds":ids}]}).to_string())?;
+            fs::write(&mounts,json!({"version":1,"owners":[{"pid":std::process::id(),"startedAt":1,"sessionIds":ids}]}).to_string())?;
             assert!(discover_dsh_in(&f.roots,&f.project,|_|true).is_err());
         }
         fs::write(&mounts,"broken")?;

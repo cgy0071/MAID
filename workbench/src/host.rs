@@ -367,14 +367,14 @@ fn dsh_editor_visible(screen:&str)->bool{
     let mut below=Vec::new();
     for line in screen.lines().rev(){
         let row=line.trim();
-        for edge in ['│','┃'] {
-            let Some(value)=row.strip_prefix(edge).and_then(|s|s.strip_suffix(edge))
+        for (edge,end) in [('│','│'),('┃','┃'),('⌸','⛶')] {
+            let Some(value)=row.strip_prefix(edge).and_then(|s|s.strip_suffix(end))
                 .and_then(|s|s.trim().strip_prefix('❯')) else{continue};
             if !matches!(value.trim(),""|"说点什么，或输入 / 看命令…"|"Say something, or type / for commands…"){return false}
             for &next in below.iter().rev(){
                 let next:&str=next;
                 if next.starts_with(['╰','└','┗']){return true}
-                if !next.strip_prefix(edge).and_then(|s|s.strip_suffix(edge)).is_some_and(|s|s.trim().is_empty()){return false}
+                if !next.strip_prefix(edge).and_then(|s|s.strip_suffix(end)).is_some_and(|s|s.trim().is_empty()){return false}
             }
             return false
         }
@@ -407,6 +407,9 @@ fn automatic_quit_requires_an_empty_current_composer() {
 #[test]
 fn dsh_launcher_is_not_a_task_destination_until_the_editor_is_visible(){
     assert!(!dsh_editor_visible(""));
+    assert!(dsh_editor_visible("╭────────╮\n⌸ ❯     ⛶\n╰────────╯"));
+    assert!(!dsh_editor_visible("╭────────╮\n⌸ ❯ draft ⛶\n╰────────╯"));
+    assert!(!dsh_editor_visible("╭────────╮\n⌸ ❯     ⛶\n│ draft │\n╰────────╯"));
     assert!(!dsh_editor_visible("[dsh-tui] note: the profile is already v0.19.0"));
     assert!(!dsh_editor_visible("❯ shell prompt"));
     assert!(dsh_editor_visible("╭────────╮\n│ ❯ 说点什么，或输入 / 看命令… │\n╰────────╯"));
@@ -1054,6 +1057,8 @@ impl Hub{
     let (launch_id,token):(String,String)=self.db()?.query_row(
         "SELECT lower(hex(randomblob(16))),lower(hex(randomblob(32)))",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let exe = std::env::current_exe()?;
+    #[cfg(test)]
+    let exe=std::env::var_os("MAID_FIXTURE_RECEIPT_EXE").map(std::path::PathBuf::from).unwrap_or(exe);
     let bin = exe.to_string_lossy();
     let child_path = session_path(&exe, &std::env::var_os("PATH").unwrap_or_default())?;
     #[cfg(test)]
@@ -3100,6 +3105,67 @@ mod tests {
     assert_eq!(h.resume(&dir,&key,24,80)?.id,w.id);
     assert_eq!(crate::ledger::snapshot(&db,&w.id)?,fields);
     h.close(&src.id)?;
+    h.close(&w.id)?;
+    Ok(())
+ }
+ #[test]
+ #[cfg(windows)]
+ #[ignore = "requires isolated DSH v4 profile with a single offline test chat"]
+ fn live_dsh_shell_restart()->Result<()>{
+    use std::path::PathBuf;
+    struct Guard(std::process::Child);
+    impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+    let root=PathBuf::from(std::env::var("MAID_DSH_TEST_ROOT")?).canonicalize()?;
+    ensure!(root.starts_with(std::env::temp_dir().canonicalize()?) && root.file_name().unwrap().to_string_lossy().starts_with("maid-dsh-"),"Need isolated DSH root");
+    let dir=root.join("app");
+    let state=root.join(format!("state-{}",std::process::id()));
+    let mut cmd=std::process::Command::new(std::env::current_exe()?);
+    cmd.env_clear();
+    for name in ["PATH","SystemRoot","TEMP","TMP","ComSpec","PATHEXT","WINDIR"]{
+        if let Some(value)=std::env::var_os(name){cmd.env(name,value);}
+    }
+    let home=crate::projects::friendly_path(&root);
+    let _guard=Guard(cmd.args(["--exact","host::tests::serve_fixture","--nocapture"])
+        .env("MAID_TEST_PIPE_STATE",&state).env("USERPROFILE",&home).env("HOME",&home)
+        .env("LOCALAPPDATA",home.join("local")).env("APPDATA",home.join("appdata"))
+        .env("MAID_FIXTURE_RECEIPT_EXE",std::env::var("MAID_FIXTURE_RECEIPT_EXE")?)
+        .env("DSH_HOME",home.join(".dsh")).env("DSH_TUI_LANG","en")
+        .env("NODE_OPTIONS","--preserve-symlinks --preserve-symlinks-main")
+        .env("HTTPS_PROXY","http://127.0.0.1:1").env("HTTP_PROXY","http://127.0.0.1:1").spawn()?);
+    let h=ready(&state);
+    let log=PathBuf::from(std::env::var("MAID_DSH_TEST_LOG")?);
+    let id=log.parent().unwrap().file_name().unwrap().to_string_lossy().to_string();
+    let key=crate::history::Key{client:crate::history::Client::Dsh,id:id.clone(),log:Some(log)};
+    let w=h.resume(&dir,&key,35,120)?;
+    let db=root.join("test-roles.sqlite3");
+    let fields=["Reviewer".to_string(),"test".into(),"next".into()];
+    crate::ledger::edit_fields(&db,&w.id,&Default::default(),&fields)?;
+    let wait=|needle:&str|->Result<()>{
+        let mut text=String::new();
+        for _ in 0..110{
+            let shot=h.snapshot(&w.id,0)?;
+            let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
+            p.process(&shot.data);
+            text=p.screen().contents();
+            if text.contains(needle){return Ok(())}
+            thread::sleep(Duration::from_millis(100));
+        }
+        bail!("missing {needle}: {}",text.lines().rev().take(13).collect::<Vec<_>>().join(" | "))
+    };
+    wait("deepseek-flash")?;
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(h.resume(&dir,&key,35,120)?.id,w.id);
+    h.acquire(&w.id)?;
+    h.input(&w.id,&[4])?;
+    wait("again to exit")?;
+    h.input(&w.id,&[4])?;
+    wait("MAID local shell ready")?;
+    assert_eq!(h.list()?[0].kind,"recovery-resume-dsh");
+    h.restart_client(&w.id)?;
+    wait("deepseek-flash")?;
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(h.resume(&dir,&key,35,120)?.id,w.id);
+    assert_eq!(crate::ledger::snapshot(&db,&w.id)?,fields);
     h.close(&w.id)?;
     Ok(())
  }
