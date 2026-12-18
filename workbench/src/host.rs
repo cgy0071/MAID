@@ -844,6 +844,11 @@ impl Entry {
     let project=Path::new(&self.info.cwd);
     // Pi and DSH can switch chats without replacing its process. Never retain a stale
     // resume target when an interrupt arrives during a switch.
+    if self.info.kind=="pi" && self.history.is_some() && self.session.pi_starting(){
+        // Pi renders the selected name before session_start. Only the original
+        // launch can be pending: later switch events never recreate this flag.
+        return Ok(())
+    }
     if matches!(self.info.kind.as_str(),"pi"|"dsh") {
         let key=if self.info.kind=="pi" {crate::history::discover_pi(project,&self.session)}
             else {crate::history::discover_dsh(project,&self.session)};
@@ -1276,6 +1281,17 @@ impl Hub{
  "check-target"=>{self.check_target(v["build"].as_str().context("Missing replacement build")?,v["version"].as_str(),conn)?;Ok(Value::Null)}
  "watch-upgrade"=>{self.track_upgrade(v["build"].as_str().context("Missing replacement build")?,v["version"].as_str(),conn)?;Ok(Value::Null)}
  "upgrade-recovery"=>Ok(json!(crate::upgrade::needs_review(self.db()?, reported_host_build())?)),
+ "restart-pi"=>{
+    let id=v["id"].as_str().context("Missing window")?;
+    let entry=self.entries.get(id).context("Window unavailable")?;
+    ensure!(matches!(entry.info.kind.as_str(),"recovery-resume-pi"|"pi"),"Pi window changed");
+    let key=entry.history.as_ref().context("No saved Pi conversation. Open History.")?;
+    ensure!(key.client==crate::history::Client::Pi && Some(key.id.as_str())==v["saved"].as_str(),"Pi conversation changed");
+    let cwd=Path::new(&entry.info.cwd);
+    ensure!(!crate::external::active_history(Path::new(&self.state),cwd,key).unwrap_or(false),"Pi is active in another window");
+    crate::history::verify_saved_identity(key,cwd)?;
+    self.restart_client(conn,id,true)
+ }
  "restart-client"=>self.restart_client(conn,v["id"].as_str().context("Missing window")?,false),
  "project-skill"=>{
     let raw=v["root"].as_str().context("Missing project")?;
@@ -1547,7 +1563,7 @@ impl Hub{
     if !reviewing {e.grant=None;}
     e.quit.touched = true;
     e.session.input(&b)?;
-    e.interrupt=(b==[3] && e.info.kind!="shell" && !e.info.kind.starts_with("recovery-")).then(Instant::now);
+    e.interrupt=((b==[3] || (b==[4] && e.info.kind=="pi")) && e.info.kind!="shell" && !e.info.kind.starts_with("recovery-")).then(Instant::now);
     Ok(Value::Null)}
  "resize"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Size belongs to another window");let (r,c)=dims(&v)?;e.session.resize(r,c)?;Ok(Value::Null)}
  "fit-view"=>{
@@ -1873,6 +1889,10 @@ impl Host{
     Ok(serde_json::from_value(self.rpc(json!({"op":"retained-lines","id":id}))?)?)
  }
  pub fn snapshot(&self,id:&str,scroll:usize)->Result<Snapshot>{Ok(serde_json::from_value(self.rpc(json!({"op":"snapshot","id":id,"scroll":scroll}))?)?)}
+ pub(crate) fn restart_pi(&self,id:&str,saved:&str)->Result<()>{
+    ensure!(!self.skew,SKEW_NOTE);
+    self.rpc(json!({"op":"restart-pi","id":id,"saved":saved}))?;Ok(())
+ }
  pub fn restart_client(&self,id:&str)->Result<()>{
     self.rpc(json!({"op":"restart-client","id":id}))?;Ok(())
  }
@@ -3046,6 +3066,50 @@ mod tests {
     assert_eq!(h.resume(&dir,&key,24,80)?.id,w.id);
     assert_eq!(crate::ledger::snapshot(&db,&w.id)?,fields);
     h.close(&src.id)?;
+    h.close(&w.id)?;
+    Ok(())
+ }
+ #[test]
+ #[ignore = "real Pi, isolated Windows host and project; no model calls"]
+ fn live_pi_shell_restart()->Result<()>{
+    struct Guard(std::process::Child);
+    impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+    let dir=std::env::temp_dir().join(format!("maid pi restart {}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+    let state=dir.join("state");
+    let logs=dir.join("sessions");
+    std::fs::create_dir_all(&logs)?;
+    let id="22000000-0000-4000-8000-000000000042";
+    let file=format!("test_{id}.jsonl");
+    let header=json!({"type":"session","version":3,"id":id,"cwd":dir,"timestamp":"2026-12-18T00:00:00Z"});
+    let name=json!({"type":"session_info","id":"abcdef01","name":"PiRestartProbe","parentId":null,"timestamp":"2026-12-18T00:00:01Z"});
+    std::fs::write(logs.join(&file),format!("{header}\n{name}\n"))?;
+    let key=crate::history::Key{client:crate::history::Client::Pi,id:id.into(),log:Some(file.into())};
+    let _guard=Guard(std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact","host::tests::serve_fixture","--nocapture"]).env("MAID_TEST_PIPE_STATE",&state)
+        .env("PI_CODING_AGENT_DIR",dir.join("agent")).env("PI_CODING_AGENT_SESSION_DIR",&logs)
+        .env("PI_OFFLINE","1").spawn()?);
+    let h=ready(&state);
+    let w=h.resume_selected(&dir,&key,32,120,true)?;
+    let wait=|needle:&str|->Result<()>{
+        for _ in 0..150{
+            let shot=h.snapshot(&w.id,0)?;
+            let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
+            p.process(&shot.data);
+            if p.screen().contents().contains(needle){return Ok(())}
+            thread::sleep(Duration::from_millis(60));
+        }
+        bail!("missing {needle}")
+    };
+    wait("PiRestartProbe")?;
+    h.acquire(&w.id)?;
+    h.input(&w.id,&[4])?;
+    wait("MAID local shell ready")?;
+    assert_eq!(h.list()?[0].kind,"recovery-resume-pi");
+    assert!(h.restart_pi(&w.id,"wrong").is_err());
+    assert!(h.restart_client(&w.id).is_err());
+    h.restart_pi(&w.id,id)?;
+    wait("PiRestartProbe")?;
+    assert_eq!(h.upgrade_identities()?.unwrap()[&w.id],id);
     h.close(&w.id)?;
     Ok(())
  }

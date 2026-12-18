@@ -146,7 +146,7 @@ struct ReceiptOverlay(std::path::PathBuf);
 impl Drop for ReceiptOverlay {
     fn drop(&mut self){
         if self.0.extension().is_some_and(|ext|ext=="mjs") {
-            for ext in ["mjs.current","mjs.current.tmp"] {
+            for ext in ["mjs.current","mjs.current.tmp","mjs.starting"] {
                 let _=std::fs::remove_file(self.0.with_extension(ext));
             }
         }
@@ -163,7 +163,10 @@ impl ReceiptOverlay {
             else {state.join(format!("dsh-receipts-{}-{stamp}-{seq}.yml",std::process::id()))};
         let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
         let overlay=Self(path);
-        if pi {file.write_all(include_bytes!("pi_session.mjs"))?;}
+        if pi {
+            file.write_all(include_bytes!("pi_session.mjs"))?;
+            std::fs::File::create_new(overlay.0.with_extension("mjs.starting"))?;
+        }
         else {file.write_all(include_bytes!("dsh_receipts.yml"))?;}
         Ok(overlay)
     }
@@ -401,6 +404,11 @@ impl Session {
     #[cfg(windows)]
     pub(crate) fn owns_pid(&self, pid:u32)->bool {
         self.job.as_ref().is_some_and(|job|job.contains(pid))
+    }
+    #[cfg(windows)]
+    pub(crate) fn pi_starting(&self)->bool {
+        self._receipt_overlay.as_ref().is_some_and(|o|o.0.with_extension("mjs.starting").metadata().and_then(|m|m.modified()).ok()
+            .and_then(|t|t.elapsed().ok()).is_some_and(|age|age.as_secs()<5))
     }
     #[cfg(windows)]
     pub(crate) fn pi_identity(&self)->Result<(String,std::path::PathBuf)> {

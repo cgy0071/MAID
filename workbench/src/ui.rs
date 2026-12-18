@@ -40,6 +40,7 @@ impl ReceiveChoice {
 #[derive(PartialEq)]
 enum ConfirmTarget {
     Manage {id:String,task:String,queued:bool,back:Box<center::View>},
+    RestartPi {id:String,saved:String,focused:bool},
     Conversation(String),
     Project(String, PathBuf),
     Receive { id: String, focused: bool, choice:ReceiveChoice },
@@ -49,7 +50,7 @@ enum ConfirmTarget {
 impl ConfirmTarget {
     fn return_page(&self) -> Page {
         if let Self::Manage{back,..}=self{return Page::Center(*back.clone())}
-        if matches!(self, Self::Receive { focused: true, .. }|Self::Receipt { focused: true, .. }) {
+        if matches!(self, Self::RestartPi{focused:true,..}|Self::Receive { focused: true, .. }|Self::Receipt { focused: true, .. }) {
             Page::Conversation
         } else {
             Page::Home
@@ -1315,6 +1316,15 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
     }
     if action==Click::Restart{
         let i=a.window().context("Select a conversation")?;
+        let w=&a.wins[i];
+        if matches!(w.kind.as_str(),"recovery-resume-pi"|"pi") {
+            if let Some(saved)=a.host.upgrade_identities()?.and_then(|mut ids|ids.remove(&w.id)){
+                a.page=Page::ConfirmX(format!("Restart {}? Pi cannot verify other writers. Close other copies of this chat first.",a.caption(w)),false,
+                    ConfirmTarget::RestartPi{id:w.id.clone(),saved,focused:matches!(a.page,Page::Conversation)});
+                return Ok(())
+            }
+            anyhow::bail!("No verified Pi conversation. Open History (A) or start a new chat.")
+        }
         a.host.restart_client(&a.wins[i].id)?;
         a.wins[i].screen=None;
         a.scroll_to_live();
@@ -1691,6 +1701,29 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
                 }
             },
             _=>(),
+        }
+        return Ok(true)
+    }
+    if let Page::ConfirmX(_,yes,target @ ConfirmTarget::RestartPi{id,saved,..})=&a.page {
+        let back=target.return_page();
+        match k.code {
+            K::Esc|K::Char('n'|'N')=>a.page=back,
+            K::Left|K::Right|K::Tab|K::BackTab=>{
+                if let Page::ConfirmX(_,yes,_)=&mut a.page{*yes=!*yes;}
+            }
+            K::Enter=>{
+                let request=yes.then(||(id.clone(),saved.clone()));
+                a.page=back;
+                if let Some((id,saved))=request{
+                    let i=a.window().filter(|&i|a.wins[i].id==id).context("Selected Pi window changed")?;
+                    a.host.restart_pi(&id,&saved)?;
+                    a.wins[i].screen=None;
+                    a.scroll_to_live();
+                    a.open_conversation(i);
+                    a.note="Pi restarted. Role and task preserved.".into();
+                }
+            }
+            _=>()
         }
         return Ok(true)
     }
@@ -2411,6 +2444,19 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
 #[cfg(test)]
 mod tests{
     use super::*;use ratatui::backend::TestBackend;
+    #[test]
+    fn pi_restart_defaults_to_cancel_and_checks_selection(){
+        let mut a=test_app();
+        let modal=||Page::ConfirmX("Restart Pi? Close other writers.".into(),false,
+            ConfirmTarget::RestartPi{id:"test".into(),saved:"saved".into(),focused:true});
+        a.page=modal();
+        let db=Path::new("unused");
+        key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),db,1).unwrap();
+        assert!(matches!(a.page,Page::Conversation));
+        a.page=modal();
+        a.wins[0].id="replacement".into();
+        assert!(click(&mut a,db,Click::Confirm).unwrap_err().to_string().contains("changed"));
+    }
     #[test]
     fn recovery_shell_actions_keep_role_and_drop_typing(){
         let mut a=test_app();
