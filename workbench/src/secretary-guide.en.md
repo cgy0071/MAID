@@ -53,6 +53,8 @@ DSH 0.19: finish account setup or check /provider and /auth before granting deli
 
 To restart DSH outside an upgrade, save your work and clear the idle input. Press Ctrl+D and follow the exit confirmation. Use Restart in the recovery shell. During an upgrade, exit may leave the client stopped to allow the switch. Windows already reserved for migration cannot restart until it finishes.
 
+Read maid --clients as capabilities of the installed build. Resume means opening saved history. Host upgrade means how a running client can switch. For Claude, save work and exit inside the client while the upgrade is pending. Confirm it reopened before starting another copy. For the actual running host and current blockers, use maid --diagnose and maid --upgrade-host --check.
+
 DSH v4 / Pi v3: Ctrl+] releases input only. Before switching hosts, save work, check History (A), then exit inside the client. Run maid --upgrade-host --check. During a pending upgrade, use Ctrl+D in idle DSH and follow its exit prompt. If MAID verifies the original mount, clean exit and final resume command, the new host tries to reopen that window. Check the restored windows before using History for missing chats. For Pi 1.6.0, close other writers and use Shift+Enter because external locks cannot be verified. DSH requires a free mount.
 
 1. Run `where.exe maid` and `maid --diagnose` in PowerShell. Check the executable, project index, host warning and live session count. Two builds can share a version number. Closing the workbench can leave sessions running in the background.

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.12.0-rc.16 - Preview
+
+- Show history support and host upgrade behavior separately in maid --clients. Diagnostics and upgrade preflight now share manual exit guidance.
+- Separate Pi history file arguments from UUID-based resume commands. Include the Pi extension in background host compatibility checks.
+- Register launch settings, prompt blockers and activity probes in built-in client adapters. No external plugins or extra installation steps.
+- Run maid --upgrade-host --check outside MAID before switching. Save work first. Older hosts may require manual recovery from History.
+
 ## v0.12.0-rc.15 - Preview
 
 - DSH: during a pending upgrade, save work and exit idle DSH with Ctrl+D following its confirmation prompt. MAID can reopen the same window after verifying the original mount, clean exit and matching resume command.

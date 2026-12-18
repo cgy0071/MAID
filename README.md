@@ -47,7 +47,7 @@ Download `MAID-<version>-windows-x64.zip` from [GitHub Releases](https://github.
 2. Choose **Local Shell** to try multi-window orchestration immediately without Python, AWO, Herdr, or a model account, or launch installed Codex CLI, Claude Code, or Antigravity CLI clients directly.
 3. See the [Windows guide](docs/windows-workbench.md) for details, or build from the [Rust source](workbench/).
 
-Run `maid --diagnose` to identify the executable, project index and host, or `maid --clients` to check client capabilities. On Home, press `/` to find a project, client or role, `Alt+I` for the inbox or `Alt+J` for recent tasks. Switch views with Tab. In Resume, `/` searches saved titles in this project.
+Run `maid --diagnose` to identify the executable, project index and host, or `maid --clients` to compare history, receiving and host upgrade support. See [built-in adapters](docs/harness-adapters.md) for the extension contract. On Home, press `/` to find a project, client or role, `Alt+I` for the inbox or `Alt+J` for recent tasks. Switch views with Tab. In Resume, `/` searches saved titles in this project.
 
 ### Window context and restart
 

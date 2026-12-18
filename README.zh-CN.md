@@ -47,7 +47,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 2. 新建对话选择 **Local Shell** 即可零门槛体验；本机已安装 Codex CLI、Claude Code 或 Antigravity CLI 时可直接选用。
 3. 详细说明见 [Windows 入门指南](docs/windows-workbench.zh-CN.md)，也可从本仓库 [Rust 源码](workbench/) 自行构建。
 
-用 `maid --diagnose` 查看当前程序、项目索引和宿主，或用 `maid --clients` 检查客户端能力。首页按 `/` 搜索项目、客户端或角色，`Alt+I` 查看待办，`Alt+J` 查看近期任务，Tab 切换视图。在 Resume 页按 `/` 搜索当前项目的历史对话标题。
+用 `maid --diagnose` 查看当前程序、项目索引和宿主，或用 `maid --clients` 对比历史恢复、消息接收与宿主交接能力。开发者可查看[内置适配器说明](docs/harness-adapters.zh-CN.md)。首页按 `/` 搜索项目、客户端或角色，`Alt+I` 查看待办，`Alt+J` 查看近期任务，Tab 切换视图。在 Resume 页按 `/` 搜索当前项目的历史对话标题。
 
 ### 窗口自查与重启
 
