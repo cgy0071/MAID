@@ -70,6 +70,8 @@ DSH v4 / Pi v3：Ctrl+] 仅释放输入权。升级前保存工作，按 A 核�
 
 ### 连续更新后出现 A different replacement host is already planned
 
+安装器显示“Upgrade target paused”时，保存草稿并按 Ctrl+] 释放输入权。在 MAID 外先用当前版本执行 --upgrade-host --check。若冲突仍在，再按提示用原计划版本做只读检查。只使用同一安装目录且项目索引一致的程序。重复安装不会清除已开始的交接。
+
 先运行 maid --upgrade-host --check。rc.9 起的宿主允许未开始退出和恢复的计划切换到更高版本。旧宿主只能预检窗口，如遇冲突或已开始恢复，请先用原定版本执行 --upgrade-host，核对对话后再更新。
 
 旧宿主已登记另一个升级目标。保留原安装与恢复记录，记录 `maid --diagnose` 输出和升级前的窗口清单。请维护者备份角色、任务、布局和会话恢复记录，核对原定构建与当前构建。不要直接编辑数据库或反复运行安装器。

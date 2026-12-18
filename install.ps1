@@ -165,7 +165,11 @@ function Prepare-MaidWorkspaceHost([string]$Destination) {
             if ($check.ExitCode) { Write-Warning 'The host for this workspace could not be checked. Open MAID to inspect it.' }
             elseif ($check.Output -match 'Kept this workspace.s previous host') {
                 Write-Warning 'Host update pending. Closing the workbench leaves clients running.'
-                if ($help.Output -match '--upgrade-host\b') {
+                if ($check.Output -match 'Upgrade target paused:' -and $help.Output -match '--upgrade-host\b') {
+                    Write-Host 'Resolve the previous plan first. Check this installation from PowerShell outside MAID:'
+                    Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --upgrade-host --check')
+                    Write-Host 'Switch only after the check succeeds. Do not reinstall to clear the previous plan.'
+                } elseif ($help.Output -match '--upgrade-host\b') {
                     Write-Host 'Save drafts, finish tasks and release typing (Ctrl+]). Open a new PowerShell outside MAID.'
                     if (-not $NoPath) {
                         Write-Host '   maid --upgrade-host'

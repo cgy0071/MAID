@@ -7,6 +7,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check installer guidance for pending host upgrades
+        shell: powershell
+        run: .\tools\test_installer_host.ps1
       - run: cargo test --locked
         working-directory: workbench
       - run: python tools/package_windows.py

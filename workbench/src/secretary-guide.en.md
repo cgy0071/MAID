@@ -70,6 +70,8 @@ If you see `Update the host before cancelling queued messages`, an older fronten
 
 ### A different replacement host is already planned
 
+If the installer says "Upgrade target paused", save drafts and release typing with Ctrl+]. Run the current installation's --upgrade-host --check outside MAID. If the conflict persists, use the displayed previous version's read-only check. Use the same installation and project index. Reinstalling does not clear an existing handoff.
+
 Run maid --upgrade-host --check before switching. Starting with rc.9 hosts, a newer release can replace an untouched upgrade plan. If recovery started, complete the planned version first. Older hosts only check windows: use the originally planned executable with --upgrade-host, verify restored chats, then switch to the latest installed build.
 
 The old host registered a different upgrade target. Keep the original installation and recovery records. Save the output of `maid --diagnose` and the original window list. Have a maintainer back up roles, tasks, layout and recovery records and check both builds. Avoid editing the database or repeatedly running the installer.
