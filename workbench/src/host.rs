@@ -132,6 +132,7 @@ pub(crate) const RESUME_MANAGED:&str="This conversation is already managed by an
 
 #[derive(Default)]
 struct UpgradeQuit {
+    manual_dsh_exit: bool,
     touched: bool,
     attempted: bool,
     stable: Option<(u64, Instant)>,
@@ -885,6 +886,19 @@ fn receipt_paths_are_quoted_for_the_target_shell() {
     assert!(receipt_command("agy", exe, "abc").contains(r"& 'D:\A B\it''s here\maid.exe' reply abc"));
 }
 
+fn dsh_exit_matches(text:&str,id:&str)->bool {
+    text.lines().rev().find(|s|!s.trim().is_empty())
+        .is_some_and(|s|s.trim()==format!("dsh-tui --resume {id}"))
+}
+
+#[test]
+fn dsh_exit_requires_exact_final_resume_command(){
+    assert!(dsh_exit_matches("Resume:\n  dsh-tui --resume abc\n\n","abc"));
+    for text in ["dsh-tui --resume abcd","dsh-tui --resume abc\nerror","dsh-tui --resume abc --new",""] {
+        assert!(!dsh_exit_matches(text,"abc"));
+    }
+}
+
 impl Entry {
  #[cfg(windows)]
  fn bind_saved_client(&mut self) -> Result<()> {
@@ -1033,6 +1047,21 @@ impl Hub{
  }
  fn stage_clean_exits(&mut self)->Result<()> {
     let Some((target,tracked))=&self.upgrading else{return Ok(())};
+    // Only a user exit during a pending upgrade can authorize a DSH handoff.
+    // The input path rechecks the Job-owned mount before forwarding Ctrl+D.
+    for (id,e) in &self.entries {
+        if !e.quit.manual_dsh_exit || self.staged.contains(id) || e.info.kind!="dsh"
+            || e.interrupt.is_none_or(|t|t.elapsed()>Duration::from_secs(10))
+            || e.writer.is_some() || e.delivery.is_some() || e.session.submitting()
+            || !e.session.exited_cleanly() || !e.session.tree_exited() {continue}
+        let Some(key)=e.history.as_ref() else{continue};
+        if key.client!=crate::history::Client::Dsh || !e.session.parser.lock().is_ok_and(|p|
+            dsh_exit_matches(&p.screen().contents(),&key.id)) {continue}
+        if self.upgrade_blockers()?.contains_key(id) ||
+            crate::history::verify_saved_identity(key,Path::new(&e.info.cwd)).is_err(){continue}
+        crate::upgrade::stage(self.db()?,target,&[self.checkpoint(e)?])?;
+        self.staged.insert(id.clone());
+    }
     for id in tracked {
         if self.staged.contains(id){continue}
         let Some(entry)=self.entries.get(id) else{continue};
@@ -1047,6 +1076,7 @@ impl Hub{
     Ok(())
  }
  fn checkpoint_upgrade(&mut self) -> Result<()> {
+    self.stage_clean_exits()?;
     let Some((target, tracked)) = &self.upgrading else { return Ok(()) };
     let mut checkpoints = Vec::new();
     for id in tracked {
@@ -1633,6 +1663,8 @@ impl Hub{
     if !reviewing {e.grant=None;}
     e.quit.touched = true;
     e.session.input(&b)?;
+    e.quit.manual_dsh_exit=b==[4] && self.upgrading.is_some() && e.info.kind=="dsh"
+        && e.history.is_some() && e.resume_claim.is_some();
     e.interrupt=((b==[3] || (b==[4] && matches!(e.info.kind.as_str(),"pi"|"dsh"))) && e.info.kind!="shell" && !e.info.kind.starts_with("recovery-")).then(Instant::now);
     Ok(Value::Null)}
  "resize"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Size belongs to another window");let (r,c)=dims(&v)?;e.session.resize(r,c)?;Ok(Value::Null)}
@@ -1997,6 +2029,7 @@ fn reported_build()->&'static str{
  BUILD
 }
 fn reported_host_build()->&'static str{
+ #[cfg(test)] if std::env::var_os("MAID_DSH_REPLACEMENT_FIXTURE").is_some(){return "host-1-1111111111111111"}
  #[cfg(test)] if std::env::var_os("MAID_LEGACY_FIXTURE").is_some(){return "host-1-previous-test-build"}
  HOST_BUILD
 }
@@ -3165,7 +3198,7 @@ mod tests {
         if let Some(value)=std::env::var_os(name){cmd.env(name,value);}
     }
     let home=crate::projects::friendly_path(&root);
-    let _guard=Guard(cmd.args(["--exact","host::tests::serve_fixture","--nocapture"])
+    let mut old=Guard(cmd.args(["--exact","host::tests::serve_fixture","--nocapture"])
         .env("MAID_TEST_PIPE_STATE",&state).env("USERPROFILE",&home).env("HOME",&home)
         .env("LOCALAPPDATA",home.join("local")).env("APPDATA",home.join("appdata"))
         .env("MAID_FIXTURE_RECEIPT_EXE",std::env::var("MAID_FIXTURE_RECEIPT_EXE")?)
@@ -3218,11 +3251,27 @@ mod tests {
         ensure!(Instant::now()<deadline,"Manual DSH exit still blocks upgrade");
         thread::sleep(Duration::from_millis(100));
     }
-    assert!(h.staged_windows()?.is_empty());
-    h.restart_client(&w.id)?;
-    wait("deepseek-flash")?;
-    thread::sleep(Duration::from_secs(4));
-    assert_eq!(h.resume(&dir,&key,35,120)?.id,w.id);
+    for _ in 0..2 {assert_eq!(h.staged_windows()?,vec![w.id.clone()]);}
+    assert!(h.restart_client(&w.id).is_err());
+    h.stop_if_idle()?;
+    drop(h);
+    assert!(old.0.wait()?.success());
+    let mount_file=home.join(".dsh-tui/session-mounts.json");
+    let before:Value=serde_json::from_slice(&std::fs::read(&mount_file)?)?;
+    assert!(!before["owners"].as_array().unwrap().iter().any(|o|o["sessionIds"]==json!([id])));
+    let _new=Guard(cmd.env("MAID_DSH_REPLACEMENT_FIXTURE","1").spawn()?);
+    let h=ready(&state);
+    assert_eq!(h.list()?.len(),1);
+    assert_eq!(h.list()?[0].id,w.id);
+    let deadline=Instant::now()+Duration::from_secs(15);
+    loop {
+        let mounts=std::fs::read(&mount_file).ok()
+            .and_then(|data|serde_json::from_slice::<Value>(&data).ok());
+        if mounts.as_ref().and_then(|m|m["owners"].as_array()).is_some_and(|owners|
+            owners.iter().any(|o|o["sessionIds"]==json!([id]))) && h.list()?[0].alive {break}
+        ensure!(Instant::now()<deadline,"Missing restored DSH mount");
+        thread::sleep(Duration::from_millis(100));
+    }
     assert_eq!(crate::ledger::snapshot(&db,&w.id)?,fields);
     h.close(&w.id)?;
     Ok(())
