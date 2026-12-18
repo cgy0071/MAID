@@ -55,6 +55,8 @@ DSH 0.19：先完成账号配置，或用 /provider、/auth 检查模型服务�
 
 maid --clients 显示已安装版本的能力。Resume 表示可以从历史恢复，Host upgrade 表示运行中的窗口如何交接。Claude 需要在升级待处理时保存工作并从客户端内部退出。切换后先检查原窗口是否已经恢复，避免重复打开。实际宿主版本和当前阻塞项以 maid --diagnose 和 maid --upgrade-host --check 为准。
 
+升级目标暂停时，先执行 maid --upgrade-host --check。输入权占用时按 Ctrl+] 释放输入，再复查。若已开始交接，先完成提示中指定版本的升级。Close 会移除窗口，请勿用它释放输入或保存待迁移的对话。
+
 DSH v4 / Pi v3：Ctrl+] 仅释放输入权。升级前保存工作，按 A 核对历史，再从客户端内部退出。用 maid --upgrade-host --check 复查，升级已待处理时，在空闲 DSH 中按 Ctrl+D 并按客户端提示确认退出。若宿主核实了原挂载、正常退出及末行恢复命令，新宿主会尝试重开原窗口。切换后先检查窗口，仅对未恢复的对话使用历史。Pi 1.6.0 无法核实外部写锁，请先关闭其他写入窗口，再按 Shift+Enter 恢复。DSH 需先解除原挂载。
 
 1. 在 PowerShell 运行 `where.exe maid` 和 `maid --diagnose`，核对实际程序、项目索引、宿主提示和活跃会话数。同一版本号也可能对应不同构建。关掉工作台后，后台会话仍可运行。

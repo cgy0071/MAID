@@ -804,13 +804,14 @@ impl Hub{
     let old=self.upgrade_version.as_deref().unwrap_or("unknown");
     ensure!(version.and_then(crate::update::release_order).zip(crate::update::release_order(old))
         .is_some_and(|(next,prev)|next>prev),"Upgrade already planned for {old}. Use that build or a newer release.");
-    ensure!(self.staged.is_empty()
-        && tracked.iter().all(|id|self.entries.get(id).is_some_and(|e|e.session.alive()))
-        && self.entries.values().all(|e|!e.quit.attempted && e.writer.is_none_or(|id|id==conn)),
-        "Release input or finish upgrading to {old} before switching targets.");
+    ensure!(self.staged.is_empty() && tracked.iter().all(|id|self.entries.get(id).is_some_and(|e|e.session.alive()))
+        && self.entries.values().all(|e|!e.quit.attempted),
+        "Recovery already started. Finish upgrading to {old} before switching targets.");
     let reserved:bool=self.db()?.query_row(
         "SELECT EXISTS(SELECT 1 FROM upgrade_checkpoints WHERE progress!='failed')",[],|r|r.get(0))?;
     ensure!(!reserved,"Recovery already started. Finish upgrading to {old} first.");
+    ensure!(self.entries.values().all(|e|e.writer.is_none_or(|id|id==conn)),
+        "Release input with Ctrl+] in the active workbench, then retry. The current plan is for {old}.");
     Ok(())
  }
  fn track_upgrade(&mut self,build:&str,version:Option<&str>,conn:u64)->Result<()> {
@@ -1391,8 +1392,14 @@ impl Hub{
  ensure!(entry.writer.is_none()||entry.writer==Some(conn),"Release input in the other window before closing");
  ensure!(!entry.quit.in_progress() || !entry.session.alive(), "Conversation is saving for the upgrade");
  ensure!(!self.staged.contains(id),"Already saved for host upgrade. Finish the switch before removing this window.");
- crate::upgrade::discard_reservation(self.db()?, id)?;
- self.db()?.execute("UPDATE tasks SET status='failed',failure_reason='target_closed',delivery_started=0 WHERE to_window=? AND status IN ('sent','queued')",[id])?;drop(self.entries.remove(id));Ok(Value::Null)}
+ let tx=self.db()?.unchecked_transaction()?;
+ crate::upgrade::discard_reservation(&tx,id)?;
+ tx.execute("UPDATE tasks SET status='failed',failure_reason='target_closed',delivery_started=0 WHERE to_window=? AND status IN ('sent','queued')",[id])?;
+ tx.commit()?;
+ // A deliberate close is not a client exit to replay at upgrade time.
+ if let Some((_,tracked))=&mut self.upgrading {tracked.remove(id);}
+ drop(self.entries.remove(id));
+ Ok(Value::Null)}
  "create"|"resume"=>{let cwd=std::fs::canonicalize(v["cwd"].as_str().context("No project directory")?)?;let cwd=crate::projects::friendly_path(&cwd);
  let history:Option<crate::history::Key>=if op=="resume"{Some(serde_json::from_value(v["history"].clone())?)}else{None};
  let kind=history.as_ref().map_or_else(||v["kind"].as_str().unwrap_or("").to_ascii_lowercase(),|key|key.client.kind().into());
@@ -2173,6 +2180,44 @@ mod pipe{
 }
 #[cfg(all(test,windows))]
 mod tests {
+ #[test]
+ fn close_releases_only_its_own_upgrade_tracking() -> Result<()> {
+    let db=rusqlite::Connection::open_in_memory()?;
+    init_task_ledger(&db)?;
+    crate::upgrade::init(&db)?;
+    let mut h=Hub{db:Some(db),..Default::default()};
+    let create=json!({"op":"create","kind":"shell","cwd":std::env::temp_dir(),"rows":16,"cols":80});
+    let first=h.op(1,create.clone())?["id"].as_str().unwrap().to_owned();
+    let other=h.op(1,create)?["id"].as_str().unwrap().to_owned();
+    let old="host-1-1111111111111111";
+    let next="host-1-2222222222222222";
+    h.track_upgrade(old,Some("0.12.0-rc.15"),1)?;
+    h.upgrading.as_mut().unwrap().1.extend([first.clone(),other.clone()]);
+    let close=json!({"op":"close","id":first});
+    h.entries.get_mut(&first).unwrap().writer=Some(7);
+    assert!(h.check_target(next,Some("0.12.0-rc.16"),1).unwrap_err().to_string().contains("Ctrl+]"));
+    h.db()?.execute("INSERT INTO upgrade_checkpoints VALUES (?1,?2,'{}','closing')",[first.as_str(),old])?;
+    assert!(h.op(1,close.clone()).is_err());
+    assert!(h.check_target(next,Some("0.12.0-rc.16"),1).unwrap_err().to_string().contains("Recovery already started"));
+    h.entries.get_mut(&first).unwrap().writer=None;
+    h.db()?.execute_batch("CREATE TRIGGER reject_close BEFORE DELETE ON upgrade_checkpoints BEGIN SELECT RAISE(ABORT,'blocked'); END;")?;
+    assert!(h.op(1,close.clone()).is_err());
+    assert!(h.entries.contains_key(&first) && h.upgrading.as_ref().unwrap().1.contains(&first));
+    h.db()?.execute_batch("DROP TRIGGER reject_close")?;
+    h.db()?.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return) VALUES ('pending',?1,?2,'test',0)",[&other,&first])?;
+    h.db()?.execute_batch("CREATE TRIGGER reject_task BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT,'blocked'); END;")?;
+    assert!(h.op(1,close.clone()).is_err());
+    assert!(h.db()?.query_row("SELECT EXISTS(SELECT 1 FROM upgrade_checkpoints WHERE id=?1)",[&first],|r|r.get::<_,bool>(0))?);
+    assert!(h.entries.contains_key(&first) && h.upgrading.as_ref().unwrap().1.contains(&first));
+    h.db()?.execute_batch("DROP TRIGGER reject_task")?;
+    h.op(1,close)?;
+    assert_eq!(h.db()?.query_row("SELECT failure_reason FROM tasks WHERE task_id='pending'",[],|r|r.get::<_,String>(0))?,"target_closed");
+    let tracked=&h.upgrading.as_ref().unwrap().1;
+    assert!(!tracked.contains(&first) && tracked.contains(&other));
+    h.track_upgrade(next,Some("0.12.0-rc.16"),1)?;
+    assert_eq!(h.upgrading.as_ref().unwrap().0,next);
+    Ok(())
+ }
  #[test]
  fn upgrade_plan_advances_only_before_recovery() -> Result<()> {
     let db=rusqlite::Connection::open_in_memory()?;
