@@ -3015,9 +3015,22 @@ mod tests {
         .env("MAID_LEGACY_FIXTURE","1").env("MAID_OLD_PROTOCOL_FIXTURE","1")
         .env("MAID_COMPATIBLE_LEGACY_FIXTURE","1").spawn().unwrap()
  }
- pub(super) fn ready(state:&Path)->Host{let deadline=std::time::Instant::now()+Duration::from_secs(5);
-    loop{if let Ok(f)=pipe::Client::open(&pipe::name(state).unwrap()){return Host::negotiated(f).unwrap()}
-    assert!(std::time::Instant::now()<deadline);thread::sleep(Duration::from_millis(15));}}
+ pub(super) fn ready(state:&Path)->Host {
+    // The pipe is created before SQLite initialization. Under parallel CI
+    // startup a connected pipe does not yet mean the host can answer hello.
+    let deadline=Instant::now()+Duration::from_secs(10);
+    loop {
+        // Canonicalization changes once the child creates its state directory.
+        match pipe::Client::open(&pipe::name(state).unwrap()).map_err(anyhow::Error::from).and_then(Host::negotiated) {
+            Ok(host)=>return host,
+            Err(e) if Instant::now()<deadline && e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io|io.kind()==std::io::ErrorKind::TimedOut || matches!(io.raw_os_error(),Some(2|231)))=> {
+                    thread::sleep(Duration::from_millis(15));
+                }
+            Err(e)=>panic!("Fixture host did not become ready: {e:#}"),
+        }
+    }
+ }
  #[test]
  fn installer_does_not_retire_a_sibling_index_host() -> Result<()> {
     struct Guard(std::process::Child);
