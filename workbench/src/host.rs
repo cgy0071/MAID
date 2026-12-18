@@ -591,7 +591,7 @@ pub(crate) fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
     match prompt_hint(kind,&rows) {
         Some("codex_occupied")=>return "Occupied",
         Some("approval_prompt")=>return "Approval",
-        Some("dsh_provider"|"model_error"|"agy_eligibility_failed"|"provider_certificate"|"missing_receipt_credential")=>return "Error",
+        Some("pi_no_models"|"dsh_provider"|"model_error"|"agy_eligibility_failed"|"provider_certificate"|"missing_receipt_credential")=>return "Error",
         Some(_)=>return "Needs input",
         None=>{}
     }
@@ -652,6 +652,15 @@ fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
     prompt_hint(kind, &visible_prompt_lines(screen, limit))
 }
 
+fn grant_blocker(kind:&str,screen:&vt100::Screen)->Option<&'static str>{
+    if matches!(kind,"dsh"|"pi") {
+        if let Some(hint @ ("dsh_setup"|"dsh_startup"|"dsh_provider"|"pi_no_models"))=target_hint(kind,screen){
+            return Some(hint)
+        }
+    }
+    startup_hint(kind,&visible_prompt_lines(screen,8))
+}
+
 fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
     if kind == "agy" {
         if let Some(hint) = agy_onboarding_hint(rows) { return Some(hint); }
@@ -676,6 +685,8 @@ fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
             line.contains("turn error") && line.contains("no api key for provider route")
         }) {return Some("dsh_provider")}
     }
+    if kind=="pi" && tail.iter().take(8).any(|s|s.trim_start().starts_with("No models available. Use /login")
+        || s.trim_start().starts_with("Warning: No models available. Use /login")) {return Some("pi_no_models")}
     let approval=match kind {
         "agy"=>{
             // Newest first: choices and cancellation belong to the current
@@ -716,7 +727,7 @@ fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
 pub(crate) fn client_blocks_submission(kind: &str, screen: &vt100::Screen) -> bool {
     matches!(target_hint(kind, screen),
         Some("codex_occupied" | "project_trust" | "update_available" | "approval_prompt" |
-             "agy_eligibility_failed" | "agy_theme_setup" | "agy_data_consent" | "dsh_setup" | "dsh_startup" | "dsh_provider"))
+             "agy_eligibility_failed" | "agy_theme_setup" | "agy_data_consent" | "dsh_setup" | "dsh_startup" | "dsh_provider" | "pi_no_models"))
 }
 
 #[cfg(test)]
@@ -948,7 +959,8 @@ impl Hub{
         self.upgrade_version=version.filter(|v|crate::update::release_order(v).is_some()).map(str::to_owned);
     }
     tracked.extend(self.entries.iter().filter_map(|(id, entry)| {
-        (!matches!(entry.info.kind.as_str(),"dsh"|"pi") && entry.history.is_some() && entry.session.alive()).then(|| id.clone())
+        (!entry.info.kind.starts_with("recovery-") && !matches!(entry.info.kind.as_str(),"dsh"|"pi")
+            && entry.history.is_some() && entry.session.alive()).then(|| id.clone())
     }));
     Ok(())
  }
@@ -1192,7 +1204,16 @@ impl Hub{
     }
  }
  fn restart_client(&mut self,conn:u64,id:&str,validated:bool)->Result<Value>{
-    ensure!(self.upgrading.is_none(),"Host upgrade pending");
+    // A passive update watch does not own untracked clients. Keep every
+    // reserved or staged identity locked until its handoff is complete.
+    if let Some((_,tracked))=&self.upgrading {
+        ensure!(!tracked.contains(id) && !self.staged.contains(id),
+            "Window reserved for host upgrade. Finish the switch before restarting.");
+        let reserved:bool=self.db()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM upgrade_checkpoints WHERE id=?1 AND progress!='failed')",
+            [id],|row|row.get(0))?;
+        ensure!(!reserved,"Window has an unfinished upgrade checkpoint");
+    }
     ensure!(!self.entries.get(id).is_some_and(|e|e.info.secretary) ||
         !self.entries.values().any(|e|e.info.secretary && e.info.id!=id && e.session.alive()),"Another secretary is running");
     let e=self.entries.get_mut(id).context("Window unavailable")?;
@@ -1253,11 +1274,11 @@ impl Hub{
                 now.saturating_duration_since(sent)<Duration::from_secs(1) ||
                 e.session.generation.load(Ordering::Relaxed)==generation){continue}
             let mut expected=None;
-            let checks_startup = matches!(kind, "codex" | "agy" | "pi" | "claude");
+            let checks_startup = matches!(kind, "codex" | "agy" | "pi" | "claude" | "dsh");
             if checks_startup || needs_empty_dispatch_prompt(kind) {
                 let Ok(parser) = e.session.parser.try_lock() else { continue };
                 let screen = parser.screen();
-                if checks_startup && startup_hint(kind, &visible_prompt_lines(screen, 8)).is_some() {
+                if checks_startup && grant_blocker(kind,screen).is_some() {
                     e.grant = None;
                     continue;
                 }
@@ -1387,7 +1408,7 @@ impl Hub{
          let waiting = matches!(h, "waiting_for_editor" | "waiting_for_prompt");
          if (t["status"] == "sent" && !waiting) ||
              (t["status"] == "queued" && (waiting || matches!(h, "codex_occupied" | "project_trust" | "update_available" |
-                 "agy_eligibility_failed" | "approval_prompt" | "agy_theme_setup" | "agy_data_consent" | "dsh_setup" | "dsh_startup" | "dsh_provider"))) {
+                 "agy_eligibility_failed" | "approval_prompt" | "agy_theme_setup" | "agy_data_consent" | "dsh_setup" | "dsh_startup" | "dsh_provider" | "pi_no_models"))) {
              t["target_hint"] = json!(h);
          }
      }
@@ -1424,10 +1445,16 @@ impl Hub{
  ensure!(e.delivery.is_none(),"The previous task is still submitting. Try again shortly.");
  ensure!(!e.quit.in_progress(), "Conversation is saving for the upgrade");
  e.quit.touched = true;
- if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi"|"claude") {
+ if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi"|"claude"|"dsh") {
      let p=e.session.parser.lock().map_err(|_|anyhow!("Target screen unavailable"))?;
-     if let Some(h)=startup_hint(&e.info.kind, &visible_prompt_lines(p.screen(), 8)) {
+     if let Some(h)=grant_blocker(&e.info.kind,p.screen()) {
          e.grant=None;
+         match h {
+             "pi_no_models"=>bail!("Pi has no models. Check /login before allowing delivery."),
+             "dsh_setup"|"dsh_provider"=>bail!("Finish DSH provider setup with /provider or /auth before allowing delivery."),
+             "dsh_startup"=>bail!("Wait for DSH to finish starting before allowing delivery."),
+             _=>()
+         }
          bail!("{}",if h=="codex_occupied" {crate::occupied::GUIDE} else if h=="update_available" {"Choose Skip in the Codex update menu, then allow the task."} else {"Review project trust in the target window, then allow the task."})
      }
  }
@@ -2272,8 +2299,12 @@ mod tests {
     assert!(h.check_target(b,Some("0.12.0-rc.9"),2).is_err());
     h.check_target(b,Some("0.12.0-rc.10"),2)?;
     assert_eq!(h.upgrading.as_ref().unwrap().0,a);
+    h.upgrading.as_mut().unwrap().1.insert("tracked".into());
+    assert!(h.restart_client(2,"tracked",false).unwrap_err().to_string().contains("reserved"));
+    h.upgrading.as_mut().unwrap().1.clear();
     h.db()?.execute("INSERT INTO upgrade_checkpoints VALUES ('x',?1,'{}','closing')",[a])?;
     assert!(h.track_upgrade(b,Some("0.12.0-rc.10"),2).is_err());
+    assert!(h.restart_client(2,"x",false).unwrap_err().to_string().contains("checkpoint"));
     h.db()?.execute("UPDATE upgrade_checkpoints SET progress='pending'",[])?;
     assert!(h.track_upgrade(b,Some("0.12.0-rc.10"),2).is_err());
     h.db()?.execute("DELETE FROM upgrade_checkpoints",[])?;
@@ -2516,6 +2547,10 @@ mod tests {
     };
     h.op(1,json!({"op":"receive-stop","id":dst}))?;
     for (kind, dialog, hint, cols) in [
+        ("dsh","Add a model provider (API key)\r\nSkip this step","dsh_setup",100),
+        ("dsh","Turn error - no API key for provider route","dsh_provider",100),
+        ("dsh","\u{25cf} Starting DSH\u{2026}","dsh_startup",100),
+        ("pi","No models available. Use /login to log into a provider","pi_no_models",100),
         ("claude","\u{276f} No, exit\r\nYes, I trust this folder\r\nEnter to confirm \u{b7} Esc to cancel","project_trust",84),
         ("codex","Update available!\r\n1. Update now\r\n2. Skip","update_available",120),
         ("agy","Do you trust the contents of this project?\r\nYes, I trust this folder","project_trust",30),
@@ -3161,6 +3196,7 @@ mod tests {
     h.input(&w.id,&[4])?;
     wait("MAID local shell ready")?;
     assert_eq!(h.list()?[0].kind,"recovery-resume-dsh");
+    h.rpc(json!({"op":"watch-upgrade","build":"host-1-1111111111111111","version":"0.12.0-rc.99"}))?;
     h.restart_client(&w.id)?;
     wait("deepseek-flash")?;
     thread::sleep(Duration::from_secs(4));
