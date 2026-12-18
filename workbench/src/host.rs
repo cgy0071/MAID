@@ -1620,6 +1620,13 @@ impl Host{
         println!("Kept this workspace's background host because it is newer or its version could not be verified.");
         return Ok(())
     }
+    if let Err(error)=host.check_target(){
+        // Distinguish a live host refusing a changed plan from a broken pipe.
+        host.list()?;
+        println!("Kept this workspace's previous host. Upgrade target paused: {error}");
+        println!("Run maid --upgrade-host --check to see the affected windows.");
+        return Ok(())
+    }
     let rows=host.list()?;
     if host.retire_if_safe(state,&rows)?{
         println!("Previous workspace host stopped safely. The new host will start when you open MAID.");

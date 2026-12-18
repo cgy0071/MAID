@@ -136,7 +136,20 @@ fn inspect(host: &Host) -> Result<Vec<(Info,u64)>> {
 }
 
 fn inspect_batch(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
-    host.check_target()?;
+    // A target conflict blocks execution, not the read-only window inventory.
+    let target = host.check_target();
+    let plan = inspect_windows(host,partial);
+    checked_plan(target,plan)
+}
+
+fn checked_plan(target:Result<()>,plan:Result<Vec<(Info,u64)>>)->Result<Vec<(Info,u64)>> {
+    if let Err(error)=target {
+        anyhow::bail!("Upgrade target paused: {error} No input sent. Run maid --diagnose for window details.");
+    }
+    plan
+}
+
+fn inspect_windows(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
     let blockers = host.upgrade_blockers()?;
     let mut plan = vec![];
     let mut blocked = false;
@@ -466,6 +479,12 @@ fn wait_for_replacement(mut connect:impl FnMut()->Result<Host>)->Result<Host>{
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn even_an_empty_ready_plan_cannot_override_target_conflict(){
+        let error=checked_plan(Err(anyhow::anyhow!("Finish rc.11 first.")),Ok(vec![])).unwrap_err();
+        assert!(error.to_string().contains("rc.11"));
+        assert!(checked_plan(Ok(()),Err(anyhow::anyhow!("Wait"))).is_err());
+    }
     #[test]
     fn input_lease_does_not_hide_manual_exit_requirement(){
         let held=UpgradeBlocker::InputHeld;
