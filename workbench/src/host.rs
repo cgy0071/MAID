@@ -654,10 +654,8 @@ fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
 }
 
 fn grant_blocker(kind:&str,screen:&vt100::Screen)->Option<&'static str>{
-    if matches!(kind,"dsh"|"pi") {
-        if let Some(hint @ ("dsh_setup"|"dsh_startup"|"dsh_provider"|"pi_no_models" | "model_error"))=target_hint(kind,screen){
-            return Some(hint)
-        }
+    if crate::adapters::has_blocker_probe(kind) {
+        if let Some(reason)=target_hint(kind,screen).filter(|h|crate::adapters::delivery_help(h).is_some()) {return Some(reason)}
     }
     startup_hint(kind,&visible_prompt_lines(screen,8))
 }
@@ -670,24 +668,7 @@ fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
     if let Some(hint) = startup_hint(kind, rows) { return Some(hint); }
     let tail = rows.iter().rev().collect::<Vec<_>>();
     let has=|needle:&str| tail.iter().any(|s|s.to_ascii_lowercase().contains(needle));
-    if kind=="dsh" {
-        let recent=|needle:&str|tail.iter().take(10).any(|s|s.to_ascii_lowercase().contains(needle));
-        if (recent("add a model provider") && recent("skip this step"))
-            || (recent("\u{6dfb}\u{52a0}\u{6a21}\u{578b}\u{63d0}\u{4f9b}\u{65b9}") && recent("\u{8df3}\u{8fc7}\u{8fd9}\u{4e00}\u{6b65}"))
-            || (recent("choose an account to sign in") && recent("not signed in"))
-        {return Some("dsh_setup")}
-        if tail.iter().take(7).any(|s|{
-            let line=s.trim_start_matches(|c:char|c.is_whitespace() || matches!(c,'\u{25cf}'|'\u{2717}'|'\u{2502}')).to_ascii_lowercase();
-            line.starts_with("starting dsh\u{2026}") || line.starts_with("dsh did not start")
-                || line.starts_with("[dsh-tui] dsh profile exited")
-        }) {return Some("dsh_startup")}
-        if tail.iter().take(8).any(|s|{
-            let line=s.trim().to_ascii_lowercase();
-            line.contains("turn error") && line.contains("no api key for provider route")
-        }) {return Some("dsh_provider")}
-    }
-    if kind=="pi" && tail.iter().take(8).any(|s|s.trim_start().starts_with("No models available. Use /login")
-        || s.trim_start().starts_with("Warning: No models available. Use /login")) {return Some("pi_no_models")}
+    if let Some(reason)=crate::adapters::delivery_blocker(kind,&tail){return Some(reason)}
     let approval=match kind {
         "agy"=>{
             // Newest first: choices and cancellation belong to the current
@@ -722,13 +703,15 @@ fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
     else if kind=="dsh" && has("no maid window credential in this tool shell") {Some("missing_receipt_credential")}
     else if approval {Some("approval_prompt")}
     else if kind == "agy" && agy_eligibility_error(rows) {Some("agy_eligibility_failed")}
-    else if kind=="pi" && tail.iter().any(|s|s.trim_start().to_ascii_lowercase().starts_with("error") && s.contains("model_not_found")) {Some("model_error")}
     else {None}
 }
 pub(crate) fn client_blocks_submission(kind: &str, screen: &vt100::Screen) -> bool {
-    matches!(target_hint(kind, screen),
-        Some("codex_occupied" | "project_trust" | "update_available" | "approval_prompt" |
-             "agy_eligibility_failed" | "agy_theme_setup" | "agy_data_consent" | "dsh_setup" | "dsh_startup" | "dsh_provider" | "pi_no_models" | "model_error"))
+    target_hint(kind,screen).is_some_and(blocks_submission)
+}
+
+fn blocks_submission(hint:&str)->bool {
+    crate::adapters::delivery_help(hint).is_some() || matches!(hint, "codex_occupied" | "project_trust" | "update_available" | "approval_prompt" |
+        "agy_eligibility_failed" | "agy_theme_setup" | "agy_data_consent")
 }
 
 #[cfg(test)]
@@ -1440,8 +1423,7 @@ impl Hub{
      if let Some(h)=hint {
          let waiting = matches!(h, "waiting_for_editor" | "waiting_for_prompt");
          if (t["status"] == "sent" && !waiting) ||
-             (t["status"] == "queued" && (waiting || matches!(h, "codex_occupied" | "project_trust" | "update_available" |
-                 "agy_eligibility_failed" | "approval_prompt" | "agy_theme_setup" | "agy_data_consent" | "dsh_setup" | "dsh_startup" | "dsh_provider" | "pi_no_models" | "model_error"))) {
+             (t["status"] == "queued" && (waiting || blocks_submission(h))) {
              t["target_hint"] = json!(h);
          }
      }
@@ -1478,17 +1460,11 @@ impl Hub{
  ensure!(e.delivery.is_none(),"The previous task is still submitting. Try again shortly.");
  ensure!(!e.quit.in_progress(), "Conversation is saving for the upgrade");
  e.quit.touched = true;
- if matches!(e.info.kind.as_str(),"codex"|"agy"|"pi"|"claude"|"dsh") {
+ if matches!(e.info.kind.as_str(),"codex"|"agy"|"claude") || crate::adapters::has_blocker_probe(&e.info.kind) {
      let p=e.session.parser.lock().map_err(|_|anyhow!("Target screen unavailable"))?;
      if let Some(h)=grant_blocker(&e.info.kind,p.screen()) {
          e.grant=None;
-         match h {
-             "model_error"=>bail!("Pi reports model_not_found. Choose an available model with /model before allowing delivery."),
-             "pi_no_models"=>bail!("Pi has no models. Check /login before allowing delivery."),
-             "dsh_setup"|"dsh_provider"=>bail!("Finish DSH provider setup with /provider or /auth before allowing delivery."),
-             "dsh_startup"=>bail!("Wait for DSH to finish starting before allowing delivery."),
-             _=>()
-         }
+         if let Some(help)=crate::adapters::delivery_help(h){bail!("{help}")}
          bail!("{}",if h=="codex_occupied" {crate::occupied::GUIDE} else if h=="update_available" {"Choose Skip in the Codex update menu, then allow the task."} else {"Review project trust in the target window, then allow the task."})
      }
  }

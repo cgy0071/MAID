@@ -56,8 +56,9 @@ fn main() {
     let mut host_paths = [
         "src/model_gate.rs", "src/ledger.rs",
         "src/occupied.rs", "src/adapters.rs", "src/host.rs", "src/bridge.rs", "src/upgrade.rs", "src/session.rs", "src/history.rs", "src/external.rs",
-        "src/external/live.rs", "src/projects.rs", "src/update.rs", "src/receipt_tool.rs", "src/dsh_receipts.yml",
+        "src/external/live.rs", "src/projects.rs", "src/update.rs", "src/receipt_tool.rs", "src/dsh_receipts.yml", "src/pi_session.mjs",
     ].into_iter().map(PathBuf::from).collect::<Vec<_>>();
+    files(Path::new("src/adapters"), &mut host_paths);
     host_paths.push(PathBuf::from("Cargo.lock"));
     files(Path::new("third_party/vt100/src"), &mut host_paths);
     host_paths.push(PathBuf::from("third_party/vt100/Cargo.toml"));
