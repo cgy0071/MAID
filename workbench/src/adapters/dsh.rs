@@ -1,6 +1,8 @@
 use super::DeliveryIssue;
 
-pub(super) fn blocker(tail: &[&String]) -> Option<DeliveryIssue> {
+pub(super) fn blocker(rows: &[String]) -> Option<DeliveryIssue> {
+    let rows = super::recent(rows);
+    let tail = rows.iter().rev().collect::<Vec<_>>();
         let recent=|needle:&str|tail.iter().take(10).any(|s|s.to_ascii_lowercase().contains(needle));
         if (recent("add a model provider") && recent("skip this step"))
             || (recent("\u{6dfb}\u{52a0}\u{6a21}\u{578b}\u{63d0}\u{4f9b}\u{65b9}") && recent("\u{8df3}\u{8fc7}\u{8fd9}\u{4e00}\u{6b65}"))

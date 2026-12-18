@@ -464,94 +464,7 @@ fn visible_prompt_lines(screen: &vt100::Screen, limit: usize) -> Vec<String> {
     lines
 }
 
-fn clean_menu_row(row: &str) -> &str {
-    row.trim().trim_start_matches(['>', '\u{203a}', '\u{276f}', '\u{25b8}', '\u{2728}', '\u{fe0f}', ' ']).trim_start()
-}
-
-fn idle_composer(kind: &str, row: &str) -> bool {
-    let row = row.trim();
-    match kind {
-        "codex" => row == "\u{203a} Ask Codex to do anything",
-        "agy" => row == ">" || row.starts_with("> Auto mode:")
-            || row.starts_with("> Plan mode:") || row.starts_with("> Accept edits mode:"),
-        _ => false,
-    }
-}
-
-fn startup_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
-    let rows = &rows[rows.len().saturating_sub(8)..];
-    let rows = match rows.iter().rposition(|row| idle_composer(kind, row)) {
-        Some(i) => &rows[i + 1..],
-        None => rows,
-    };
-    let text = rows.iter().map(|row| clean_menu_row(row).to_ascii_lowercase()).collect::<Vec<_>>();
-    if kind == "codex" && crate::occupied::codex_lock(text.iter().map(String::as_str)) {
-        return Some("codex_occupied");
-    }
-    let menu = |heading: fn(&str) -> bool, choices: &[&str]| {
-        let Some(start) = text.iter().rposition(|row| heading(row)) else { return false; };
-        let mut after = text[start + 1..].iter();
-        choices.iter().all(|choice| after.any(|row| row == choice ||
-            (*choice == "1. update now" && row.starts_with("1. update now (runs "))))
-    };
-    match kind {
-        "codex" if menu(|row| row == "update available" || row == "update available!"
-            || row.strip_prefix("update available").is_some_and(|rest|
-                rest.trim_start_matches(['!', ':', ' ', '\u{b7}']).starts_with(|c: char| c.is_ascii_digit())),
-            &["1. update now", "2. skip"]) => Some("update_available"),
-        "claude" if text.last().is_some_and(|line| line.starts_with("enter to confirm") && line.contains("esc to cancel"))
-            && text.iter().any(|line| line=="no, exit")
-            && text.iter().any(|line| line=="yes, i trust this folder") => Some("project_trust"),
-        "agy" if menu(|row| row == "do you trust the contents of this project?",
-            &["yes, i trust this folder"]) => Some("project_trust"),
-        "pi" if menu(|row| row == "trust project folder?",
-            &["do not trust (this session only)"]) => Some("project_trust"),
-        _ => None,
-    }
-}
-
-fn agy_eligibility_error(rows: &[String]) -> bool {
-    let mut returned_to_prompt = false;
-    for row in rows.iter().rev().take(8) {
-        let line = row.trim();
-        if idle_composer("agy", line) {
-            if returned_to_prompt { return false; }
-            returned_to_prompt = true;
-        } else if line.starts_with('>') || line.to_ascii_lowercase().contains("esc to interrupt") {
-            // A new turn or in-progress request supersedes the failed request.
-            return false;
-        }
-        let line = line.trim_start_matches(['\u{2715}', '\u{2716}', '\u{2022}', '\u{23bf}', '\u{26a0}', '\u{fe0f}', ' '])
-            .to_ascii_lowercase();
-        let detail = line.strip_prefix("error:").map(str::trim_start).unwrap_or(&line);
-        if detail.strip_prefix("eligibility check failed").is_some_and(|suffix|
-            suffix.is_empty() || suffix.starts_with([':', '.', ' ', '('])) {
-            return true;
-        }
-    }
-    false
-}
-
-fn agy_onboarding_hint(rows: &[String]) -> Option<&'static str> {
-    // First-run pages can fill the entire terminal with a theme preview or
-    // policy text. Require both an on-screen heading and its matching affordance.
-    let rows = rows.iter().rposition(|row| idle_composer("agy", row))
-        .map_or(rows, |index| &rows[index + 1..]);
-    for (index, row) in rows.iter().enumerate().rev() {
-        let heading = row.trim();
-        if heading == "Terms of Service & Data Use"
-            && rows[index + 1..].iter().any(|line| line.contains("Privacy Policy:")
-                || line.contains("I agree to help improve Antigravity CLI")) {
-            return Some("agy_data_consent");
-        }
-        if heading.starts_with("Choose your color scheme:")
-            && rows[..index].iter().any(|line| line.trim() == "Welcome to Antigravity CLI!")
-            && rows[index + 1..].iter().any(|line| clean_menu_row(line).starts_with("terminal")) {
-            return Some("agy_theme_setup");
-        }
-    }
-    None
-}
+use crate::adapters::idle_composer;
 
 fn codex_startup_exit_reason(screen: &vt100::Screen) -> Option<&'static str> {
     let text = visible_prompt_lines(screen, 20).join(" ").to_ascii_lowercase();
@@ -654,55 +567,16 @@ fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
 }
 
 fn grant_blocker(kind:&str,screen:&vt100::Screen)->Option<&'static str>{
-    if crate::adapters::has_blocker_probe(kind) {
-        if let Some(reason)=target_hint(kind,screen).filter(|h|crate::adapters::delivery_help(h).is_some()) {return Some(reason)}
-    }
-    startup_hint(kind,&visible_prompt_lines(screen,8))
+    target_hint(kind,screen).filter(|hint|
+        crate::adapters::grant_effect(hint)==Some(crate::adapters::GrantEffect::Reset))
 }
 
 fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
-    if kind == "agy" {
-        if let Some(hint) = agy_onboarding_hint(rows) { return Some(hint); }
-    }
-    let rows = &rows[rows.len().saturating_sub(20)..];
-    if let Some(hint) = startup_hint(kind, rows) { return Some(hint); }
-    let tail = rows.iter().rev().collect::<Vec<_>>();
-    let has=|needle:&str| tail.iter().any(|s|s.to_ascii_lowercase().contains(needle));
-    if let Some(reason)=crate::adapters::delivery_blocker(kind,&tail){return Some(reason)}
-    let approval=match kind {
-        "agy"=>{
-            // Newest first: choices and cancellation belong to the current
-            // prompt only when they occur after its most recent question.
-            tail.iter().position(|s|s.trim().eq_ignore_ascii_case("Run this command?")).is_some_and(|i|{
-                let menu=&tail[..i];
-                !menu.iter().any(|s|matches!(s.trim().to_ascii_lowercase().trim_end_matches('.'),"command canceled"|"command cancelled"))
-                && ["yes, run command","no, cancel"].iter().all(|v|menu.iter().any(|s|s.to_ascii_lowercase().contains(v)))
-            })
-        },
-        "codex" => {
-            let current = rows.iter().rposition(|row| idle_composer("codex", row))
-                .map_or(rows, |i| &rows[i + 1..]);
-            let current: Vec<_> = current.iter().map(|row| clean_menu_row(row).to_ascii_lowercase()).collect();
-            let legacy = "allow the maid_receipts mcp server to run tool";
-            current.iter().rposition(|row| row.starts_with(legacy) || row.starts_with("calling "))
-                .is_some_and(|i| {
-                    let choices = &current[i + 1..];
-                    let titled_question = current[i].starts_with(legacy);
-                    if !titled_question && current[i] != "calling maid_receipts.reply" { return false; }
-                    if titled_question && choices.iter().any(|row| row.contains("allow for this session")) {
-                        return true;
-                    }
-                    let mut choices = choices.iter();
-                    ["1. allow", "2. cancel", "enter to submit"].into_iter()
-                        .all(|prefix| choices.any(|row| row.starts_with(prefix)))
-                })
-        },
-        _=>false
-    };
+    if let Some(issue)=crate::adapters::delivery_blocker(kind,rows){return Some(issue)}
+    let tail = rows.iter().rev().take(20);
+    let has=|needle:&str| tail.clone().any(|s|s.to_ascii_lowercase().contains(needle));
     if kind=="opencode" && has("unknown certificate verification error") {Some("provider_certificate")}
     else if kind=="dsh" && has("no maid window credential in this tool shell") {Some("missing_receipt_credential")}
-    else if approval {Some("approval_prompt")}
-    else if kind == "agy" && agy_eligibility_error(rows) {Some("agy_eligibility_failed")}
     else {None}
 }
 pub(crate) fn client_blocks_submission(kind: &str, screen: &vt100::Screen) -> bool {
@@ -710,8 +584,27 @@ pub(crate) fn client_blocks_submission(kind: &str, screen: &vt100::Screen) -> bo
 }
 
 fn blocks_submission(hint:&str)->bool {
-    crate::adapters::delivery_help(hint).is_some() || matches!(hint, "codex_occupied" | "project_trust" | "update_available" | "approval_prompt" |
-        "agy_eligibility_failed" | "agy_theme_setup" | "agy_data_consent")
+    crate::adapters::grant_effect(hint).is_some()
+}
+
+#[test]
+fn adapter_grants_distinguish_startup_from_in_session_approval() {
+    for (kind, text, reset) in [
+        ("codex", "Update available!\r\n1. Update now\r\n2. Skip", true),
+        ("codex", "Calling maid_receipts.reply\r\n1. Allow\r\n2. Cancel\r\nEnter to submit", false),
+        ("agy", "Run this command?\r\nYes, run command\r\nNo, cancel", false),
+        ("agy", "Do you trust the contents of this project?\r\nYes, I trust this folder", true),
+        ("claude", "No, exit\r\nYes, I trust this folder\r\nEnter to confirm Esc to cancel", true),
+        ("pi", "Error: model_not_found", true),
+        ("dsh", "Starting DSH\u{2026}", true),
+    ] {
+        let mut parser = vt100::Parser::new(24, 80, 0);
+        parser.process(text.as_bytes());
+        assert!(crate::adapters::has_blocker_probe(kind));
+        assert!(client_blocks_submission(kind, parser.screen()), "{kind}: {text}");
+        assert_eq!(grant_blocker(kind, parser.screen()).is_some(), reset, "{kind}: {text}");
+        assert!(!client_blocks_submission("shell", parser.screen()));
+    }
 }
 
 #[cfg(test)]
@@ -1290,7 +1183,7 @@ impl Hub{
                 now.saturating_duration_since(sent)<Duration::from_secs(1) ||
                 e.session.generation.load(Ordering::Relaxed)==generation){continue}
             let mut expected=None;
-            let checks_startup = matches!(kind, "codex" | "agy" | "pi" | "claude" | "dsh");
+            let checks_startup = crate::adapters::has_blocker_probe(kind);
             if checks_startup || needs_empty_dispatch_prompt(kind) {
                 let Ok(parser) = e.session.parser.try_lock() else { continue };
                 let screen = parser.screen();
@@ -1460,12 +1353,11 @@ impl Hub{
  ensure!(e.delivery.is_none(),"The previous task is still submitting. Try again shortly.");
  ensure!(!e.quit.in_progress(), "Conversation is saving for the upgrade");
  e.quit.touched = true;
- if matches!(e.info.kind.as_str(),"codex"|"agy"|"claude") || crate::adapters::has_blocker_probe(&e.info.kind) {
+ if crate::adapters::has_blocker_probe(&e.info.kind) {
      let p=e.session.parser.lock().map_err(|_|anyhow!("Target screen unavailable"))?;
      if let Some(h)=grant_blocker(&e.info.kind,p.screen()) {
          e.grant=None;
-         if let Some(help)=crate::adapters::delivery_help(h){bail!("{help}")}
-         bail!("{}",if h=="codex_occupied" {crate::occupied::GUIDE} else if h=="update_available" {"Choose Skip in the Codex update menu, then allow the task."} else {"Review project trust in the target window, then allow the task."})
+         bail!("{}",crate::adapters::delivery_help(h).unwrap_or("Review the target window."))
      }
  }
  ensure!(count==1 || supports_followup(&e.info.kind),"This client requires confirmation for each task");

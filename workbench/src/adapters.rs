@@ -1,17 +1,27 @@
 //! Shared launch, history and delivery policy. Discovery never starts a client.
+mod agy;
+mod claude;
+mod codex;
 mod dsh;
 mod pi;
 
-// Read-only observations, newest visible row first. Adapters cannot submit input.
-type Blocker = fn(&[&String]) -> Option<DeliveryIssue>;
+// Read-only observations, visible rows in display order. Adapters cannot submit input.
+type Blocker = fn(&[String]) -> Option<DeliveryIssue>;
+
+// Both modes block submission. Only Reset requires a fresh user grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantEffect { Hold, Reset }
 
 macro_rules! issues {
-    ($($case:ident => ($code:literal, $help:literal)),+ $(,)?) => {
+    ($($case:ident => ($code:literal, $effect:ident, $help:expr)),+ $(,)?) => {
         pub(super) enum DeliveryIssue { $($case),+ }
         impl DeliveryIssue {
             pub fn code(self) -> &'static str {
                 match self { $(Self::$case => $code),+ }
             }
+        }
+        pub fn grant_effect(code: &str) -> Option<GrantEffect> {
+            match code { $($code => Some(GrantEffect::$effect),)+ _ => None }
         }
         pub fn delivery_help(code: &str) -> Option<&'static str> {
             match code { $($code => Some($help),)+ _ => None }
@@ -20,15 +30,49 @@ macro_rules! issues {
 }
 
 issues! {
-    NoModels => ("pi_no_models", "Pi has no models. Check /login before allowing delivery."),
-    MissingModel => ("model_error", "Pi reports model_not_found. Choose an available model with /model before allowing delivery."),
-    Setup => ("dsh_setup", "Finish DSH provider setup with /provider or /auth before allowing delivery."),
-    MissingProvider => ("dsh_provider", "Finish DSH provider setup with /provider or /auth before allowing delivery."),
-    Starting => ("dsh_startup", "Wait for DSH to finish starting before allowing delivery."),
+    Trust => ("project_trust", Reset, "Review project trust in the target window, then allow the task."),
+    Update => ("update_available", Reset, "Choose Skip in the Codex update menu, then allow the task."),
+    Occupied => ("codex_occupied", Reset, crate::occupied::GUIDE),
+    Approval => ("approval_prompt", Hold, "Review the approval in the target window."),
+    Eligibility => ("agy_eligibility_failed", Hold, "Check the AGY account and network."),
+    Theme => ("agy_theme_setup", Hold, "Choose a color scheme in AGY."),
+    Consent => ("agy_data_consent", Hold, "Review the data consent prompt in AGY."),
+    NoModels => ("pi_no_models", Reset, "Pi has no models. Check /login before allowing delivery."),
+    MissingModel => ("model_error", Reset, "Pi reports model_not_found. Choose an available model with /model before allowing delivery."),
+    Setup => ("dsh_setup", Reset, "Finish DSH provider setup with /provider or /auth before allowing delivery."),
+    MissingProvider => ("dsh_provider", Reset, "Finish DSH provider setup with /provider or /auth before allowing delivery."),
+    Starting => ("dsh_startup", Reset, "Wait for DSH to finish starting before allowing delivery."),
 }
 
-pub fn delivery_blocker(kind: &str, tail: &[&String]) -> Option<&'static str> {
-    (find(kind)?.blocker?)(tail).map(DeliveryIssue::code)
+fn clean_menu_row(row: &str) -> &str {
+    row.trim().trim_start_matches(['>', '\u{203a}', '\u{276f}', '\u{25b8}', '\u{2728}', '\u{fe0f}', ' ']).trim_start()
+}
+
+fn recent(rows: &[String]) -> &[String] {
+    &rows[rows.len().saturating_sub(20)..]
+}
+
+fn menu_rows(rows: &[String], idle: fn(&str) -> bool) -> Vec<String> {
+    let rows = &rows[rows.len().saturating_sub(8)..];
+    let start = rows.iter().rposition(|row| idle(row)).map_or(0, |i| i + 1);
+    rows[start..].iter().map(|row| clean_menu_row(row).to_ascii_lowercase()).collect()
+}
+
+fn ordered(rows: &[String], heading: &str, choice: &str) -> bool {
+    rows.iter().rposition(|row| row == heading)
+        .is_some_and(|i| rows[i + 1..].iter().any(|row| row == choice))
+}
+
+pub fn idle_composer(kind: &str, row: &str) -> bool {
+    match kind {
+        "codex" => codex::idle(row),
+        "agy" => agy::idle(row),
+        _ => false,
+    }
+}
+
+pub fn delivery_blocker(kind: &str, rows: &[String]) -> Option<&'static str> {
+    (find(kind)?.blocker?)(rows).map(DeliveryIssue::code)
 }
 
 pub fn has_blocker_probe(kind: &str) -> bool {
@@ -56,9 +100,9 @@ macro_rules! adapters {
 
 adapters! {
     ("shell", None, None, cfg!(windows)),
-    ("codex", None, Some("resume"), true),
-    ("claude", None, Some("--resume"), false),
-    ("agy", None, Some("--conversation"), false),
+    ("codex", None, Some("resume"), true, codex::blocker),
+    ("claude", None, Some("--resume"), false, claude::blocker),
+    ("agy", None, Some("--conversation"), false, agy::blocker),
     ("dsh", None, Some("--resume"), true, dsh::blocker),
     ("grok", None, Some("--resume"), false),
     ("opencode", None, None, false),
@@ -85,10 +129,10 @@ fn delivery_probes_are_scoped_to_their_client() {
     ] {
         let row = text.to_owned();
         for kind in CLIENTS {
-            assert_eq!(delivery_blocker(kind, &[&row]), (*kind == owner).then_some(expected));
+            assert_eq!(delivery_blocker(kind, std::slice::from_ref(&row)), (*kind == owner).then_some(expected));
         }
         assert!(delivery_help(expected).is_some());
-        assert_eq!(delivery_blocker("unknown", &[&row]), None);
+        assert_eq!(delivery_blocker("unknown", std::slice::from_ref(&row)), None);
     }
 }
 
