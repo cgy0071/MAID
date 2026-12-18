@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.12.0-rc.13 - Preview
+
+- Pi 1.6: follow native session changes, reject stale history after /new, and confirm before restarting a saved chat from a recovery shell.
+- Show window blockers during host preflight even when an earlier upgrade target is still pending. Pi and DSH still require manual exit before host replacement.
+
 ## v0.12.0-rc.12 - Preview
 
 - Resume saved Pi v3 and DSH v4 chats from project History. Check DSH mounts and confirm uncertain Pi occupancy explicitly. Both clients still require manual exit before upgrading.

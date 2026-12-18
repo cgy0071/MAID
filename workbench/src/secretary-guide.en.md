@@ -47,6 +47,8 @@ Open PowerShell outside MAID. Preview with `maid --upgrade-host --check`. Save d
 
 Verified saved chat bindings means the host matched each planned window to its saved chat ID. It does not confirm that the client finished loading. If IDs could not be compared, check each reopened chat in MAID before sending tasks. Do not retry the upgrade just to repeat this check.
 
+Pi 1.6: when Ctrl+C or Ctrl+D exits a saved conversation into a recovery shell, select Restart after closing other writers. Confirm the prompt. New chat keeps role fields but does not restore messages. After /new, check History for the new chat before exiting. If a previous upgrade is pending, check all Wait rows with maid --upgrade-host --check. Finish any partially completed switch with its original version.
+
 DSH v4 / Pi v3: Ctrl+] releases input only. Before switching hosts, save work, check History (A), then exit inside the client. Run maid --upgrade-host --check. Reopen from History after switching. For Pi 1.6.0, close other writers and use Shift+Enter because external locks cannot be verified. DSH requires a free mount.
 
 1. Run `where.exe maid` and `maid --diagnose` in PowerShell. Check the executable, project index, host warning and live session count. Two builds can share a version number. Closing the workbench can leave sessions running in the background.
