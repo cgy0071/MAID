@@ -49,7 +49,7 @@ fn set_policy(db:&rusqlite::Connection,e:&mut Entry,policy:Policy)->Result<()>{
 
 #[path="bridge.rs"]
 pub(crate) mod bridge;
-struct Entry{grok_id:Option<String>,launch_id:String,first_line:Option<String>,interrupt:Option<Instant>,grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit,resume_claim:Option<pipe::ResumeClaim>,delivery:Option<TrackedDelivery>,exit_frame:Option<u64>}
+struct Entry{launch_session_id:Option<String>,launch_id:String,first_line:Option<String>,interrupt:Option<Instant>,grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit,resume_claim:Option<pipe::ResumeClaim>,delivery:Option<TrackedDelivery>,exit_frame:Option<u64>}
 
 // Only a fresh recovery shell has a known cwd and an empty command line.
 fn bound_resume(line:&mut Option<String>, key:&crate::history::Key, bytes:&[u8])->bool {
@@ -177,7 +177,7 @@ pub(crate) enum UpgradeBlocker {
 
 impl UpgradeBlocker {
     pub(crate) fn for_client(self,kind:&str)->&'static str {
-        if self==Self::InputHeld && (kind=="dsh" || crate::adapters::find(kind).is_some_and(|a|a.resume.is_none())) {
+        if self==Self::InputHeld && (matches!(kind,"dsh"|"pi") || crate::adapters::find(kind).is_some_and(|a|a.resume.is_none())) {
             return "Input in use. No auto-resume: save work and exit inside the client.";
         }
         self.message()
@@ -858,7 +858,8 @@ impl Entry {
     if self.history.is_some(){return Ok(())}
     let key=match self.info.kind.as_str(){
         "codex"=>crate::history::discover_codex(project,&self.session)?,
-        "grok"=>crate::history::grok_saved(project,self.grok_id.as_deref().context("Missing Grok launch ID")?)?,
+        "pi"=>crate::history::pi_saved(project,self.launch_session_id.as_deref().context("Missing Pi launch ID")?)?,
+        "grok"=>crate::history::grok_saved(project,self.launch_session_id.as_deref().context("Missing Grok launch ID")?)?,
         _=>return Ok(())
     };
     let claim=pipe::ResumeClaim::acquire(&key,&crate::history::resume_root(&key)?)?;
@@ -888,7 +889,7 @@ impl Hub{
  fn track_upgrade(&mut self,build:&str,version:Option<&str>,conn:u64)->Result<()> {
     self.check_target(build,version,conn)?;
     #[cfg(windows)]
-    for entry in self.entries.values_mut().filter(|e|e.info.kind!="dsh"){
+    for entry in self.entries.values_mut().filter(|e|!matches!(e.info.kind.as_str(),"dsh"|"pi")){
         if let Err(err)=entry.bind_saved_client(){
             ensure!(entry.writer.is_none(),"{} cannot be safely reopened: {err}",entry.info.name);
         }
@@ -905,7 +906,7 @@ impl Hub{
         self.upgrade_version=version.filter(|v|crate::update::release_order(v).is_some()).map(str::to_owned);
     }
     tracked.extend(self.entries.iter().filter_map(|(id, entry)| {
-        (entry.info.kind!="dsh" && entry.history.is_some() && entry.session.alive()).then(|| id.clone())
+        (!matches!(entry.info.kind.as_str(),"dsh"|"pi") && entry.history.is_some() && entry.session.alive()).then(|| id.clone())
     }));
     Ok(())
  }
@@ -1019,21 +1020,25 @@ impl Hub{
     #[cfg(test)]
     if history.is_some() && std::env::var_os("MAID_TEST_RESUME_SHELL").is_some() {
         let session = Session::spawn(Path::new(&info.cwd), rows, cols)?;
-        return Ok(Entry { grok_id:None, launch_id, grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,first_line:None,interrupt:None });
+        return Ok(Entry { launch_session_id:None, launch_id, grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,first_line:None,interrupt:None });
     }
     let mut launch_args=Vec::new();
     if info.secretary {bridge::check_secretary_folder(Path::new(&info.cwd))?;launch_args.extend_from_slice(secretary_limits(&info.kind));}
-    let grok_id=(info.kind=="grok" && history.is_none()).then(||format!("{}-{}-4{}-8{}-{}",
+    let launch_session_id=(matches!(info.kind.as_str(),"grok"|"pi") && history.is_none()).then(||format!("{}-{}-4{}-8{}-{}",
         &launch_id[..8],&launch_id[8..12],&launch_id[13..16],&launch_id[17..20],&launch_id[20..]));
-    if let Some(id)=grok_id.as_deref(){launch_args.extend_from_slice(&["--session-id",id]);}
-    if let Some(resume)=args.as_ref(){launch_args.extend_from_slice(resume);}
+    if let Some(id)=launch_session_id.as_deref(){launch_args.extend_from_slice(&["--session-id",id]);}
+    let pi_path;
+    if let Some(key)=history.as_ref().filter(|k|k.client==crate::history::Client::Pi) {
+        pi_path=crate::history::pi_path(key,Path::new(&info.cwd))?;
+        launch_args.extend_from_slice(&["--session",&pi_path]);
+    }else if let Some(resume)=args.as_ref(){launch_args.extend_from_slice(resume);}
     else if info.secretary {bridge::check_secretary_folder(Path::new(&info.cwd))?;launch_args.extend_from_slice(secretary_args(&info.kind));}
     let session = Session::spawn_with_args(Path::new(&info.cwd), &info.kind, rows, cols, color,
         &[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),
           ("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],
         &launch_args)?;
     let grant = (info.kind=="shell" && info.policy==Policy::Automatic).then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
-    Ok(Entry { grok_id, launch_id, grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,first_line:None,interrupt:None })
+    Ok(Entry { launch_session_id, launch_id, grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,first_line:None,interrupt:None })
  }
  fn release_exited_resume_claims(&mut self){
     for entry in self.entries.values_mut(){
@@ -1086,7 +1091,7 @@ impl Hub{
             Some(UnfinishedTask)
         } else if !entry.session.alive() {
             (!entry.session.tree_exited()).then_some(ChildStillRunning)
-        } else if entry.info.kind=="dsh" || !crate::adapters::find(&entry.info.kind).is_some_and(|a|a.resume.is_some()) {
+        } else if matches!(entry.info.kind.as_str(),"dsh"|"pi") || !crate::adapters::find(&entry.info.kind).is_some_and(|a|a.resume.is_some()) {
             Some(UnsupportedClient)
         } else if entry.history.is_none() {
             #[cfg(windows)]
@@ -1967,7 +1972,7 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
     }
     }
     if let Some(e)=h.entries.values_mut().find(|e|e.history.is_none()
-        && matches!(e.info.kind.as_str(),"codex"|"grok") && e.session.alive()
+        && matches!(e.info.kind.as_str(),"codex"|"grok"|"pi") && e.session.alive()
         && probes.get(&e.info.id).is_none_or(|t|t.elapsed()>=Duration::from_secs(5))) {
         probes.insert(e.info.id.clone(),Instant::now());
         let _=e.bind_saved_client();
@@ -3596,7 +3601,7 @@ wire_api = "responses"
     session.input(if cfg!(windows){b"exit\r"}else{b"exit\n"})?;
     let info=Info{id:"dead-lease".into(),cwd:state.to_string_lossy().into_owned(),kind:"codex".into(),name:"Codex".into(),secretary:false,alive:false,receive_left:0,policy:Default::default(),activity:String::new()};
     let mut hub=Hub{db:Some(db),..Default::default()};
-    hub.entries.insert(info.id.clone(),Entry{grok_id:None,launch_id:String::new(),grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default(),resume_claim:None,delivery:None,exit_frame:None,first_line:None,interrupt:None});
+    hub.entries.insert(info.id.clone(),Entry{launch_session_id:None,launch_id:String::new(),grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default(),resume_claim:None,delivery:None,exit_frame:None,first_line:None,interrupt:None});
     let deadline=Instant::now()+Duration::from_secs(2);
     while hub.entries["dead-lease"].session.alive() && Instant::now()<deadline {thread::sleep(Duration::from_millis(10));}
     assert!(!hub.entries["dead-lease"].session.alive());

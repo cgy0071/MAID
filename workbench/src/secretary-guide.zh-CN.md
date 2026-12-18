@@ -47,7 +47,7 @@ MAID 启动 Codex、Claude Code、AGY 或 DSH 时自动提供 maid_receipts MCP 
 
 升级后看到 Verified saved chat bindings，表示宿主已逐窗核对保存的对话编号，客户端仍可能等待登录或确认。如果提示无法比对编号，派发任务前请在 MAID 逐一核对已打开的对话，无需为此重复升级。
 
-DSH 的 Ctrl+] 只释放输入权。MAID 暂不能自动恢复这个客户端。请保存工作并核对客户端历史，再从 DSH 内退出。如果要保留当前窗口，请暂缓切换宿主。退出后用 maid --upgrade-host --check 重新检查。
+DSH v4 / Pi v3：Ctrl+] 仅释放输入权。升级前保存工作，按 A 核对历史，再从客户端内部退出。用 maid --upgrade-host --check 复查，切换后从历史恢复。Pi 1.6.0 无法核实外部写锁，请先关闭其他写入窗口，再按 Shift+Enter 恢复。DSH 需先解除原挂载。
 
 1. 在 PowerShell 运行 `where.exe maid` 和 `maid --diagnose`，核对实际程序、项目索引、宿主提示和活跃会话数。同一版本号也可能对应不同构建。关掉工作台后，后台会话仍可运行。
 2. 在持有输入的窗口按 Ctrl+] 释放输入。先保存未发送的草稿。回到只读或主页按 Alt+J 核对任务，按 Alt+I 查收回执。

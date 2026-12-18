@@ -222,6 +222,7 @@ impl Picker {
         let manual_native=explicit || self.selected_client()==Some(history::Client::Codex);
         if self.occupied() && !manual_native {
             if self.selected_client()==Some(history::Client::Claude){self.error=None;return self.view(state)}
+            if self.selected_client()==Some(history::Client::Pi){anyhow::bail!("Pi lock unknown. Close other writers, then Shift+Enter.")}
             anyhow::bail!("Already in use. Shift+Enter: try native resume.")
         }
         let key = self.history.as_ref().and_then(|r| r.as_ref().ok()).and_then(|r| self.filtered(r).nth(self.selected))
@@ -275,6 +276,7 @@ impl Picker {
                 .map(|row|source_hint(row,self.external.as_ref().and_then(|v|v.as_ref().ok()).map(Vec::as_slice).unwrap_or_default())).unwrap_or("");
             let warning=match self.selected_client(){
                 Some(history::Client::Codex)=>"Avoid typing in both windows.",
+                Some(history::Client::Pi)=>"Close other Pi writers first. Shift+Enter to resume.",
                 Some(history::Client::Claude)=>"Read only. Shift+Enter to try resume.",
                 _=>"Shift+Enter to try resume.",
             };

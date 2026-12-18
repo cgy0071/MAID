@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.12.0-rc.12 - Preview
+
+- Resume saved Pi v3 and DSH v4 chats from project History. Check DSH mounts and confirm uncertain Pi occupancy explicitly. Both clients still require manual exit before upgrading.
+- Verify saved identities before the first upgrade exit key.
+
 ## v0.12.0-rc.11 - Preview
 
 - Compare saved chat IDs per window across host upgrades. Use committed handoff records for older hosts when available and report missing verification explicitly.
