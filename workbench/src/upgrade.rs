@@ -21,7 +21,7 @@ impl Checkpoint {
         ensure!(Path::new(&self.info.cwd).is_absolute(), "Missing original project");
         ensure!((1..=200).contains(&self.rows) && (1..=500).contains(&self.cols),
             "Invalid saved terminal dimensions");
-        self.key.client.args(&self.key.id)?;
+        self.key.client.resume_spec(&self.key.id)?;
         Ok(())
     }
 }

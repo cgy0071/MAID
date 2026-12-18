@@ -28,9 +28,18 @@ impl Client {
         match self { Self::Codex => "Codex", Self::Claude => "Claude", Self::Pi => "Pi", Self::Dsh => "DSH", Self::Grok => "Grok", Self::Agy => "Antigravity" }
     }
 
-    pub fn args(self, id: &str) -> Result<[&str; 2]> {
+    pub fn resume_spec(self, id: &str) -> Result<crate::adapters::Resume> {
         ensure!(uuid(id), "Invalid saved conversation ID");
-        Ok([crate::adapters::find(self.kind()).and_then(|a|a.resume).context("Resume unavailable")?, id])
+        crate::adapters::find(self.kind()).and_then(|a|a.resume).context("Resume unavailable")
+    }
+
+    // Only match literal ID commands in a recovery shell. A session path
+    // cannot safely be inferred from a UUID or parsed as shell words.
+    pub fn id_args(self, id: &str) -> Result<[&str; 2]> {
+        match self.resume_spec(id)? {
+            crate::adapters::Resume::Id(flag) => Ok([flag, id]),
+            crate::adapters::Resume::PiLog(_) => anyhow::bail!("Use Restart with a verified Pi history file"),
+        }
     }
 }
 
@@ -504,11 +513,20 @@ pub(crate) fn discover_pi(project:&Path,session:&crate::session::Session)->Resul
     Ok(key)
 }
 
-pub(crate) fn pi_path(key:&Key,project:&Path)->Result<String>{
-    let roots=Roots::current()?;
-    verify_identity_in(&roots,key,&project.canonicalize()?)?;
-    let path=safe_log(&roots.pi,key.log.as_deref().context("Missing Pi history")?).context("Pi history moved")?;
-    Ok(path.to_str().context("Invalid Pi path")?.to_owned())
+impl Key {
+    pub(crate) fn launch_args(&self, project: &Path) -> Result<(&'static str, String)> {
+        match self.client.resume_spec(&self.id)? {
+            crate::adapters::Resume::Id(flag) => Ok((flag, self.id.clone())),
+            crate::adapters::Resume::PiLog(flag) => Ok((flag, self.pi_path_in(&Roots::current()?, project)?)),
+        }
+    }
+
+    fn pi_path_in(&self, roots: &Roots, project: &Path) -> Result<String> {
+        verify_identity_in(roots, self, &project.canonicalize()?)?;
+        let path = safe_log(&roots.pi, self.log.as_deref().context("Missing Pi history")?)
+            .context("Pi history moved")?;
+        Ok(path.to_str().context("Invalid Pi path")?.to_owned())
+    }
 }
 
 fn scan_grok(roots:&Roots, project:&Path, wanted:Option<&str>)->Result<Vec<Row>> {
@@ -877,7 +895,7 @@ pub fn verify_saved_identity(key: &Key, project: &Path) -> Result<()> {
 }
 
 fn verify_identity_in(roots: &Roots, key: &Key, project: &Path) -> Result<()> {
-    key.client.args(&key.id)?;
+    key.client.resume_spec(&key.id)?;
     let matches = match key.client {
         Client::Pi => scan_pi(roots,project,Some(&key.id))?.iter().any(|r|r.key.log==key.log),
         Client::Dsh => scan_dsh(roots,project,Some(&key.id))?.iter().any(|r|r.key.log==key.log),
@@ -1027,7 +1045,7 @@ mod tests {
             fs::write(dir.join("summary.json"),json!({"info":{"id":id,"cwd":cwd},"num_chat_messages":count}).to_string())?;
             assert_eq!(scan_grok(&f.roots,&f.project,None)?.len(),expected);
         }
-        assert_eq!(Client::Grok.args(OLD)?,["--resume",OLD]);
+        assert_eq!(Client::Grok.id_args(OLD)?,["--resume",OLD]);
         Ok(())
     }
 
@@ -1091,7 +1109,7 @@ mod tests {
         save(OLD,&f.project,0)?;
         let row=scan_dsh(&f.roots,&f.project,None)?.pop().unwrap();
         assert!(!row.title.contains("private"));
-        assert_eq!(row.key.client.args(&row.key.id)?,["--resume",OLD]);
+        assert_eq!(row.key.client.id_args(&row.key.id)?,["--resume",OLD]);
         let mounts=f.base.join(".dsh-tui/session-mounts.json");
         fs::create_dir_all(mounts.parent().unwrap())?;
         fs::write(&mounts,json!({"version":1,"owners":[{"pid":std::process::id(),"startedAt":1,"sessionIds":[OLD]}]}).to_string())?;
@@ -1144,6 +1162,9 @@ mod tests {
         assert_eq!(row.role_hint.as_deref(),Some("Planner"));
         assert_eq!(row.availability,Availability::Unverified);
         verify_identity_in(&f.roots,&row.key,&f.project)?;
+        assert!(row.key.client.id_args(OLD).is_err());
+        assert_eq!(PathBuf::from(row.key.pi_path_in(&f.roots,&f.project)?).canonicalize()?,log.canonicalize()?);
+        assert!(row.key.pi_path_in(&f.roots,&f.other).is_err());
         fs::copy(&log,root.join("another.jsonl"))?;
         assert!(verify_identity_in(&f.roots,&row.key,&f.project).is_err());
         fs::remove_file(&log)?;
@@ -1356,9 +1377,9 @@ mod tests {
     #[test]
     fn native_resume_args_contain_only_the_verified_id() -> Result<()> {
         for (client, command) in [(Client::Codex,"resume"),(Client::Claude,"--resume"),(Client::Agy,"--conversation")] {
-            assert_eq!(client.args(OLD)?, [command,OLD]);
-            assert!(client.args("--last").is_err());
-            assert!(client.args(&format!("{OLD} --print")).is_err());
+            assert_eq!(client.id_args(OLD)?, [command,OLD]);
+            assert!(client.id_args("--last").is_err());
+            assert!(client.id_args(&format!("{OLD} --print")).is_err());
         }
         assert!(agy_workspace("file://remote.example/project").is_none());
         Ok(())

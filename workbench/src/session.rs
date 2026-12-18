@@ -214,43 +214,49 @@ impl Session {
         let fixture = kind=="codex" && std::env::var_os("MAID_TEST_AUTO_QUIT").is_some();
         #[cfg(not(test))]
         let fixture = false;
+        use crate::adapters::Launch;
+        let launch=crate::adapters::launch(kind);
         if fixture {
             cmd=CommandBuilder::new(std::env::current_exe()?);
             cmd.args(["--exact", "session::quit_fixture", "--nocapture"]);
         } else if !kind.eq_ignore_ascii_case("shell") {
-            let (program,script)=launch_spec(kind)?;cmd = CommandBuilder::new(program);if let Some(script)=script{cmd.arg(script);}
-            else if kind=="dsh" && args.contains(&"--resume"){cmd.args(["--profile","dsh-tui"]);}
-            if kind=="openclaw"{cmd.arg("tui");}
+            let (program,script)=launch_spec(kind)?;
+            cmd=CommandBuilder::new(program);
+            let prefix=launch.prefix(script.is_some(),args);
+            if let Some(script)=script {cmd.arg(script);}
+            cmd.args(prefix.iter().copied());
         }
         let mut agy_config=None;
-        if vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
-            match kind {
-                "agy"=>{
+        let mut receipt_overlay=None;
+        if !fixture && vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
+            match launch {
+                Launch::AgyDirectory => {
                     let config=AgyConfig::create()?;
                     cmd.arg("--add-dir");
                     cmd.arg(&config.0);
                     agy_config=Some(config);
-                },
-                "claude"=>cmd.arg(format!("--mcp-config={}",mcp_config()?)),
-                _=>()
-            }
-        }
-        let mut receipt_overlay=None;
-        if matches!(kind,"dsh"|"pi") && vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
-            let state=vars.iter().find(|(k,_)|*k=="MAID_REPLY_STATE").context("Missing host state")?.1;
-            let overlay=ReceiptOverlay::create(Path::new(state),kind=="pi")?;
-            cmd.arg(if kind=="pi" {"--extension"}else{"--patch"});cmd.arg(&overlay.0);
-            receipt_overlay=Some(overlay);
-        }
-        if !fixture && kind=="codex" && vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
-            if std::env::var_os("MAID_CODEX_COPY_ON_SELECT").as_deref()==Some(std::ffi::OsStr::new("1")){
-                cmd.args(["-c","tui.copy_on_select=always"]);
-            }
-            let image=serde_json::to_string(&std::env::current_exe()?.to_string_lossy())?;
-            for setting in [format!("mcp_servers.maid_receipts.command={image}"),
-                r#"mcp_servers.maid_receipts.args=["--receipt-tool"]"#.into(),
-                r#"mcp_servers.maid_receipts.env_vars=["MAID_REPLY_STATE","MAID_REPLY_TOKEN"]"#.into()] {
-                cmd.arg("-c");cmd.arg(setting);
+                }
+                Launch::ClaudeConfig => cmd.arg(format!("--mcp-config={}",mcp_config()?)),
+                Launch::DshPatch | Launch::PiExtension => {
+                    let state=vars.iter().find(|(k,_)|*k=="MAID_REPLY_STATE").context("Missing host state")?.1;
+                    let pi=launch==Launch::PiExtension;
+                    let overlay=ReceiptOverlay::create(Path::new(state),pi)?;
+                    cmd.arg(if pi {"--extension"}else{"--patch"});
+                    cmd.arg(&overlay.0);
+                    receipt_overlay=Some(overlay);
+                }
+                Launch::CodexSettings => {
+                    if std::env::var_os("MAID_CODEX_COPY_ON_SELECT").as_deref()==Some(std::ffi::OsStr::new("1")){
+                        cmd.args(["-c","tui.copy_on_select=always"]);
+                    }
+                    let image=serde_json::to_string(&std::env::current_exe()?.to_string_lossy())?;
+                    for setting in [format!("mcp_servers.maid_receipts.command={image}"),
+                        r#"mcp_servers.maid_receipts.args=["--receipt-tool"]"#.into(),
+                        r#"mcp_servers.maid_receipts.env_vars=["MAID_REPLY_STATE","MAID_REPLY_TOKEN"]"#.into()] {
+                        cmd.arg("-c");cmd.arg(setting);
+                    }
+                }
+                Launch::Plain | Launch::Tui => {}
             }
         }
         if !fixture { cmd.args(args); }

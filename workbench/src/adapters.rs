@@ -110,39 +110,77 @@ pub fn activity(kind: &str, rows: &[String]) -> Option<&'static str> {
     (find(kind)?.activity?)(rows)
 }
 
+#[derive(Clone, Copy)]
+pub enum Resume {
+    Id(&'static str),
+    PiLog(&'static str),
+}
+
+// Only built-in launch strategies can request a per-window integration.
+// The host owns credentials, child processes and temporary files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Launch {
+    #[default]
+    Plain,
+    Tui,
+    CodexSettings,
+    ClaudeConfig,
+    AgyDirectory,
+    DshPatch,
+    PiExtension,
+}
+
+impl Launch {
+    pub fn prefix(self, script: bool, args: &[&str]) -> &'static [&'static str] {
+        match self {
+            Self::Tui => &["tui"],
+            Self::DshPatch if !script && args.contains(&"--resume") => &["--profile","dsh-tui"],
+            _ => &[],
+        }
+    }
+}
+
+pub fn launch(kind: &str) -> Launch {
+    find(kind).map(|a|a.launch).unwrap_or_default()
+}
+
 pub struct Adapter {
+    launch: Launch,
     activity: Option<Activity>,
     handoff: Handoff,
     blocker: Option<Blocker>,
     pub kind: &'static str,
     pub package: Option<&'static str>,
-    pub resume: Option<&'static str>,
+    pub resume: Option<Resume>,
     pub followup: bool,
 }
 
 macro_rules! adapters {
-    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, blocker=$probe:path)? $(, activity=$activity:path)?)),+ $(,)?) => {
+    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)?)),+ $(,)?) => {
         pub const CLIENTS: &[&str] = &[$($kind),+];
         const ALL: &[Adapter] = &[$(Adapter {
+            launch: adapters!(@launch $($launch)?),
             handoff: Handoff::$mode, activity: adapters!(@probe $($activity)?),
             blocker: adapters!(@probe $($probe)?), kind: $kind, package: $package, resume: $resume, followup: $followup,
         }),+];
     };
+    (@launch) => { Launch::Plain };
+    (@launch $launch:ident) => { Launch::$launch };
     (@probe) => { None };
     (@probe $probe:path) => { Some($probe) };
 }
 
 adapters! {
     ("shell", None, None, cfg!(windows), None),
-    ("codex", None, Some("resume"), true, Managed, blocker=codex::blocker),
-    ("claude", None, Some("--resume"), false, ManualExit, blocker=claude::blocker),
-    ("agy", None, Some("--conversation"), false, Managed, blocker=agy::blocker, activity=agy::activity),
-    ("dsh", None, Some("--resume"), true, VerifiedExit, blocker=dsh::blocker),
-    ("grok", None, Some("--resume"), false, Managed, activity=grok::activity),
+    ("codex", None, Some(Resume::Id("resume")), true, Managed, launch=CodexSettings, blocker=codex::blocker),
+    ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, launch=ClaudeConfig, blocker=claude::blocker),
+    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity),
+    ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, launch=DshPatch, blocker=dsh::blocker),
+    ("grok", None, Some(Resume::Id("--resume")), false, Managed, activity=grok::activity),
     ("opencode", None, None, false, None),
-    ("pi", None, Some("--session"), false, ManualResume, blocker=pi::blocker),
+    ("pi", None, Some(Resume::PiLog("--session")), false, ManualResume, launch=PiExtension, blocker=pi::blocker),
     ("gemini", Some("@google/gemini-cli"), None, false, None),
-    ("openclaw", Some("openclaw"), None, false, None),
+    ("openclaw", Some("openclaw"), None, false, None, launch=Tui),
     ("hermes", None, None, false, None),
     ("mcode", Some("@minimax-ai/code"), None, false, None),
     ("kimi", None, None, false, None),
@@ -183,6 +221,17 @@ pub fn report() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn launch_prefixes_are_client_and_entry_specific() {
+        let args = ["--resume", "id"];
+        assert_eq!(launch("dsh").prefix(false,&args), ["--profile","dsh-tui"]);
+        assert!(launch("dsh").prefix(true,&args).is_empty());
+        assert!(launch("dsh").prefix(false,&[]).is_empty());
+        assert!(launch("claude").prefix(false,&args).is_empty());
+        assert_eq!(launch("openclaw").prefix(true,&[]), ["tui"]);
+        assert_eq!(launch("unknown"),Launch::Plain);
+    }
+
     #[test]
     fn delivery_and_upgrade_matrix() {
         let mut seen = std::collections::HashSet::new();

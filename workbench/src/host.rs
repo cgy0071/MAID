@@ -57,7 +57,7 @@ fn bound_resume(line:&mut Option<String>, key:&crate::history::Key, bytes:&[u8])
     for (i,&b) in bytes.iter().enumerate() {
         match b {
             b'\r' if i+1==bytes.len() => {
-                let Ok([flag,id])=key.client.args(&key.id) else{return false};
+                let Ok([flag,id])=key.client.id_args(&key.id) else{return false};
                 let mut words=text.split_ascii_whitespace();
                 let name=key.client.kind();
                 if !words.next().is_some_and(|w|w.eq_ignore_ascii_case(name) || w.eq_ignore_ascii_case(&format!("{name}.exe")))
@@ -951,7 +951,7 @@ impl Hub{
  }
  fn spawn_entry(&self, mut info: Info, history: Option<crate::history::Key>, rows: u16, cols: u16, color: Option<bool>) -> Result<Entry> {
     info.policy=load_policy(self.db()?,&info.id)?;
-    let args = history.as_ref().map(|key| key.client.args(&key.id)).transpose()?;
+    if let Some(key)=&history {key.client.resume_spec(&key.id)?;}
     // Different state directories use different pipes. A saved client
     // identity is shared across all hosts for this Windows user.
     let resume_claim=history.as_ref().map(|key|pipe::ResumeClaim::acquire(key,&crate::history::resume_root(key)?)).transpose()?;
@@ -973,11 +973,8 @@ impl Hub{
     let launch_session_id=(info.kind=="grok" && history.is_none()).then(||format!("{}-{}-4{}-8{}-{}",
         &launch_id[..8],&launch_id[8..12],&launch_id[13..16],&launch_id[17..20],&launch_id[20..]));
     if let Some(id)=launch_session_id.as_deref(){launch_args.extend_from_slice(&["--session-id",id]);}
-    let pi_path;
-    if let Some(key)=history.as_ref().filter(|k|k.client==crate::history::Client::Pi) {
-        pi_path=crate::history::pi_path(key,Path::new(&info.cwd))?;
-        launch_args.extend_from_slice(&["--session",&pi_path]);
-    }else if let Some(resume)=args.as_ref(){launch_args.extend_from_slice(resume);}
+    let resume=history.as_ref().map(|key|key.launch_args(Path::new(&info.cwd))).transpose()?;
+    if let Some((flag,arg))=&resume {launch_args.extend_from_slice(&[*flag,arg.as_str()]);}
     else if info.secretary {bridge::check_secretary_folder(Path::new(&info.cwd))?;launch_args.extend_from_slice(secretary_args(&info.kind));}
     let session = Session::spawn_with_args(Path::new(&info.cwd), &info.kind, rows, cols, color,
         &[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),
@@ -1403,7 +1400,7 @@ impl Hub{
  let sec=history.is_none() && v["secretary"].as_bool().unwrap_or(false);
  if sec {if let Some(e)=self.entries.values().find(|e|e.info.secretary&&e.session.alive()){ensure!(e.info.kind==kind && Path::new(&e.info.cwd)==cwd,"A different secretary is already running");return Ok(json!(getinfo(e)));}}
  if let Some(key)=&history{
-     key.client.args(&key.id)?;
+     key.client.resume_spec(&key.id)?;
      if let Some(existing)=self.entries.values().find(|e|e.session.alive() && !e.info.kind.starts_with("recovery-") && e.history.as_ref().is_some_and(|h|h.client==key.client && h.id==key.id)){
          ensure!(Path::new(&existing.info.cwd)==cwd,"Conversation is already open in another project");
          #[cfg(windows)]
@@ -2040,7 +2037,7 @@ mod pipe {
   let mut len=0;while *strptr.add(len)!=0{len+=1;}let s=String::from_utf16_lossy(std::slice::from_raw_parts(strptr,len));LocalFree(strptr.cast());Ok(s)
  }}
  fn resume_label(key:&crate::history::Key,root:&Path)->Result<(String,Vec<u16>)>{
-    key.client.args(&key.id)?;
+    key.client.resume_spec(&key.id)?;
     let owner=sid(unsafe{GetCurrentProcess()})?;
     // Keep the canonical local store out of the name, and keep the key
     // stable across Rust or MAID versions. It is a local collision guard.
@@ -2956,6 +2953,8 @@ mod tests {
  fn manual_resume_requires_bound_identity(){
     let key=crate::history::Key{client:crate::history::Client::Codex,id:"22000000-0000-0000-0000-000000000042".into(),log:None};
     assert!(bound_resume(&mut Some(String::new()),&key,format!("codex resume {}\r",key.id).as_bytes()));
+    let pi=crate::history::Key{client:crate::history::Client::Pi,..key.clone()};
+    assert!(!bound_resume(&mut Some(String::new()),&pi,format!("pi --session {}\r",pi.id).as_bytes()));
     for line in ["codex resume 22000000-0000-0000-0000-000000000043\r","claude --resume\r","codex resume --last\r","cd ..\rcodex resume\r","codex resume & echo hello\r"]{
         let mut first=Some(String::new());
         assert!(!bound_resume(&mut first,&key,line.as_bytes()));
