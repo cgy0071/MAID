@@ -1244,6 +1244,8 @@ impl Hub{
  match op{
  #[cfg(test)]
  "upgrade-blockers" if std::env::var_os("MAID_OLD_PROTOCOL_FIXTURE").is_some()=>bail!("Unknown host operation"),
+ "upgrade-identities"=>Ok(json!(self.entries.iter().filter_map(|(id,e)|
+    e.history.as_ref().map(|k|(id,&k.id))).collect::<BTreeMap<_,_>>())),
  "staged-windows"=>{self.stage_clean_exits()?;Ok(json!(self.staged))}
  "upgrade-blockers"=>Ok(serde_json::to_value(self.upgrade_blockers()?)?),
  "check-target"=>{self.check_target(v["build"].as_str().context("Missing replacement build")?,v["version"].as_str(),conn)?;Ok(Value::Null)}
@@ -1568,11 +1570,11 @@ fn installed_shell_prefers_launcher_and_portable_stays_local() -> Result<()> {
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
-pub struct Host{ pipe:Mutex<Option<pipe::Client>>, connected:Arc<AtomicBool>, pub(crate) durable_stage:bool, pub(crate) version:String, pub(crate) skew:bool, target_check:bool, legacy_protocol:bool, upgrade_protocol:bool, pub(crate) view_resize:bool, pub(crate) receipt_review:bool, can_replace:bool }
+pub struct Host{ pipe:Mutex<Option<pipe::Client>>, connected:Arc<AtomicBool>, pub(crate) durable_stage:bool, pub(crate) version:String, pub(crate) skew:bool, identity_check:bool, target_check:bool, legacy_protocol:bool, upgrade_protocol:bool, pub(crate) view_resize:bool, pub(crate) receipt_review:bool, can_replace:bool }
 const SKEW_NOTE:&str="Update ready. The previous host can switch only after conversations, input leases, and unfinished tasks are clear.";
 impl Host { pub fn warning(&self)->Option<&'static str>{self.skew.then_some(if self.can_replace {SKEW_NOTE} else {"This frontend is older than the background host. Reopen MAID with the current installation."})} }
 impl Host{
- #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{durable_stage:false,version:String::new(),skew:false,target_check:false,legacy_protocol:false,upgrade_protocol:false,view_resize:true,receipt_review:true,can_replace:true,pipe:Mutex::new(None),connected:Arc::new(AtomicBool::new(false))}}
+ #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{durable_stage:false,version:String::new(),skew:false,identity_check:false,target_check:false,legacy_protocol:false,upgrade_protocol:false,view_resize:true,receipt_review:true,can_replace:true,pipe:Mutex::new(None),connected:Arc::new(AtomicBool::new(false))}}
  // The pipe identifies the state directory, not protocol compatibility.
  pub(crate) fn negotiated_existing(state:&Path)->Result<Self>{Self::negotiated(pipe::Client::open(&pipe::name(state)?)?)}
  pub(crate) fn prepare_upgrade(state:&Path)->Result<()>{
@@ -1597,10 +1599,11 @@ impl Host{
     Ok(())
  }
  fn negotiated(client:pipe::Client)->Result<Self>{
-    let mut host=Self{durable_stage:false,version:String::new(),skew:false,target_check:false,legacy_protocol:false,upgrade_protocol:false,view_resize:false,receipt_review:false,can_replace:true,pipe:Mutex::new(Some(client)),connected:Arc::new(AtomicBool::new(true))};
+    let mut host=Self{durable_stage:false,version:String::new(),skew:false,identity_check:false,target_check:false,legacy_protocol:false,upgrade_protocol:false,view_resize:false,receipt_review:false,can_replace:true,pipe:Mutex::new(Some(client)),connected:Arc::new(AtomicBool::new(true))};
     let hello=host.rpc(json!({"op":"hello","protocol":1})).context("Session host handshake failed")?;
     ensure!(hello["service"]=="maid.sessions" && hello["protocol"]==1 && hello["ready"]==true,
         "Incompatible session host; existing conversations were left open");
+    host.identity_check=hello["identity_check"]==true;
     host.target_check=hello["target_check"]==true;
     host.durable_stage=hello["durable_stage"]==true;
     host.version=hello["version"].as_str().unwrap_or("unknown").to_owned();
@@ -1724,6 +1727,10 @@ impl Host{
     self.rpc(json!({"op":"project-skill","root":root,"window":id,"set":set}))
  }
  pub fn list(&self)->Result<Vec<Info>>{Ok(serde_json::from_value(self.rpc(json!({"op":"list"}))?)?)}
+ pub(crate) fn upgrade_identities(&self)->Result<Option<BTreeMap<String,String>>>{
+    if !self.identity_check {return Ok(None)}
+    Ok(Some(serde_json::from_value(self.rpc(json!({"op":"upgrade-identities"}))?)?))
+ }
  pub(crate) fn staged_windows(&self)->Result<Vec<String>>{
     Ok(serde_json::from_value(self.rpc(json!({"op":"staged-windows"}))?)?)
  }
@@ -1952,7 +1959,13 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  if v["op"]=="hello" {
     negotiated=v["protocol"]==1;
     let reply=if negotiated{
-        let hello=json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true,"build":reported_build(),"version":reported_version(),"host_build":reported_host_build(),"upgrade_resume":1,"durable_stage":true,"target_check":true,"view_resize":true,"receipt_review":true}});
+        let hello=json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true,"build":reported_build(),"version":reported_version(),"host_build":reported_host_build(),"upgrade_resume":1,"durable_stage":true,"identity_check":true,"target_check":true,"view_resize":true,"receipt_review":true}});
+        #[cfg(test)]
+        let hello=if std::env::var_os("MAID_NO_IDENTITY_FIXTURE").is_some(){
+            let mut legacy=hello;
+            legacy["ok"].as_object_mut().unwrap().remove("identity_check");
+            legacy
+        }else{hello};
         #[cfg(test)]
         let hello=if std::env::var_os("MAID_OLD_PROTOCOL_FIXTURE").is_some(){
             let mut legacy=hello;

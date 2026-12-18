@@ -332,6 +332,32 @@ fn expected_windows(host:&Host, plan:&[(Info,u64)])->Result<Vec<Info>> {
     Ok(expected)
 }
 
+fn verify_binding(id:&str,before:&std::collections::BTreeMap<String,String>,
+                  after:&std::collections::BTreeMap<String,String>)->Result<()> {
+    let saved=before.get(id).filter(|s|!s.is_empty()).context("Missing saved conversation identity")?;
+    ensure!(after.get(id)==Some(saved),"Saved conversation identity changed");
+    Ok(())
+}
+
+// Older hosts have no identity RPC. Read only their committed handoff, before
+// the replacement consumes it. Never create a database or replay a record.
+fn handoff_bindings(state:&Path, expected:&[Info])->Result<std::collections::BTreeMap<String,String>> {
+    let db=rusqlite::Connection::open_with_flags(state.join("window-tasks.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
+    let mut bindings=std::collections::BTreeMap::new();
+    for (id,record) in crate::upgrade::pending(&db,env!("MAID_HOST_BUILD"))? {
+        let Some(w)=expected.iter().find(|w|w.id==id) else {continue};
+        let cp:crate::upgrade::Checkpoint=serde_json::from_str(&record)?;
+        cp.validate_identity(&id)?;
+        ensure!(cp.info.cwd==w.cwd && cp.info.kind==w.kind && cp.info.secretary==w.secretary,
+            "Saved window changed: {}",w.name);
+        bindings.insert(id,cp.key.id);
+    }
+    ensure!(bindings.len()==expected.len(),"Incomplete saved window list");
+    Ok(bindings)
+}
+
 fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Result<()> {
     let host=match Host::negotiated_existing(state) {
         Ok(h)=>h,
@@ -348,6 +374,12 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
     if check { println!("Check only. No input sent.");return Ok(()) }
     ensure!(std::env::var_os("MAID_REPLY_STATE").is_none(),"Run from a terminal outside MAID.");
     let expected=expected_windows(&host,&plan)?;
+    let mut before=host.upgrade_identities()?;
+    if let Some(map)=&before {
+        for w in &expected {
+            ensure!(map.get(&w.id).is_some_and(|s|!s.is_empty()),"Missing saved identity for {}",w.name);
+        }
+    }
     drain(&host,&plan)?;
     let until=Instant::now()+Duration::from_secs(8);
     let next=loop {
@@ -358,7 +390,14 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
         });
         let rows=match attempt {
             Ok(Some(rows))=>rows,
-            Ok(None)=>break start(state)?,
+            Ok(None)=>{
+                if before.is_none() && !expected.is_empty() {
+                    // Another frontend may already have consumed the handoff.
+                    // Always restart; report unavailable verification below.
+                    before=handoff_bindings(state,&expected).ok();
+                }
+                break start(state)?
+            }
             Err(e) if Host::connection_closed(&e)=>{
                 // A concurrent frontend may be starting the replacement. Never replay input.
                 break wait_for_replacement(||Host::negotiated_existing(state))?
@@ -377,9 +416,19 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
     ensure!(!next.skew,"Another host started. Check maid --diagnose.");
     let mut rows=next.list()?;
     label_windows(&mut rows,false);
+    let after=next.upgrade_identities()?;
     for w in &expected {
-        rows.iter().find(|v|v.id==w.id && v.alive && v.cwd==w.cwd && v.kind==w.kind)
+        rows.iter().find(|v|v.id==w.id && v.alive && v.cwd==w.cwd && v.kind==w.kind && v.secretary==w.secretary)
             .with_context(||format!("Check Resume for {}",w.name))?;
+        if let Some(map)=&before {
+            verify_binding(&w.id,map,after.as_ref().context("Replacement cannot verify saved identities")?)
+                .with_context(||format!("Check Resume for {}",w.name))?;
+        }
+    }
+    if !expected.is_empty() && before.is_none() {
+        println!("Saved chat IDs could not be compared. Verify reopened chats in MAID.");
+    } else if !expected.is_empty() {
+        println!("Verified {} saved chat bindings.",expected.len());
     }
     ensure!(!next.upgrade_recovery()?,"Check saved conversations in Resume");
     let extra:Vec<_>=rows.iter().filter(|v|v.alive && !expected.iter().any(|w|w.id==v.id)).collect();
@@ -408,6 +457,16 @@ fn wait_for_replacement(mut connect:impl FnMut()->Result<Host>)->Result<Host>{
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn same_project_windows_cannot_exchange_saved_chats() {
+        use std::collections::BTreeMap;
+        let original=BTreeMap::from([("a".into(),"one".into()),("b".into(),"two".into())]);
+        let swapped=BTreeMap::from([("b".into(),"one".into()),("a".into(),"two".into())]);
+        assert!(verify_binding("a",&original,&original).is_ok());
+        assert!(verify_binding("a",&original,&swapped).is_err());
+        assert!(verify_binding("b",&original,&BTreeMap::new()).is_err());
+        assert!(verify_binding("missing",&original,&original).is_err());
+    }
     #[test]
     fn concurrent_restart_survives_a_pipe_gap()->Result<()> {
         let mut attempts=0;
@@ -461,6 +520,7 @@ mod tests {
             cmd.args(["--exact","host::tests::serve_fixture","--nocapture"])
                 .env("MAID_TEST_PIPE_STATE",&state).env("CODEX_HOME",&home).env("MAID_TEST_AUTO_QUIT","1");
             if old{cmd.env("MAID_LEGACY_FIXTURE","1");}
+            if old && stage {cmd.env("MAID_NO_IDENTITY_FIXTURE","1");}
             let guard=Guard(cmd.spawn()?);
             for _ in 0..150{
                 if let Ok(h)=Host::negotiated_existing(&state){return Ok((guard,h))}
@@ -508,6 +568,8 @@ mod tests {
             let key=crate::history::Key{client:crate::history::Client::Codex,id,log:Some(Path::new("2026/12/10").join(file))};
             ids.push(writer.resume(&base,&key,24,80)?.id);
         }
+        let original=writer.list()?;
+        assert_eq!(writer.upgrade_identities()?.is_none(),stage);
         let unbound=writer.create(&base,"codex",false,24,80)?;
         let blockers=writer.upgrade_blockers()?;
         assert_eq!(blockers.get(&unbound.id),Some(&UpgradeBlocker::NoBoundHistory));
@@ -576,6 +638,10 @@ mod tests {
         let mut current=None;
         switch(&state,false,|_|{
             assert!(old.0.wait()?.success());
+            let pending=handoff_bindings(&state,&original)?;
+            for (n,id) in ids.iter().enumerate(){
+                assert_eq!(pending[id],format!("22000000-0000-0000-0000-{:012}",n+1));
+            }
             let (guard,h)=launch(false)?;
             current=Some(guard);
             Ok(h)
