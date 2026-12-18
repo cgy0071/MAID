@@ -1052,6 +1052,19 @@ mod tests {
     struct Fixture { base: PathBuf, roots: Roots, project: PathBuf, other: PathBuf }
 
     #[test]
+    #[ignore="requires an exited local DSH conversation; read-only recovery preflight"]
+    fn exited_dsh_history_can_be_recovered() -> Result<()> {
+        let dir=PathBuf::from(std::env::var("MAID_TEST_PROJECT")?);
+        let id=std::env::var("MAID_TEST_DSH_ID")?;
+        let rows=catalog(&dir,&["dsh".into()])?.rows;
+        let mut matches=rows.iter().filter(|r|r.key.client==Client::Dsh && r.key.id==id);
+        let row=matches.next().context("Exited DSH history missing")?;
+        ensure!(matches.next().is_none(),"Ambiguous DSH history");
+        ensure!(matches!(row.availability,Availability::Ready),"DSH history not ready");
+        validate(&row.key,&dir)
+    }
+
+    #[test]
     #[ignore="requires a mounted local DSH test conversation"]
     fn mounted_dsh_history_is_visible_but_busy() -> Result<()> {
         let dir=PathBuf::from(std::env::var("MAID_TEST_PROJECT")?);
