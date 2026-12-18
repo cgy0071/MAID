@@ -840,8 +840,22 @@ fn receipt_paths_are_quoted_for_the_target_shell() {
 impl Entry {
  #[cfg(windows)]
  fn bind_saved_client(&mut self) -> Result<()> {
-    if self.history.is_some() || !self.session.alive(){return Ok(())}
+    if !self.session.alive(){return Ok(())}
     let project=Path::new(&self.info.cwd);
+    // DSH can switch chats without replacing its process. Never retain a stale
+    // resume target when an interrupt arrives during a switch.
+    if self.info.kind=="dsh" {
+        let key=crate::history::discover_dsh(project,&self.session);
+        if key.as_ref().is_ok_and(|k|self.history.as_ref().is_some_and(|old|
+            old.client==k.client && old.id==k.id && old.log==k.log)) {return Ok(())}
+        self.history=None;
+        self.resume_claim=None;
+        let key=key?;
+        self.resume_claim=Some(pipe::ResumeClaim::acquire(&key,&crate::history::resume_root(&key)?)?);
+        self.history=Some(key);
+        return Ok(())
+    }
+    if self.history.is_some(){return Ok(())}
     let key=match self.info.kind.as_str(){
         "codex"=>crate::history::discover_codex(project,&self.session)?,
         "grok"=>crate::history::grok_saved(project,self.grok_id.as_deref().context("Missing Grok launch ID")?)?,
@@ -874,7 +888,7 @@ impl Hub{
  fn track_upgrade(&mut self,build:&str,version:Option<&str>,conn:u64)->Result<()> {
     self.check_target(build,version,conn)?;
     #[cfg(windows)]
-    for entry in self.entries.values_mut(){
+    for entry in self.entries.values_mut().filter(|e|e.info.kind!="dsh"){
         if let Err(err)=entry.bind_saved_client(){
             ensure!(entry.writer.is_none(),"{} cannot be safely reopened: {err}",entry.info.name);
         }
@@ -891,7 +905,7 @@ impl Hub{
         self.upgrade_version=version.filter(|v|crate::update::release_order(v).is_some()).map(str::to_owned);
     }
     tracked.extend(self.entries.iter().filter_map(|(id, entry)| {
-        (entry.history.is_some() && entry.session.alive()).then(|| id.clone())
+        (entry.info.kind!="dsh" && entry.history.is_some() && entry.session.alive()).then(|| id.clone())
     }));
     Ok(())
  }
@@ -1419,6 +1433,11 @@ impl Hub{
      key.client.args(&key.id)?;
      if let Some(existing)=self.entries.values().find(|e|e.session.alive() && !e.info.kind.starts_with("recovery-") && e.history.as_ref().is_some_and(|h|h.client==key.client && h.id==key.id)){
          ensure!(Path::new(&existing.info.cwd)==cwd,"Conversation is already open in another project");
+         #[cfg(windows)]
+         if key.client==crate::history::Client::Dsh {
+             let mounted=crate::history::discover_dsh(&cwd,&existing.session)?;
+             ensure!(mounted.id==key.id,"DSH changed conversations. Refresh History.");
+         }
          return Ok(json!(getinfo(existing)));
      }
      self.release_exited_resume_claims();

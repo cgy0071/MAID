@@ -357,18 +357,51 @@ fn scan_agy(roots: &Roots, project: &Path, id: Option<&str>) -> Result<Vec<Row>>
     Ok(rows)
 }
 
-fn dsh_mounts(roots: &Roots) -> std::io::Result<HashSet<String>> {
+#[derive(Deserialize)]
+struct DshOwner {
+    pid: u32,
+    #[serde(rename="startedAt")] started: u64,
+    #[serde(rename="sessionIds")] ids: Vec<String>,
+}
+
+fn dsh_owners(roots: &Roots) -> std::io::Result<Vec<DshOwner>> {
     #[derive(Deserialize)]
-    struct Mounts { version: u32, owners: Vec<Owner> }
-    #[derive(Deserialize)]
-    struct Owner { #[serde(rename="sessionIds")] ids: Vec<String> }
+    struct Mounts { version: u32, owners: Vec<DshOwner> }
     let file = File::open(roots.home.join(".dsh-tui/session-mounts.json"))?;
     if file.metadata()?.len()>1024*1024 {return Err(std::io::Error::other("DSH mounts too large"));}
     let mounts: Mounts = serde_json::from_reader(file.take(1024 * 1024))?;
     if mounts.version != 1 || mounts.owners.iter().flat_map(|o| &o.ids).any(|id| !uuid(id)) {
         return Err(std::io::Error::other("Unverified DSH mounts"));
     }
-    Ok(mounts.owners.into_iter().flat_map(|o| o.ids).map(|id| id.to_ascii_lowercase()).collect())
+    Ok(mounts.owners)
+}
+
+fn dsh_mounts(roots: &Roots) -> std::io::Result<HashSet<String>> {
+    Ok(dsh_owners(roots)?.into_iter().flat_map(|o| o.ids).map(|id| id.to_ascii_lowercase()).collect())
+}
+
+#[cfg(any(test,windows))]
+fn discover_dsh_in(roots:&Roots, project:&Path, owns:impl Fn(u32)->bool)->Result<Key>{
+    let mounted = || -> Result<(u32,u64,String)> {
+        let owners=dsh_owners(roots)?;
+        let mut local=owners.iter().filter(|o|owns(o.pid));
+        let owner=local.next().context("No mounted DSH session in this window")?;
+        ensure!(local.next().is_none() && owner.ids.len()==1, "Ambiguous DSH session");
+        let id=owner.ids[0].to_ascii_lowercase();
+        ensure!(owners.iter().flat_map(|o| &o.ids).filter(|s|s.eq_ignore_ascii_case(&id)).count()==1,
+                "DSH session mounted elsewhere");
+        Ok((owner.pid,owner.started,id))
+    };
+    let first=mounted()?;
+    let row=scan_dsh(roots,&project.canonicalize()?,Some(&first.2))?.pop()
+        .context("No verified DSH history in this project")?;
+    ensure!(first==mounted()?,"DSH session changed while checking history");
+    Ok(row.key)
+}
+
+#[cfg(windows)]
+pub(crate) fn discover_dsh(project:&Path,session:&crate::session::Session)->Result<Key>{
+    discover_dsh_in(&Roots::current()?,project,|pid|session.owns_pid(pid))
 }
 
 fn dsh_header(path: &Path) -> Result<Value> {
@@ -935,6 +968,11 @@ mod tests {
         let dir=PathBuf::from(std::env::var("MAID_TEST_PROJECT")?);
         let id=std::env::var("MAID_TEST_DSH_ID")?;
         let rows=catalog(&dir,&["dsh".into()])?.rows;
+        if let Ok(value)=std::env::var("MAID_TEST_DSH_PID"){
+            let expected=value.parse::<u32>()?;
+            ensure!(discover_dsh_in(&Roots::current()?,&dir,|pid|pid==expected)?.id==id,
+                "Mounted DSH identity mismatch");
+        }
         let row=rows.iter().find(|r|r.key.id==id).context("Mounted DSH history missing")?;
         assert!(matches!(row.availability,Availability::ClientLock|Availability::InMaid));
         verify_saved_identity(&row.key,&dir)?;
@@ -965,8 +1003,27 @@ mod tests {
         assert_eq!(row.key.client.args(&row.key.id)?,["--resume",OLD]);
         let mounts=f.base.join(".dsh-tui/session-mounts.json");
         fs::create_dir_all(mounts.parent().unwrap())?;
-        fs::write(&mounts,json!({"version":1,"owners":[{"sessionIds":[OLD]}]}).to_string())?;
+        fs::write(&mounts,json!({"version":1,"owners":[{"pid":42,"startedAt":1,"sessionIds":[OLD]}]}).to_string())?;
         assert!(validate_in(&f.roots,&row.key,&f.project).is_err());
+        assert_eq!(discover_dsh_in(&f.roots,&f.project,|pid|pid==42)?.id,OLD);
+        assert!(discover_dsh_in(&f.roots,&f.project,|pid|pid==43).is_err());
+        assert!(discover_dsh_in(&f.roots,&f.other,|_|true).is_err());
+        let swapped=std::cell::Cell::new(false);
+        let result=discover_dsh_in(&f.roots,&f.project,|_|{
+            if !swapped.replace(true) {
+                fs::write(&mounts,json!({"version":1,"owners":[{"pid":42,"startedAt":1,"sessionIds":[NEW]}]}).to_string()).unwrap();
+            }
+            true
+        });
+        assert!(result.unwrap_err().to_string().contains("changed while checking"));
+        fs::write(&mounts,json!({"version":1,"owners":[
+            {"pid":42,"startedAt":1,"sessionIds":[OLD]},
+            {"pid":43,"startedAt":2,"sessionIds":[OLD]}]}).to_string())?;
+        assert!(discover_dsh_in(&f.roots,&f.project,|pid|pid==42).is_err());
+        for ids in [vec![OLD,NEW],vec![NEW]] {
+            fs::write(&mounts,json!({"version":1,"owners":[{"pid":42,"startedAt":1,"sessionIds":ids}]}).to_string())?;
+            assert!(discover_dsh_in(&f.roots,&f.project,|_|true).is_err());
+        }
         fs::write(&mounts,"broken")?;
         assert!(validate_in(&f.roots,&row.key,&f.project).is_err());
         fs::write(&mounts,r#"{"version":1,"owners":[]}"#)?;
