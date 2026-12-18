@@ -2213,6 +2213,32 @@ mod pipe{
 #[cfg(all(test,windows))]
 mod tests {
  #[test]
+ #[ignore="read-only post-upgrade audit; requires explicit index, role snapshot and expected live count"]
+ fn restored_host_has_distinct_bindings_and_preserved_roles() -> Result<()> {
+    let index=std::path::PathBuf::from(std::env::var("MAID_TEST_INDEX")?);
+    let snapshot=std::path::PathBuf::from(std::env::var("MAID_TEST_ROLE_SNAPSHOT")?);
+    let expected=std::env::var("MAID_TEST_LIVE_COUNT")?.parse::<usize>()?;
+    ensure!(expected>0,"Expected a nonempty restored workspace");
+    let state=crate::startup::installed_host_state(&index)?;
+    let host=Host::negotiated_existing(&state)?;
+    let before=crate::ledger::role_labels(&snapshot)?;
+    let now=crate::ledger::role_labels(&state.parent().context("No state root")?.join("roles.sqlite3"))?;
+    let rows=host.list()?;
+    let bindings=host.upgrade_identities()?.context("Missing identity support")?;
+    let mut seen=std::collections::HashSet::new();
+    let mut named=0;
+    for row in rows.iter().filter(|r|r.alive) {
+        let id=bindings.get(&row.id).filter(|s|!s.is_empty()).context("Unbound live client")?;
+        ensure!(seen.insert((&row.kind,id)),"Duplicate client binding");
+        ensure!(before.get(&row.id)==now.get(&row.id),"Role differs from pre-upgrade snapshot");
+        if now.get(&row.id).is_some_and(|s|!s.trim().is_empty()){named+=1;}
+    }
+    ensure!(seen.len()==expected,"Unexpected live count");
+    println!("Distinct saved bindings: {}; unchanged named roles: {named}",seen.len());
+    Ok(())
+ }
+
+ #[test]
  fn old_plan_guidance_is_read_only_and_requires_an_installed_build() -> Result<()> {
     let root=std::env::temp_dir().join(format!("maid-owner's-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
     let old="Release input or finish upgrading to 0.12.0-rc.15 before switching targets.";
