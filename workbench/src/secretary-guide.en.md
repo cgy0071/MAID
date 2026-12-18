@@ -49,6 +49,10 @@ Verified saved chat bindings means the host matched each planned window to its s
 
 Pi 1.6: when Ctrl+C or Ctrl+D exits a saved conversation into a recovery shell, select Restart after closing other writers. Confirm the prompt. New chat keeps role fields but does not restore messages. After /new, check History for the new chat before exiting. If a previous upgrade is pending, check all Wait rows with maid --upgrade-host --check. Finish any partially completed switch with its original version.
 
+DSH 0.19: finish account setup or check /provider and /auth before granting delivery. For Pi with no models, check /login. Check queued messages before retrying. Do not resend an existing task. If DSH reports a busy chat, close the original writer and refresh History with R. MAID ignores confirmed dead Windows owners without editing the mount file. Do not remove the file manually.
+
+To restart DSH outside an upgrade, save your work and clear the idle input. Press Ctrl+D and follow the exit confirmation. Use Restart in the recovery shell. During an upgrade, exit may leave the client stopped to allow the switch. Windows already reserved for migration cannot restart until it finishes.
+
 DSH v4 / Pi v3: Ctrl+] releases input only. Before switching hosts, save work, check History (A), then exit inside the client. Run maid --upgrade-host --check. Reopen from History after switching. For Pi 1.6.0, close other writers and use Shift+Enter because external locks cannot be verified. DSH requires a free mount.
 
 1. Run `where.exe maid` and `maid --diagnose` in PowerShell. Check the executable, project index, host warning and live session count. Two builds can share a version number. Closing the workbench can leave sessions running in the background.

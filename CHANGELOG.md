@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.12.0-rc.14 - Preview
+
+- Ignore stale DSH mounts only when the owning Windows process has exited. Recognize the compact editor and keep drafts protected.
+- Hold delivery during DSH onboarding and missing-provider errors or when Pi reports no models.
+- Allow an unreserved recovery shell to restart during a pending upgrade. Release the exited window's own claim before checking other hosts.
+- Pi and DSH still require manual exit for host replacement.
+
 ## v0.12.0-rc.13 - Preview
 
 - Pi 1.6: follow native session changes, reject stale history after /new, and confirm before restarting a saved chat from a recovery shell.

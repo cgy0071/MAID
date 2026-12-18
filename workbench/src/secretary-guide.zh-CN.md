@@ -49,6 +49,10 @@ MAID 启动 Codex、Claude Code、AGY 或 DSH 时自动提供 maid_receipts MCP 
 
 Pi 1.6：若 Ctrl+C 或 Ctrl+D 退出已保存的对话并进入恢复 Shell，先关闭同一对话的其他写入窗口，再选 Restart 并确认。New chat 只保留角色字段，不恢复消息。执行 /new 后请先在历史中核实新对话再退出。若旧升级计划尚未完成，用 maid --upgrade-host --check 查看所有 Wait 行。若已部分迁移，请先用原目标版本完成切换。
 
+DSH 0.19：先完成账号配置，或用 /provider、/auth 检查模型服务，再允许接收。Pi 提示无可用模型时检查 /login。重试前先查队列，不要重复派发。若 DSH 提示占用，先关闭原写入窗口，再在历史页按 R 刷新。MAID 会忽略已确认退出的 Windows 进程，不修改挂载文件。不要手动删除该文件。
+
+平时重启 DSH：先保存工作，确认客户端空闲、输入框没有草稿，按 Ctrl+D 并按提示确认退出。在恢复 Shell 中选 Restart。升级期间退出后可能保持停止状态，以便切换宿主。已预留迁移的窗口须等切换完成后再重启。
+
 DSH v4 / Pi v3：Ctrl+] 仅释放输入权。升级前保存工作，按 A 核对历史，再从客户端内部退出。用 maid --upgrade-host --check 复查，切换后从历史恢复。Pi 1.6.0 无法核实外部写锁，请先关闭其他写入窗口，再按 Shift+Enter 恢复。DSH 需先解除原挂载。
 
 1. 在 PowerShell 运行 `where.exe maid` 和 `maid --diagnose`，核对实际程序、项目索引、宿主提示和活跃会话数。同一版本号也可能对应不同构建。关掉工作台后，后台会话仍可运行。
