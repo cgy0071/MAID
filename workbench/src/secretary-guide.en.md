@@ -4,6 +4,8 @@ The secretary coordinates work across projects, checks status and reports decisi
 
 The pinned secretary can message live Codex, AGY and Claude Code windows across projects. Verify contacts and check delivery with lookup using the original key. Messages grant no workflow authority.
 
+If AGY shows an error above its editor or might contain a draft, open that conversation, save your input and resolve the prompt. Release typing with Ctrl+] and rerun the check. Unknown does not mean idle.
+
 ### Connecting to MAID
 
 MAID supplies the maid_receipts MCP server when launching Codex, Claude Code, AGY or DSH. AGY uses a temporary directory for each session. Claude Code receives a launch option. Complete the client's trust prompts and check /mcp in AGY or Claude Code. Ask the agent to call window_context to verify the project, role and enabled skills. Only use capabilities returned for that window.

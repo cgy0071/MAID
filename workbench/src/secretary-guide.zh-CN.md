@@ -23,6 +23,8 @@ Ctrl+C 交给客户端处理。如果客户端退出，原窗口打开项目 She
 
 置顶秘书可跨项目联系在线 Codex、AGY 和 Claude Code 窗口。用 contacts 核对目标，用原键 lookup 查询投递结果。普通消息不授予工作流权限。
 
+AGY 输入框上方如有报错，请先保存草稿并处理提示，按 Ctrl+] 释放输入权后重新预检。Unknown 不代表空闲。
+
 ### 连接 MAID
 
 MAID 启动 Codex、Claude Code、AGY 或 DSH 时自动提供 maid_receipts MCP 服务。AGY 每个会话使用独立临时目录，Claude Code 通过启动参数加载。按客户端提示完成信任确认后，可在 AGY 或 Claude Code 中用 /mcp 检查连接。请让助手调用 window_context 核对项目、角色和启用的技能，按当前窗口返回的能力范围操作。

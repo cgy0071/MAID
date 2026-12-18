@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.12.0-rc.10 - Preview
+
+- Explain uncertain AGY editor states during diagnostics and host checks without printing drafts or treating an unverified prompt as idle.
+
 ## v0.12.0-rc.9 - Preview
 
 - Check the planned host target before switching. Hosts running rc.9 or later can advance an untouched plan to a newer version. Complete earlier upgrades first on older hosts.
