@@ -177,7 +177,7 @@ pub(crate) enum UpgradeBlocker {
 
 impl UpgradeBlocker {
     pub(crate) fn for_client(self,kind:&str)->&'static str {
-        if self==Self::InputHeld && crate::adapters::find(kind).is_some_and(|a|a.resume.is_none()) {
+        if self==Self::InputHeld && (kind=="dsh" || crate::adapters::find(kind).is_some_and(|a|a.resume.is_none())) {
             return "Input in use. No auto-resume: save work and exit inside the client.";
         }
         self.message()
@@ -1072,7 +1072,7 @@ impl Hub{
             Some(UnfinishedTask)
         } else if !entry.session.alive() {
             (!entry.session.tree_exited()).then_some(ChildStillRunning)
-        } else if !crate::adapters::find(&entry.info.kind).is_some_and(|a|a.resume.is_some()) {
+        } else if entry.info.kind=="dsh" || !crate::adapters::find(&entry.info.kind).is_some_and(|a|a.resume.is_some()) {
             Some(UnsupportedClient)
         } else if entry.history.is_none() {
             #[cfg(windows)]
@@ -1422,7 +1422,7 @@ impl Hub{
          return Ok(json!(getinfo(existing)));
      }
      self.release_exited_resume_claims();
-     if v["manual_native"]==true {
+     if v["manual_native"]==true && key.client!=crate::history::Client::Dsh {
          // The client arbitrates external occupancy. MAID still claims the exact ID at launch.
          crate::history::verify_saved_identity(key,&cwd)?;
      } else {

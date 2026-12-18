@@ -17,15 +17,15 @@ const LOG_PREFIX: u64 = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Client { Codex, Claude, Agy, Grok }
+pub enum Client { Codex, Claude, Agy, Grok, Dsh }
 
 impl Client {
     pub fn kind(self) -> &'static str {
-        match self { Self::Codex => "codex", Self::Claude => "claude", Self::Grok => "grok", Self::Agy => "agy" }
+        match self { Self::Codex => "codex", Self::Claude => "claude", Self::Dsh => "dsh", Self::Grok => "grok", Self::Agy => "agy" }
     }
 
     pub fn label(self) -> &'static str {
-        match self { Self::Codex => "Codex", Self::Claude => "Claude", Self::Grok => "Grok", Self::Agy => "Antigravity" }
+        match self { Self::Codex => "Codex", Self::Claude => "Claude", Self::Dsh => "DSH", Self::Grok => "Grok", Self::Agy => "Antigravity" }
     }
 
     pub fn args(self, id: &str) -> Result<[&str; 2]> {
@@ -59,7 +59,7 @@ pub struct Catalog {
     pub unavailable: Vec<&'static str>,
 }
 
-struct Roots { grok: PathBuf, codex: PathBuf, claude: PathBuf, agy: PathBuf }
+struct Roots { dsh:PathBuf, home:PathBuf, grok: PathBuf, codex: PathBuf, claude: PathBuf, agy: PathBuf }
 
 impl Roots {
     fn current() -> Result<Self> {
@@ -67,7 +67,7 @@ impl Roots {
             .map(PathBuf::from).filter(|p| p.is_absolute()).context("Cannot locate local client history")?;
         let configured = |var, default: &str| std::env::var_os(var).map(PathBuf::from)
             .filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(default));
-        Ok(Self { grok: configured("GROK_HOME",".grok"), codex: configured("CODEX_HOME", ".codex"), claude: configured("CLAUDE_CONFIG_DIR", ".claude"),
+        Ok(Self { dsh:configured("DSH_HOME",".dsh"), home:home.clone(), grok: configured("GROK_HOME",".grok"), codex: configured("CODEX_HOME", ".codex"), claude: configured("CLAUDE_CONFIG_DIR", ".claude"),
             agy: home.join(".gemini/antigravity-cli") })
     }
 
@@ -75,6 +75,7 @@ impl Roots {
         match client {
             Client::Codex => Some(self.codex.join("sessions")),
             Client::Claude => Some(self.claude.join("projects")),
+            Client::Dsh => Some(self.dsh.join("sessions")),
             Client::Grok => Some(self.grok.join("sessions")),
             Client::Agy => None,
         }
@@ -169,7 +170,7 @@ fn files_at(root: &Path, levels: usize) -> Result<Vec<(PathBuf, u64)>> {
 
 #[cfg(all(test, windows))]
 pub(crate) fn test_codex_key(home:&Path,project:&Path,excluded:&str)->Result<Key>{
-    let roots=Roots{grok:home.into(),codex:home.into(),claude:home.into(),agy:home.into()};
+    let roots=Roots{dsh:home.join(".dsh"),home:home.into(),grok:home.into(),codex:home.into(),claude:home.into(),agy:home.into()};
     let keys=files_at(&home.join("sessions"),4)?.into_iter()
         .filter_map(|(path,_)|log_key(Client::Codex,&path))
         .filter(|k|k.id!=excluded && verify_identity_in(&roots,k,project).is_ok()).collect::<Vec<_>>();
@@ -191,7 +192,7 @@ fn log_key(client: Client, log: &Path) -> Option<Key> {
             thread.get(thread.len().checked_sub(36)?..)?
         },
         Client::Claude => stem,
-        Client::Grok | Client::Agy => return None,
+        Client::Dsh | Client::Grok | Client::Agy => return None,
     };
     uuid(id).then(|| Key { client, id: id.to_ascii_lowercase(), log: Some(log.to_owned()) })
 }
@@ -240,7 +241,7 @@ fn read_log(roots: &Roots, key: &Key, project: &Path) -> Option<String> {
                     }
                 }
             }
-            Client::Grok | Client::Agy => unreachable!(),
+            Client::Dsh | Client::Grok | Client::Agy => unreachable!(),
         }
         true
     }).ok()?;
@@ -353,6 +354,65 @@ fn scan_agy(roots: &Roots, project: &Path, id: Option<&str>) -> Result<Vec<Row>>
         rows.push(Row { key, role_hint, updated: row.get::<_, u64>(2).unwrap_or(0), title: title(&row.get::<_, String>(3).unwrap_or_default(), Client::Agy), availability: Availability::Ready });
         if rows.len() >= MAX_ROWS { break; }
     }
+    Ok(rows)
+}
+
+fn dsh_mounts(roots: &Roots) -> std::io::Result<HashSet<String>> {
+    #[derive(Deserialize)]
+    struct Mounts { version: u32, owners: Vec<Owner> }
+    #[derive(Deserialize)]
+    struct Owner { #[serde(rename="sessionIds")] ids: Vec<String> }
+    let file = File::open(roots.home.join(".dsh-tui/session-mounts.json"))?;
+    if file.metadata()?.len()>1024*1024 {return Err(std::io::Error::other("DSH mounts too large"));}
+    let mounts: Mounts = serde_json::from_reader(file.take(1024 * 1024))?;
+    if mounts.version != 1 || mounts.owners.iter().flat_map(|o| &o.ids).any(|id| !uuid(id)) {
+        return Err(std::io::Error::other("Unverified DSH mounts"));
+    }
+    Ok(mounts.owners.into_iter().flat_map(|o| o.ids).map(|id| id.to_ascii_lowercase()).collect())
+}
+
+fn dsh_header(path: &Path) -> Result<Value> {
+    let mut decoder = zstd::Decoder::new(File::open(path)?.take(LOG_PREFIX))?;
+    decoder.window_log_max(23)?;
+    let mut line = Vec::new();
+    BufReader::new(decoder.take(LOG_PREFIX)).read_until(b'\n', &mut line)?;
+    ensure!(line.last()==Some(&b'\n'), "Incomplete DSH metadata");
+    Ok(serde_json::from_slice(&line)?)
+}
+
+fn scan_dsh(roots: &Roots, project: &Path, wanted: Option<&str>) -> Result<Vec<Row>> {
+    let root = roots.dsh.join("sessions");
+    if !root.try_exists()? { return Ok(vec![]); }
+    let mut rows = Vec::new();
+    let mut seen = HashSet::new();
+    let mut ambiguous = HashSet::new();
+    let mut visited = 0;
+    for folder in fs::read_dir(&root)? {
+        let folder = folder?;
+        visited += 1;
+        ensure!(visited <= MAX_FILES, "DSH scan limit");
+        if !folder.file_type()?.is_dir() || !folder.path().canonicalize()?.starts_with(root.canonicalize()?) { continue; }
+        for item in fs::read_dir(folder.path())? {
+            let item = item?;
+            visited += 1;
+            ensure!(visited <= MAX_FILES, "DSH scan limit");
+            let id = item.file_name().to_string_lossy().to_ascii_lowercase();
+            if !uuid(&id) || wanted.is_some_and(|v|v!=id) || !item.file_type()?.is_dir() { continue; }
+            if !seen.insert(id.clone()) { ambiguous.insert(id); continue; }
+            let rel = PathBuf::from(folder.file_name()).join(item.file_name()).join("session.v4.jsonl.zstd");
+            let Some(path) = safe_log(&root, &rel) else {continue};
+            let Ok(meta) = dsh_header(&path) else {continue};
+            if meta["type"]!="session" || meta["version"]!=4 || meta["id"]!=id
+                || meta["delegationDepth"]!=0
+                || !meta["cwd"].as_str().is_some_and(|v|same_project(Path::new(v), project)) { continue; }
+            rows.push(Row {
+                title: format!("DSH conversation {}", &id[..8]), role_hint:None,
+                key:Key { client:Client::Dsh, id, log:Some(rel) },
+                updated:timestamp(path.metadata()?.modified()?), availability:Availability::Ready,
+            });
+        }
+    }
+    rows.retain(|r| !ambiguous.contains(&r.key.id));
     Ok(rows)
 }
 
@@ -553,6 +613,7 @@ fn discover_in(roots:&Roots,project:&Path,owns:impl Fn(u32)->bool)->Result<Key>{
 fn active(roots: &Roots, key: &Key, claude: &ClaudePresence) -> std::io::Result<bool> {
     let file = format!("{}.lock", key.id);
     match key.client {
+        Client::Dsh => dsh_mounts(roots).map(|ids|ids.contains(&key.id.to_ascii_lowercase())),
         Client::Codex => lock_held(&roots.codex.join("thread-writer-locks").join(file)),
         Client::Grok => {
             let rel=key.log.as_ref().ok_or_else(||std::io::Error::other("Missing Grok history"))?;
@@ -576,9 +637,9 @@ pub fn catalog(project: &Path, clients: &[String]) -> Result<Catalog> {
 fn scan(roots: &Roots, project: &Path, clients: &[String]) -> Result<Catalog> {
     let mut catalog = Catalog { rows: Vec::new(), unavailable: Vec::new() };
     let open_claude = if clients.iter().any(|kind|kind==Client::Claude.kind()){active_claude(roots)}else{ClaudePresence::default()};
-    for client in [Client::Codex, Client::Claude, Client::Agy, Client::Grok] {
+    for client in [Client::Codex, Client::Claude, Client::Agy, Client::Grok, Client::Dsh] {
         if !clients.iter().any(|kind| kind == client.kind()) { continue; }
-        let result = if client == Client::Grok { scan_grok(roots,project,None) } else if client == Client::Agy { scan_agy(roots, project, None) } else { scan_logs(roots, client, project) };
+        let result = if client == Client::Dsh { scan_dsh(roots,project,None) } else if client == Client::Grok { scan_grok(roots,project,None) } else if client == Client::Agy { scan_agy(roots, project, None) } else { scan_logs(roots, client, project) };
         match result {
             Ok(mut rows) => {
                 let root=roots.resume_root(client);
@@ -645,6 +706,7 @@ pub fn messages(key:&Key,project:&Path)->Result<String>{
 }
 
 fn messages_in(roots:&Roots,key:&Key,project:&Path)->Result<String>{
+    ensure!(key.client!=Client::Dsh,"DSH: use native Resume to read this conversation.");
     ensure!(key.client!=Client::Grok,"Grok: use native Resume to read this conversation.");
     ensure!(key.client!=Client::Agy,"Antigravity: use native Resume to read this conversation.");
     verify_identity_in(roots,key,project)?;
@@ -714,6 +776,7 @@ pub fn verify_saved_identity(key: &Key, project: &Path) -> Result<()> {
 fn verify_identity_in(roots: &Roots, key: &Key, project: &Path) -> Result<()> {
     key.client.args(&key.id)?;
     let matches = match key.client {
+        Client::Dsh => scan_dsh(roots,project,Some(&key.id))?.iter().any(|r|r.key.log==key.log),
         Client::Grok => scan_grok(roots,project,Some(&key.id))?.iter().any(|r|r.key.log==key.log),
         Client::Agy => key.log.is_none() && !scan_agy(roots, project, Some(&key.id))?.is_empty(),
         _ => read_log(roots, key, project).is_some(),
@@ -866,13 +929,64 @@ mod tests {
 
     struct Fixture { base: PathBuf, roots: Roots, project: PathBuf, other: PathBuf }
 
+    #[test]
+    #[ignore="requires a mounted local DSH test conversation"]
+    fn mounted_dsh_history_is_visible_but_busy() -> Result<()> {
+        let dir=PathBuf::from(std::env::var("MAID_TEST_PROJECT")?);
+        let id=std::env::var("MAID_TEST_DSH_ID")?;
+        let rows=catalog(&dir,&["dsh".into()])?.rows;
+        let row=rows.iter().find(|r|r.key.id==id).context("Mounted DSH history missing")?;
+        assert!(matches!(row.availability,Availability::ClientLock|Availability::InMaid));
+        verify_saved_identity(&row.key,&dir)?;
+        assert!(validate(&row.key,&dir).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn dsh_v4_requires_unique_top_level_project_identity() -> Result<()> {
+        let f=Fixture::new()?;
+        let root=f.base.join(".dsh/sessions");
+        let dir=root.join("a").join(OLD);
+        fs::create_dir_all(&dir)?;
+        let file=dir.join("session.v4.jsonl.zstd");
+        let save=|id:&str,cwd:&Path,depth:u32|->Result<()> {
+            let header=json!({"type":"session","version":4,"id":id,"cwd":cwd,"delegationDepth":depth});
+            let raw=format!("{header}\nprivate message");
+            fs::write(&file,zstd::encode_all(raw.as_bytes(),1)?)?;
+            Ok(())
+        };
+        for (id,cwd,depth) in [(OLD,&f.other,0),(NEW,&f.project,0),(OLD,&f.project,1)] {
+            save(id,cwd,depth)?;
+            assert!(scan_dsh(&f.roots,&f.project,None)?.is_empty());
+        }
+        save(OLD,&f.project,0)?;
+        let row=scan_dsh(&f.roots,&f.project,None)?.pop().unwrap();
+        assert!(!row.title.contains("private"));
+        assert_eq!(row.key.client.args(&row.key.id)?,["--resume",OLD]);
+        let mounts=f.base.join(".dsh-tui/session-mounts.json");
+        fs::create_dir_all(mounts.parent().unwrap())?;
+        fs::write(&mounts,json!({"version":1,"owners":[{"sessionIds":[OLD]}]}).to_string())?;
+        assert!(validate_in(&f.roots,&row.key,&f.project).is_err());
+        fs::write(&mounts,"broken")?;
+        assert!(validate_in(&f.roots,&row.key,&f.project).is_err());
+        fs::write(&mounts,r#"{"version":1,"owners":[]}"#)?;
+        validate_in(&f.roots,&row.key,&f.project)?;
+        fs::write(&file,"broken")?;
+        assert!(scan_dsh(&f.roots,&f.project,None)?.is_empty());
+        save(OLD,&f.project,0)?;
+        fs::create_dir_all(root.join("b").join(OLD))?;
+        assert!(verify_identity_in(&f.roots,&row.key,&f.project).is_err());
+
+        Ok(())
+    }
+
     impl Fixture {
         fn new() -> Result<Self> {
             static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let base = std::env::temp_dir().join(format!("maid history {} {n}", std::process::id()));
             fs::create_dir(&base)?;
-            let roots = Roots { grok:base.join("grok"), codex: base.join("codex"), claude: base.join("claude"), agy: base.join("antigravity-cli") };
+            let roots = Roots { dsh:base.join(".dsh"),home:base.clone(), grok:base.join("grok"), codex: base.join("codex"), claude: base.join("claude"), agy: base.join("antigravity-cli") };
             let project = base.join("app one");
             let other = base.join("app one copy");
             fs::create_dir(&project)?;
@@ -888,7 +1002,7 @@ mod tests {
                 Client::Claude => (PathBuf::from(format!("workspace/{id}.jsonl")),
                     vec![json!({"type":"mode","sessionId":id}),
                          json!({"type":"user","sessionId":id,"cwd":cwd,"message":{"content":[{"type":"text","text":text}]}})]),
-                Client::Grok | Client::Agy => unreachable!(),
+                Client::Dsh | Client::Grok | Client::Agy => unreachable!(),
             };
             let path = self.roots.log_root(client).unwrap().join(&relative);
             fs::create_dir_all(path.parent().unwrap())?;

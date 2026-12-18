@@ -204,7 +204,9 @@ impl Session {
             cmd=CommandBuilder::new(std::env::current_exe()?);
             cmd.args(["--exact", "session::quit_fixture", "--nocapture"]);
         } else if !kind.eq_ignore_ascii_case("shell") {
-            let (program,script)=launch_spec(kind)?;cmd = CommandBuilder::new(program);if let Some(script)=script{cmd.arg(script);}if kind=="openclaw"{cmd.arg("tui");}
+            let (program,script)=launch_spec(kind)?;cmd = CommandBuilder::new(program);if let Some(script)=script{cmd.arg(script);}
+            else if kind=="dsh" && args.contains(&"--resume"){cmd.args(["--profile","dsh-tui"]);}
+            if kind=="openclaw"{cmd.arg("tui");}
         }
         let mut agy_config=None;
         if vars.iter().any(|(k,_)|*k=="MAID_REPLY_TOKEN") {
