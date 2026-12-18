@@ -62,6 +62,47 @@ fn old_host_labels_follow_sidebar_and_disambiguate_only_duplicates() {
     assert_eq!(rows[0].id,"1");
 }
 
+// A diagnostic must never make an unrecognized prompt eligible for shutdown.
+pub(super) fn activity_reason<'a>(host:&Host, w:&'a Info)->&'a str {
+    if w.activity!="Unknown" && !w.activity.is_empty() {return &w.activity}
+    if w.kind=="agy" {
+        if let Ok(shot)=host.snapshot(&w.id,0) {
+            if let Some(reason)=agy_editor_reason(&shot) {return reason}
+        }
+    }
+    "Cannot verify idle state. Open the client and check for prompts or unsaved input."
+}
+
+fn agy_editor_reason(shot:&Snapshot)->Option<&'static str>{
+    let (row,col)=shot.cursor_position?;
+    if shot.hide_cursor || shot.scroll!=0 || row==0 || row>=shot.rows || col<=2 || col>=shot.cols {return None}
+    let mut parser=vt100::Parser::new(shot.rows,shot.cols,0);
+    parser.process(&shot.data);
+    let lines:Vec<_>=parser.screen().rows(0,shot.cols).collect();
+    let i=usize::from(row);
+    let rule=|line:&str|line.trim().chars().count()>=8 && line.trim().chars().all(|c|c=='\u{2500}');
+    if !rule(&lines[i-1]) || !lines[i].trim_start().starts_with("> ") {return None}
+    if lines[..i-1].iter().rev().find(|line|!line.trim().is_empty())
+        .is_some_and(|line|line.trim_start().starts_with("Error")) {
+        return Some("Check the AGY error above the editor and save any draft before retrying.")
+    }
+    Some("AGY editor may contain a draft. Check and save it before retrying.")
+}
+
+#[test]
+fn agy_upgrade_diagnostics_preserve_unknown_editor_and_hide_content(){
+    let mut shot=Snapshot{data:"Error: private details\r\n----------------\r\n> draft".replace('-', "\u{2500}").into_bytes(),
+        rows:6,cols:40,scroll:0,generation:0,cursor_position:Some((2,7)),hide_cursor:false,
+        alternate_screen:false,mouse_mode:false,max_scroll:None};
+    let reason=agy_editor_reason(&shot).unwrap();
+    assert!(reason.contains("AGY error") && !reason.contains("private"));
+    assert!(!empty("agy",&shot));
+    shot.data="normal reply\r\n----------------\r\n> draft".replace('-', "\u{2500}").into_bytes();
+    assert!(agy_editor_reason(&shot).unwrap().contains("may contain"));
+    shot.cursor_position=Some((2,2));
+    assert_eq!(agy_editor_reason(&shot),None);
+}
+
 fn empty(kind: &str, shot: &Snapshot) -> bool {
     if kind=="grok" {return grok_prompt(shot,false)}
     let Some((row, 2)) = shot.cursor_position else { return false };
@@ -105,7 +146,7 @@ fn inspect_batch(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
         let reason = match blockers.get(&w.id) {
             Some(UpgradeBlocker::AwaitingClientCheckpoint) => {
                 if w.receive_left != 0 { "Active receiving grant" }
-                else if w.activity != "Idle" { &w.activity }
+                else if w.activity != "Idle" { activity_reason(host,&w) }
                 else {
                     let s = host.snapshot(&w.id,0)?;
                     if empty(&w.kind,&s) {

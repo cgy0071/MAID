@@ -193,7 +193,7 @@ fn main() -> Result<()> {
                             println!("  {} - {}", row.map_or(id.as_str(),|w|&w.name),
                                 match row {
                                     Some(w) if why==host::UpgradeBlocker::AwaitingClientCheckpoint && w.receive_left!=0=>"Active receiving grant",
-                                    Some(w) if why==host::UpgradeBlocker::AwaitingClientCheckpoint=>&w.activity,
+                                    Some(w) if why==host::UpgradeBlocker::AwaitingClientCheckpoint=>switch_host::activity_reason(&h,w),
                                     _=>why.message()
                                 });
                         }
