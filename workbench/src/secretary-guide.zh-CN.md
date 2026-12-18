@@ -54,6 +54,8 @@ MAID 启动 Codex、Claude Code、AGY 或 DSH 时自动提供 maid_receipts MCP 
 
 ### 连续更新后出现 A different replacement host is already planned
 
+先运行 maid --upgrade-host --check。rc.9 起的宿主允许未开始退出和恢复的计划切换到更高版本。旧宿主只能预检窗口，如遇冲突或已开始恢复，请先用原定版本执行 --upgrade-host，核对对话后再更新。
+
 旧宿主已登记另一个升级目标。保留原安装与恢复记录，记录 `maid --diagnose` 输出和升级前的窗口清单。请维护者备份角色、任务、布局和会话恢复记录，核对原定构建与当前构建。不要直接编辑数据库或反复运行安装器。
 
 本次处理时，维护者等各窗口空闲、输入框无草稿后逐个退出客户端，最后处理执行升级的对话。Codex 用 Ctrl+D 正常退出。AGY 在两次 Ctrl+D 后仍显示 Idle，改用 Ctrl+C，仅在出现再次按键退出的提示后才按第二次。Working 时 Ctrl+C 会中断工作。确认旧宿主退出、全部恢复记录与原会话身份匹配后，维护者将待恢复记录转交当前构建。

@@ -54,6 +54,8 @@ If you see `Update the host before cancelling queued messages`, an older fronten
 
 ### A different replacement host is already planned
 
+Run maid --upgrade-host --check before switching. Starting with rc.9 hosts, a newer release can replace an untouched upgrade plan. If recovery started, complete the planned version first. Older hosts only check windows: use the originally planned executable with --upgrade-host, verify restored chats, then switch to the latest installed build.
+
 The old host registered a different upgrade target. Keep the original installation and recovery records. Save the output of `maid --diagnose` and the original window list. Have a maintainer back up roles, tasks, layout and recovery records and check both builds. Avoid editing the database or repeatedly running the installer.
 
 In this incident the maintainer waited for each client to become idle with an empty draft, exiting the conversation managing the upgrade last. Ctrl+D closed Codex. AGY stayed idle after two Ctrl+D presses. Ctrl+C worked, with a second press only after the client explicitly requested exit confirmation. Ctrl+C can interrupt active work. After the old host stopped, the maintainer matched every checkpoint to its original conversation and handed the pending records to the current build.

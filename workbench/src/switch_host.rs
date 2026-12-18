@@ -95,6 +95,7 @@ fn inspect(host: &Host) -> Result<Vec<(Info,u64)>> {
 }
 
 fn inspect_batch(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
+    host.check_target()?;
     let blockers = host.upgrade_blockers()?;
     let mut plan = vec![];
     let mut blocked = false;
