@@ -47,6 +47,8 @@ Open PowerShell outside MAID. Preview with `maid --upgrade-host --check`. Save d
 
 Verified saved chat bindings means the host matched each planned window to its saved chat ID. It does not confirm that the client finished loading. If IDs could not be compared, check each reopened chat in MAID before sending tasks. Do not retry the upgrade just to repeat this check.
 
+For DSH, Ctrl+] only releases input. MAID cannot automatically restore this client. Save work and check the client history before exiting inside DSH. If you need it to stay open, defer the host switch. Recheck with maid --upgrade-host --check.
+
 1. Run `where.exe maid` and `maid --diagnose` in PowerShell. Check the executable, project index, host warning and live session count. Two builds can share a version number. Closing the workbench can leave sessions running in the background.
 2. Save any drafts and press Ctrl+] in each window that holds input control. From read-only mode or Home, press Alt+J to inspect tasks and Alt+I to check receipts.
 3. Let active clients finish. If a window still needs a checkpoint, verify that its history is saved and exit from inside the client. Close removes the window and may prevent automatic recovery. Save shell work separately.

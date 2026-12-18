@@ -157,7 +157,7 @@ fn inspect_batch(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
                     "Cannot confirm an empty prompt"
                 }
             }
-            Some(reason) => reason.message(),
+            Some(reason) => reason.for_client(&w.kind),
             None => "Refresh the window list",
         };
         println!("Wait   {} - {}",w.name,reason);
@@ -243,11 +243,15 @@ pub(crate) fn drain_fixture(host:&Host)->Result<()> {
     drain(host,&inspect(host)?)
 }
 
+#[cfg(test)]
 fn drain(host:&Host, plan:&[(Info,u64)]) -> Result<()> {
     drain_batch(host,plan,false)
 }
 
 fn drain_batch(host:&Host,plan:&[(Info,u64)],partial:bool)->Result<()> {
+    drain_checked(host,plan,partial,||Ok(()))
+}
+fn drain_checked(host:&Host,plan:&[(Info,u64)],partial:bool,check:impl FnOnce()->Result<()>)->Result<()> {
     // This connection owns leases only for this attempt. Disconnect also
     // releases them if a pipe fails or the command is interrupted.
     let mut held=vec![];
@@ -264,6 +268,7 @@ fn drain_batch(host:&Host,plan:&[(Info,u64)],partial:bool)->Result<()> {
         // All input leases are held here. Recheck the complete batch before
         // sending the first exit key, including saved histories on disk.
         host.watch_upgrade()?;
+        check()?;
         for (w,g) in plan {
             ensure!(!host.tasks()?.iter().any(|t|matches!(t["status"].as_str(),Some("queued"|"sent"))
                 && (!partial || t["from"]==w.id || t["to"]==w.id || t["from"].is_null() || t["to"].is_null())),"Task pending");
@@ -374,13 +379,17 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
     if check { println!("Check only. No input sent.");return Ok(()) }
     ensure!(std::env::var_os("MAID_REPLY_STATE").is_none(),"Run from a terminal outside MAID.");
     let expected=expected_windows(&host,&plan)?;
-    let mut before=host.upgrade_identities()?;
-    if let Some(map)=&before {
-        for w in &expected {
-            ensure!(map.get(&w.id).is_some_and(|s|!s.is_empty()),"Missing saved identity for {}",w.name);
+    let mut before=None;
+    // watch_upgrade binds newly discovered Codex histories under our leases.
+    drain_checked(&host,&plan,false,||{
+        before=host.upgrade_identities()?;
+        if let Some(map)=&before {
+            for w in &expected {
+                ensure!(map.get(&w.id).is_some_and(|s|!s.is_empty()),"Missing saved identity for {}",w.name);
+            }
         }
-    }
-    drain(&host,&plan)?;
+        Ok(())
+    })?;
     let until=Instant::now()+Duration::from_secs(8);
     let next=loop {
         let attempt=host.list().and_then(|rows| {
@@ -457,6 +466,13 @@ fn wait_for_replacement(mut connect:impl FnMut()->Result<Host>)->Result<Host>{
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn input_lease_does_not_hide_manual_exit_requirement(){
+        let held=UpgradeBlocker::InputHeld;
+        assert!(held.for_client("dsh").contains("No auto-resume"));
+        assert_eq!(held.for_client("codex"),held.message());
+        assert_eq!(UpgradeBlocker::UnfinishedTask.for_client("dsh"),UpgradeBlocker::UnfinishedTask.message());
+    }
     #[test]
     fn same_project_windows_cannot_exchange_saved_chats() {
         use std::collections::BTreeMap;
@@ -622,6 +638,17 @@ mod tests {
         run(&state,true)?;
         let path=logs.join("rollout-2026-12-10T00-00-00-22000000-0000-0000-0000-000000000002.jsonl");
         let checker=Host::negotiated_existing(&state)?;
+        let plan=inspect(&checker)?;
+        let audit_error=drain_checked(&checker,&plan,false,||{
+            assert_eq!(checker.upgrade_identities()?.unwrap().len(),2);
+            anyhow::bail!("identity check failed")
+        }).unwrap_err();
+        assert_eq!(audit_error.to_string(),"identity check failed");
+        for id in &ids {
+            writer.acquire(id)?;
+            writer.release(id)?;
+        }
+        assert_eq!(writer.list()?.iter().filter(|w|w.alive).count(),2);
         let stale=inspect(&checker)?;
         let original=fs::read(&path)?;
         fs::write(&path,b"{}")?;

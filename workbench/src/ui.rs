@@ -814,7 +814,8 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     let toolbar_rows=toolbar(inside,false,true,true,true).last().map_or(0,|v|v.2.bottom()-inside.y);
     a.launch_size=(inside.height.saturating_sub(toolbar_rows).max(1),inside.width.max(1));
     let warning=a.host.warning().map(|warning|
-        w.and_then(|i|a.upgrade_blockers.get(&a.wins[i].id)).map_or(warning,|reason|reason.message()));
+        w.and_then(|i|a.upgrade_blockers.get(&a.wins[i].id)
+            .map(|reason|reason.for_client(&a.wins[i].kind))).unwrap_or(warning));
     if !full && w.is_none() {
         if let Some(msg)=warning{let n=(msg.len().div_ceil(inside.width.max(1) as usize) as u16).min(inside.height); f.render_widget(Paragraph::new(msg).style(themed(a.color,Color::Yellow)).wrap(Wrap{trim:false}),Rect::new(inside.x,inside.y,inside.width,n));inside.y+=n;inside.height-=n;}
     }

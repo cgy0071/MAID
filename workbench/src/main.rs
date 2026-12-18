@@ -194,7 +194,8 @@ fn main() -> Result<()> {
                                 match row {
                                     Some(w) if why==host::UpgradeBlocker::AwaitingClientCheckpoint && w.receive_left!=0=>"Active receiving grant",
                                     Some(w) if why==host::UpgradeBlocker::AwaitingClientCheckpoint=>switch_host::activity_reason(&h,w),
-                                    _=>why.message()
+                                    Some(w)=>why.for_client(&w.kind),
+                                    None=>why.message()
                                 });
                         }
                     }

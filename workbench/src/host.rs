@@ -176,13 +176,19 @@ pub(crate) enum UpgradeBlocker {
 }
 
 impl UpgradeBlocker {
+    pub(crate) fn for_client(self,kind:&str)->&'static str {
+        if self==Self::InputHeld && crate::adapters::find(kind).is_some_and(|a|a.resume.is_none()) {
+            return "Input in use. No auto-resume: save work and exit inside the client.";
+        }
+        self.message()
+    }
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::LegacyHostNoCheckpoint => "This older host cannot verify or restore session checkpoints. Close its sessions before upgrading.",
             Self::InputHeld => "Input is in use.",
             Self::InputInFlight => "The client is receiving input.",
             Self::UnfinishedTask => "A task is queued or awaiting a reply.",
-            Self::UnsupportedClient => "This client must exit before the host can switch.",
+            Self::UnsupportedClient => "No auto-resume: save work and exit inside the client before switching.",
             Self::NoBoundHistory => "No verified saved conversation. Save work and check History before exiting the client.",
             Self::SavingClient => "Waiting for the client to exit normally before restarting the host.",
             Self::ChildStillRunning => "A process from this conversation is still running. The host will wait for it to exit.",
