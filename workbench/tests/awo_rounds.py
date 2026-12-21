@@ -8,9 +8,10 @@ import sys
 
 awo, root = map(Path, sys.argv[1:3])
 plan = Path(sys.argv[3]) if len(sys.argv) >= 4 else None
-real_draw = sys.argv[4:] in (["--codex"], ["--worker-codex"])
+restart_codex = sys.argv[4:] == ["--codex-restart"]
+real_draw = restart_codex or sys.argv[4:] in (["--codex"], ["--worker-codex"])
 worker_model = "gpt-5.4" if real_draw else "gpt-test"
-continuous = sys.argv[4:] in (["--continuous"], ["--codex"])
+continuous = restart_codex or sys.argv[4:] in (["--continuous"], ["--codex"])
 scheduler = continuous or sys.argv[4:] == ["--scheduler"]
 lost_ack = sys.argv[4:] == ["--lost-ack"]
 before_receipt = sys.argv[4:] == ["--before-receipt"]
@@ -25,13 +26,18 @@ reviewer_rule = dict(models=["Gemini 4 Neon"], reasoning="medium")
 class TestPipe(MaidRPC):
     def __init__(self):
         self.packets = {}
+        self.enqueues = 0
+        self.lookups = []
 
     def call(self, op, **fields):
         print(json.dumps(dict(op=op, **fields)), flush=True)
         result = json.loads(input())
+        if op == "lookup" and result:
+            self.lookups.append((fields["key"], result["id"]))
         if op == "notify":
             assert fields["constraint"] == reviewer_rule
         if op == "queue_checked":
+            self.enqueues += 1
             assert fields["constraint"] == {"models": [worker_model], "reasoning": "high"}
             self.packets[result["id"]] = fields["packet"]
             self.last_key = fields["key"]
@@ -58,7 +64,7 @@ def cli(*args):
 
 
 def live_snapshots():
-    # Keep one unmodified serve-plans process for the entire review chain.
+    # Closing this generator terminates and waits for this scheduler only.
     mode = "--worker-codex" if real_draw else "--worker"
     with subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", *sys.argv[:4], mode],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
@@ -174,6 +180,18 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
     packet = received_packet(delivery)
     task = packet["task_id"]
     assert task == row["task"]
+    if restart_codex and seq == 1:
+        # The CLI persisted the original packet, but no report has been provided yet.
+        snapshots.close()
+        original_key = host.last_key
+        host.lookups.clear()
+        snapshots = live_snapshots()
+        atexit.register(snapshots.close)
+        recovered = advance()["nodes"]
+        assert recovered["figure"]["task"] == task
+        assert recovered["caption"]["phase"] == "waiting"
+        assert (original_key, delivery) in host.lookups
+        assert host.enqueues == 1
     spec = packet["completion"]
     tag = task + " " + packet["nonce"]
     output = root / spec["artifacts"][0]
@@ -267,3 +285,5 @@ if plan:
     assert final["manifest"]["nodes"]["figure"]["task"] == task
     assert final["manifest"]["nodes"]["caption"]["task"] == caption["task"]
     assert len(host.packets) == 3
+    if restart_codex:
+        assert host.enqueues == 3

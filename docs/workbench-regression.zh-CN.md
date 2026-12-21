@@ -1,5 +1,11 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 持续调度器中断与 Codex 回执
+
+- 以 AWO_ROOT 指向本地 AWO 工作树，AWO_PYTHON 指向 D:/anaconda/python.exe（3.12.4），AWO_TEST_PLAN 指向 examples/maid-m03-1217.json。执行 `cargo test --locked --manifest-path workbench/Cargo.toml host::bridge::tests::awo_codex_scheduler_restart_contract -- --ignored` 通过（42.70 秒）；其余 8 项 awo_ 专项通过（41.64 秒）。
+- 新建隔离计划，真实 Codex 持久化首轮任务后、报告前停止 serve-plans 子进程。新进程用同一账本按原键查到原投递，首图任务不变，图注仍等待。退回、关联返工、验收、图注完成，三次 queue_checked、三个不同投递、三次 Codex MCP 回执，最终计划 complete，后续扫描为空。
+- 本机回环模型、合成文件及模拟审核，Rust 测试宿主与 Codex 未重启。未验证线上模型或已登录 AGY 审核。AWO 工作树含未跟踪脚本，不能仅凭 HEAD 复现；maid_plan.py 与 awo_agent.py 的 SHA-256 分别为 98F749478A9D6FE24FC054171C849E5BA4DF7AD58C49AF60CC06171DDCACB7DE、A88F2C4B5E32E6280922A69519D2ACDFF0CC586512CF128B379799425B039A59。
+
 ## 2026-12-22 私聊查询结果恢复
 
 - 独立查询循环：QQ、微信离线传输返回 accepted 后，第二个 SQLite 连接占用写锁。修复前空轮询漏记；修复后原连接下次扫描先补记，独立连接读回 accepted、尝试一次，重放原事件没有重发。

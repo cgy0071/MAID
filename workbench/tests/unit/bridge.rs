@@ -88,6 +88,13 @@
         run_awo_contract(true,Some("--codex"))
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires installed Codex, offline AWO checkout and loopback provider"]
+    fn awo_codex_scheduler_restart_contract() -> Result<()> {
+        run_awo_contract(true,Some("--codex-restart"))
+    }
+
     // Use the production JSON-RPC handler with an isolated in-memory host transport.
     fn mcp_report(h:&mut Hub,who:&Value,q:&Value)->Result<Value>{
         let mut args=q["report"].clone();
@@ -149,7 +156,7 @@
         let awaiting=service==Some("--before-receipt");
         let recovery=awaiting || matches!(service,Some("--recovery"|"--lost-ack"));
         let (mut h, lead, draw) = fixture(if service==Some("--lost-ack") {"awo-lost-ack"} else if recovery {"awo-recovery"} else if service.is_some() {"awo-scheduler"} else if plan {"awo-plan"} else {"awo-rounds"})?;
-        let real_draw=service==Some("--codex");
+        let real_draw=matches!(service,Some("--codex"|"--codex-restart"));
         let relay=Path::new(&h.state).join("relay");
         let (reports,rx)=std::sync::mpsc::channel::<Value>();
         let mut reported=std::collections::HashSet::new();
