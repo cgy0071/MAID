@@ -8,7 +8,9 @@ import sys
 
 awo, root = map(Path, sys.argv[1:3])
 plan = Path(sys.argv[3]) if len(sys.argv) >= 4 else None
-continuous = sys.argv[4:] == ["--continuous"]
+real_draw = sys.argv[4:] in (["--codex"], ["--worker-codex"])
+worker_model = "gpt-5.4" if real_draw else "gpt-test"
+continuous = sys.argv[4:] in (["--continuous"], ["--codex"])
 scheduler = continuous or sys.argv[4:] == ["--scheduler"]
 lost_ack = sys.argv[4:] == ["--lost-ack"]
 before_receipt = sys.argv[4:] == ["--before-receipt"]
@@ -30,7 +32,7 @@ class TestPipe(MaidRPC):
         if op == "notify":
             assert fields["constraint"] == reviewer_rule
         if op == "queue_checked":
-            assert fields["constraint"] == {"models": ["gpt-test"], "reasoning": "high"}
+            assert fields["constraint"] == {"models": [worker_model], "reasoning": "high"}
             self.packets[result["id"]] = fields["packet"]
             self.last_key = fields["key"]
         return result
@@ -46,7 +48,8 @@ def cli(*args):
 
 def live_snapshots():
     # Keep one unmodified serve-plans process for the entire review chain.
-    with subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", *sys.argv[:4], "--worker"],
+    mode = "--worker-codex" if real_draw else "--worker"
+    with subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", *sys.argv[:4], mode],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                           encoding="utf-8") as child:
         timeout = threading.Timer(90, child.kill)
@@ -114,7 +117,7 @@ def service_cycle(first):
             child.kill()
 
 
-if sys.argv[4:] == ["--worker"]:
+if sys.argv[4:] in (["--worker"], ["--worker-codex"]):
     cli("serve-plans")
     raise AssertionError("unexpected service return")
 
@@ -126,13 +129,13 @@ grant["reviewer_constraint"] = reviewer_rule
 grant["routing"] = dict(harness="codex", policy="preferred", model="gpt-primary",
                         fallback=["gpt-test"], reasoning="high")
 if plan:
-    grant["routing"] = dict(harness="codex", policy="strict", model="gpt-test", reasoning="high")
+    grant["routing"] = dict(harness="codex", policy="strict", model=worker_model, reasoning="high")
 grant_path.write_text(json.dumps(grant), encoding="utf-8")
 args = ("dispatch", "--to", "draw", "--task-file", str(awo / "docs/maid-isolated-svg.json"))
 if plan:
     check = cli("check-models", "--to", "draw")
     assert check["dispatched"] is False and not host.packets
-    assert check["worker"]["model"] == "gpt-test"
+    assert check["worker"]["model"] == worker_model
     assert check["reviewer"]["model"] == reviewer_rule["models"][0]
     name = json.loads(plan.read_text(encoding="utf-8-sig"))["id"]
     assert not cli("plan-add", str(plan))["dispatched"]
@@ -174,6 +177,8 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
     output.write_text(svg, encoding="utf-8")
     Path(spec["binding_artifact"]).write_text(tag, encoding="utf-8")
     report = dict(summary=label, checks=["value preserved"], issues=[], paths=spec["artifacts"])
+    if real_draw:
+        assert host.call("fixture_wait_turn", delivery=delivery)
     for _ in range(2):
         assert host.report(delivery, report)["seq"] == seq
     # The continuous service emits only changed snapshots.
@@ -235,6 +240,8 @@ if plan:
     tag = caption["task"] + " " + packet["nonce"]
     Path(spec["binding_artifact"]).write_text(tag, encoding="utf-8")
     report = dict(summary=text, checks=["unit matches"], issues=[], paths=spec["artifacts"])
+    if real_draw:
+        assert host.call("fixture_wait_turn", delivery=delivery)
     assert host.report(delivery, report)["seq"] == 3
     for _ in range(1 if continuous else 2):
         advance() if scheduler else cli("resume")

@@ -106,6 +106,10 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 ### AWO 调度中断（2026-12-22）
 
+真实 Codex 补测（在 6558696 双包之后，旧包不含此修复）：同一 AWO 专项命令 8/8 通过，41.59 秒；Rust 默认 292 通过、0 失败、34 默认跳过。新增 awo_codex_continuous_contract 需要本机 Codex，使用新建 E 盘 TEMP、合成恢复记录、独立 CODEX_HOME、回环响应服务、210×36、gpt-5.4 high 和隔离窗口三次接收授权。真实 serve-plans 连续运行，逐轮核对宿主 sent、三个投递编号分别出现在同一 Codex 历史及三次本机回复。首图、返工、图注的产物与结构化回执由夹具提供；PaperLead、审批及提醒终端仍为模拟，未调用在线模型。
+
+曾复现第二轮 submission_blocked：长路径后标题折至下一行，末尾省略号，底部有 F2 警告且无用量行。已补充折叠粘贴后的识别；模型、推理级别和提示行仍须核验，异常行保持拒投。单独验证未授权时 awaiting_grant，无输入。恢复时仅配置文件指定 high 曾显示 default，测试通过 resume 参数显式指定并复读底栏。
+
 追加复核：同一命令加入 awo_continuous_scheduler_contract 后 7/7 通过（40.88 秒），Rust 默认回归 291 通过、0 失败、33 默认跳过。单个真实 serve-plans 进程按原生 5 秒间隔轮询新建的隔离计划，首轮提醒先 queued，下一轮核对 sent；退回后保留原图，修正版审核撤回排队提醒，仅验收后生成依赖修正版的图注。最终核对三次投递、交付清单及下一轮空结果。单步测试仍单独验证重复轮询。客户端、审核操作和终端确认由夹具模拟，尚未验证登录后 AGY 与 Codex 的持续联合运行。
 
 AWO ee68122，D:/anaconda/python.exe 3.12.4，独立临时目录。设置 AWO_ROOT、AWO_PYTHON 和指向 AWO examples/maid-m03-1217.json 的 AWO_TEST_PLAN 后执行

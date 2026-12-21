@@ -27,12 +27,22 @@ pub(crate) fn matches_after_paste(kind:&str,screen:&vt100::Screen,expected:&Valu
                     && row.chars().all(|c|c=='─')){
                     footer=&footer[1..];
                 }
-                if footer.last().is_some_and(|s|codex_hint(s)){
+                let has_hint=footer.last().is_some_and(|s|codex_hint(s));
+                if has_hint{
                     footer=&footer[..footer.len()-1];
                 }
                 if footer.is_empty() || footer.len()>4 || parse_footer(kind,&footer[..1])!=*expected{return false}
                 if footer.len()==1{return true}
                 if footer[1..].iter().any(|r|r.starts_with("gpt-") || r.contains('⚠')){return false}
+                // Offline providers omit usage counters. A long project path can
+                // push the end of the truncated conversation title to row two.
+                if has_hint && footer.len()==2 && footer[1].ends_with('…')
+                    && !footer[1].contains('·') && !footer[1].contains("gpt-")
+                    && footer[0].split_once(" · ").and_then(|(_,rest)|rest.split_once(" · "))
+                        .is_some_and(|(path,title)|!title.is_empty() && !title.ends_with('…')
+                            && (path.contains('/') || path.contains('\\'))){
+                    return true
+                }
                 return codex_usage_tail(footer.last().unwrap())
                     && (footer.len()==2 || footer[1..footer.len()-1].iter().all(|r|!r.contains(" · ") || r.contains('/') || r.contains('\\')));
             }
@@ -66,6 +76,20 @@ fn codex_hint(row:&str)->bool {
     if text.is_empty(){return true}
     text.strip_prefix('⚠').is_some_and(|s|s.trim().split_once(' ').is_some_and(|(count,label)|
         count.parse::<u32>().is_ok() && matches!(label,"warning · f2 to view"|"warnings · f2 to view")))
+}
+
+#[test]
+fn codex_wrapped_title_without_usage(){
+    let model="gpt-5.4 high · E:\\offline\\project · AWO task awo-test-";
+    let expected=parse_footer("codex",&[model.into()]);
+    for (tail,ok) in [("output/figur…",true),("output/figur",false),("gpt-other high…",false),
+        ("output/figur… · 110% left",false),("output/figur…\r\nConfirm",false)]{
+        for level in ["high","low"]{
+            let mut p=vt100::Parser::new(12,84,0);
+            p.process(format!("› [Pasted Content 1363 chars]\r\n  {}\r\n  {tail}\r\n⚠ 3 warnings · f2 to view",model.replace("high",level)).as_bytes());
+            assert_eq!(matches_after_paste("codex",p.screen(),&expected),ok && level=="high");
+        }
+    }
 }
 
 #[test]

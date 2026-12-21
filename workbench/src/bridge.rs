@@ -640,12 +640,53 @@ mod tests{
     fn awo_restart_before_receipt_contract() -> Result<()> {
         run_awo_contract(true,Some("--before-receipt"))
     }
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires installed Codex, offline AWO checkout and loopback provider"]
+    fn awo_codex_continuous_contract() -> Result<()> {
+        run_awo_contract(true,Some("--codex"))
+    }
+
     fn run_awo_contract(plan:bool,service:Option<&str>) -> Result<()> {
         use std::io::{BufRead, BufReader, Write};
         use std::process::{Command, Stdio};
         let awaiting=service==Some("--before-receipt");
         let recovery=awaiting || matches!(service,Some("--recovery"|"--lost-ack"));
         let (mut h, lead, draw) = fixture(if service==Some("--lost-ack") {"awo-lost-ack"} else if recovery {"awo-recovery"} else if service.is_some() {"awo-scheduler"} else if plan {"awo-plan"} else {"awo-rounds"})?;
+        let real_draw=service==Some("--codex");
+        let mut history=None::<std::path::PathBuf>;
+        #[cfg(windows)]
+        let (lead,draw)=if real_draw {
+            let base=Path::new(&h.state).join("offline");
+            let (home,project,key)=super::super::tests::timed_upgrade_history(&base,true,true,Duration::from_secs(120))?;
+            let config=home.join("config.toml");
+            std::fs::write(&config,format!("model_reasoning_effort = \"high\"\n{}",std::fs::read_to_string(&config)?))?;
+            let src=lead["session_id"].as_str().unwrap();
+            let dst=draw["session_id"].as_str().unwrap();
+            h.entries.get_mut(src).unwrap().info.cwd=project.display().to_string();
+            let entry=h.entries.get_mut(dst).unwrap();
+            entry.session=crate::session::Session::spawn_with_args(&project,"codex",36,210,Some(true),
+                &[("CODEX_HOME",&home.to_string_lossy()),("CODEX_CI","1"),
+                  ("MAID_FIXTURE_API_KEY","test-fixture")],&["resume","-c","model_reasoning_effort=\"high\"",&key.id])?;
+            history=Some(home.join("sessions").join(key.log.as_ref().unwrap()));
+            entry.info.cwd=project.display().to_string();
+            entry.history=Some(key);
+            entry.info.policy=Policy::Automatic;
+            let deadline=Instant::now()+Duration::from_secs(18);
+            loop {
+                let parser=entry.session.parser.lock().unwrap();
+                if parser.screen().contents().contains("Synthetic history marker")
+                    && empty_dispatch_prompt("codex",parser.screen())
+                    && gate::observe("codex",parser.screen())["reasoning"]=="high"{break}
+                ensure!(entry.session.alive() && Instant::now()<deadline,"Codex not ready: {:?}",
+                    visible_prompt_lines(parser.screen(),6));
+                drop(parser);
+                thread::sleep(Duration::from_millis(80));
+            }
+            h.op(1,json!({"op":"receive-grant","id":dst,"count":3,"minutes":5}))?;
+            (identity(h.db()?,&h.entries[src])?,identity(h.db()?,&h.entries[dst])?)
+        } else {(lead,draw)};
+        let mut deliveries=Vec::<(String,Value)>::new();
         let root = Path::new(lead["launch_cwd"].as_str().unwrap());
         let ledger=root.join("host.sqlite3");
         let reopen=||->Result<Connection>{
@@ -657,7 +698,7 @@ mod tests{
             ensure!(!ledger.exists(),"Expected fresh test ledger");
             h.db=Some(reopen()?);
         }
-        crate::ledger::edit_fields(&root.join("roles.sqlite3"), lead["session_id"].as_str().unwrap(),
+        crate::ledger::edit_fields(&Path::new(&h.state).parent().unwrap().join("roles.sqlite3"), lead["session_id"].as_str().unwrap(),
             &["lead".into(), String::new(), String::new()], &["PaperLead".into(), String::new(), String::new()])?;
         let lead_id = lead["session_id"].as_str().unwrap();
         let mut command=Command::new(std::env::var("AWO_PYTHON")?);
@@ -679,7 +720,7 @@ mod tests{
                 input.flush()?;
                 continue
             }
-            if matches!(q["op"].as_str(),Some("queue_checked"|"agents")){
+            if !real_draw && matches!(q["op"].as_str(),Some("queue_checked"|"agents")){
                 h.entries[draw["session_id"].as_str().unwrap()].session.parser.lock().unwrap()
                     .process("\x1b[2J\x1b[H› Ask Codex to do anything\r\ngpt-test high · 90% left".as_bytes());
             }
@@ -696,11 +737,45 @@ mod tests{
                 assert_eq!(call(&mut h,who,q.clone())?["status"],"queued");
                 h.op(2,json!({"op":"release","id":lead_id}))?;
             }
-            let reply = call(&mut h, who, q.clone())?;
+            let wait_turn=real_draw && q["op"]=="fixture_wait_turn";
+            let reply = if wait_turn {json!(true)} else {call(&mut h, who, q.clone())?};
             // Simulate terminal acknowledgement only, never send to real clients.
             let notices:i64=h.db()?.query_row("SELECT count(*) FROM bridge WHERE notice=1",[],|r|r.get(0))?;
             // Leave the second reminder queued until the controller records the verdict.
-            if (!recovery || awaiting) && (q["op"]=="queue_checked" || (q["op"]=="notify" && notices!=2)) && reply["status"]=="queued" {
+            if real_draw && q["op"]=="queue_checked" {
+                deliveries.push((reply["id"].as_str().context("No delivery")?.to_owned(),q["key"].clone()));
+            } else if wait_turn {
+                let (id,key)=deliveries.last().context("Missing queued turn")?;
+                assert_eq!(q["delivery"],*id);
+                let deadline=Instant::now()+Duration::from_secs(18);
+                loop {
+                    h.pump()?;
+                    let state=call(&mut h,&lead,json!({"op":"lookup","key":key}))?;
+                    if state["status"]=="failed" {
+                        let parser=h.entries[draw["session_id"].as_str().unwrap()].session.parser.lock().unwrap();
+                        bail!("Offline delivery failed: {} {:?}",state["reason"],visible_prompt_lines(parser.screen(),5));
+                    }
+                    let log=std::fs::read_to_string(history.as_ref().unwrap())?;
+                    let mut inputs=Vec::new();
+                    let mut replies=0;
+                    for event in log.lines().filter_map(|s|serde_json::from_str::<Value>(s).ok()) {
+                        if event["type"]!="event_msg"{continue}
+                        let p=&event["payload"];
+                        let msg=p["message"].as_str().unwrap_or_default();
+                        if p["type"]=="user_message" && msg.contains("AWO task "){inputs.push(msg.to_owned())}
+                        if p["type"]=="agent_message" && msg.contains("Offline fixture reply"){replies+=1}
+                    }
+                    ensure!(inputs.len()<=deliveries.len() && replies<=deliveries.len(),"Duplicate Codex turn");
+                    if state["status"]=="sent" && replies==deliveries.len() && inputs.len()==replies {
+                        for (msg,(id,_)) in inputs.iter().zip(&deliveries) {
+                            ensure!(msg.matches(&format!("delivery={id}")).count()==1,"Wrong Codex delivery");
+                        }
+                        break
+                    }
+                    ensure!(Instant::now()<deadline,"Codex delivery timeout: {} {} inputs={} replies={}",state["status"],state["reason"],inputs.len(),replies);
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                }
+            } else if (!recovery || awaiting) && (q["op"]=="queue_checked" || (q["op"]=="notify" && notices!=2)) && reply["status"]=="queued" {
                 let notice = q["op"]=="notify";
                 let key = if notice { &q["event"] } else { &q["key"] };
                 let id: String = h.db()?.query_row(
@@ -718,6 +793,7 @@ mod tests{
             input.flush()?;
         }
         ensure!(child.wait()?.success(), "AWO workflow failed");
+        if real_draw {assert_eq!(deliveries.len(),3)}
         if recovery {
             assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,1);
             assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE status='failed' AND failure_reason='host_restarted' AND delivery_started=0 AND (sent_at>0)=?",[awaiting],|r|r.get::<_,i64>(0))?,1);
