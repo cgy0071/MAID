@@ -238,7 +238,15 @@ pub fn secretary_args<'a>(kind: &str, brief: Option<&'a str>) -> Vec<&'a str> {
     args
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BridgeAccess { Messages, Workflow }
+
+pub fn bridge_access(kind: &str) -> Option<BridgeAccess> {
+    find(kind).and_then(|adapter| adapter.bridge)
+}
+
 pub struct Adapter {
+    bridge: Option<BridgeAccess>,
     secretary: Option<Secretary>,
     editor: Option<DispatchEditor>,
     automatic: bool,
@@ -257,9 +265,10 @@ pub struct Adapter {
 }
 
 macro_rules! adapters {
-    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, secretary=$secretary:expr)? $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
+    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, bridge=$bridge:expr)? $(, secretary=$secretary:expr)? $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
         pub const CLIENTS: &[&str] = &[$($kind),+];
         const ALL: &[Adapter] = &[$(Adapter {
+            bridge: adapters!(@probe $($bridge)?),
             secretary: adapters!(@probe $($secretary)?),
             editor: adapters!(@probe $($editor)?),
             automatic: adapters!(@auto $($auto)?),
@@ -282,9 +291,9 @@ macro_rules! adapters {
 
 adapters! {
     ("shell", None, None, cfg!(windows), None, editor=DispatchEditor::Shell),
-    ("codex", None, Some(Resume::Id("resume")), true, Managed, secretary=Secretary { limits: &["--sandbox", "read-only"], prompt_flag: None }, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle), editor=DispatchEditor::Rows(codex::ready), automatic=true),
-    ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, secretary=Secretary { limits: &["--permission-mode", "plan"], prompt_flag: None }, launch=ClaudeConfig, blocker=claude::blocker),
-    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, secretary=Secretary { limits: &["--mode", "plan"], prompt_flag: Some("--prompt-interactive") }, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=('>',agy::idle), windows_input=agy::windows_input, prompt_limit=usize::MAX, editor=DispatchEditor::Rows(agy::ready), automatic=true),
+    ("codex", None, Some(Resume::Id("resume")), true, Managed, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--sandbox", "read-only"], prompt_flag: None }, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle), editor=DispatchEditor::Rows(codex::ready), automatic=true),
+    ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, bridge=BridgeAccess::Messages, secretary=Secretary { limits: &["--permission-mode", "plan"], prompt_flag: None }, launch=ClaudeConfig, blocker=claude::blocker),
+    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--mode", "plan"], prompt_flag: Some("--prompt-interactive") }, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=('>',agy::idle), windows_input=agy::windows_input, prompt_limit=usize::MAX, editor=DispatchEditor::Rows(agy::ready), automatic=true),
     ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, launch=DshPatch, blocker=dsh::blocker, editor=DispatchEditor::Text(dsh::dsh_editor_visible)),
     ("grok", None, Some(Resume::Id("--resume")), false, Managed, exit=exit::GROK, blocker=grok::blocker, activity=grok::activity),
     ("opencode", None, None, false, None, secretary=Secretary { limits: &[], prompt_flag: Some("--prompt") }),

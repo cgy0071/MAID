@@ -182,7 +182,8 @@ fn blocker(db:&Connection,e:&Entry,message:bool)->Result<&'static str>{
 
 fn window_blocker(db:&Connection,e:&Entry,message:bool,alive:bool)->Result<Option<&'static str>>{
     if !alive{return Ok(Some("exited"))}
-    if !supported(e){return Ok(Some("unsupported_client"))}
+    let allowed=if message {messaging(e)} else {supported(e)};
+    if !allowed{return Ok(Some("unsupported_client"))}
     if e.quit.in_progress(){return Ok(Some("upgrading"))}
     if e.writer.is_some(){return Ok(Some("input_held"))}
     if e.delivery.is_some() || e.session.submitting(){return Ok(Some("submitting"))}
@@ -196,6 +197,11 @@ fn blocker_from_screen(e:&Entry,message:bool,info:&Info,screen:Option<&vt100::Sc
     if !(message && e.info.policy.automatic(&e.info.kind)) && info.receive_left==0{return Ok("awaiting_grant")}
     let Some(screen)=screen else{return Ok("refreshing_screen")};
     if let Some(reason)=target_hint(&e.info.kind,screen){return Ok(reason)}
+    // Manual-only clients without an editor probe follow the host pump's
+    // explicit grant and startup checks, not an impossible prompt test.
+    if !needs_empty_dispatch_prompt(&e.info.kind) && !e.info.policy.automatic(&e.info.kind){
+        return Ok("")
+    }
     if !e.session.manual_input_observed(){return Ok("waiting_for_input_echo")}
     if !empty_dispatch_prompt(&e.info.kind,screen){
         return Ok(if info.activity=="Working"{"busy"}else{"waiting_for_prompt"})
@@ -297,8 +303,10 @@ fn lookup(h:&Hub,owner:&str,key:&str,notice:bool,request:Option<&Value>)->Result
 }
 
 
-fn messaging(e:&Entry)->bool{supported(e)||e.info.kind=="claude"}
-fn supported(e:&Entry)->bool{matches!(e.info.kind.as_str(),"agy"|"codex")}
+fn messaging(e:&Entry)->bool{crate::adapters::bridge_access(&e.info.kind).is_some()}
+fn supported(e:&Entry)->bool{
+    crate::adapters::bridge_access(&e.info.kind)==Some(crate::adapters::BridgeAccess::Workflow)
+}
 pub(super) fn is_delivery(db:&Connection,id:&str)->Result<bool>{
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM bridge WHERE delivery=?)",[id],|r|r.get(0))?)
 }

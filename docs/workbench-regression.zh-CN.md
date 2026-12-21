@@ -1,5 +1,9 @@
 # MAID 工作台发版回归清单
 
+## Claude 普通消息与工作流分离
+
+开发树运行 `claude_message_access_does_not_enable_workflow`。隔离 Shell 模拟 Claude：未授权时普通消息显示 awaiting_grant，目录信任提示显示 project_trust 并清除额度；清除提示并重新授权后，原键查到 delivered。前后均拒绝 AWO 派发。此项覆盖宿主队列和模拟画面，不代表真实 Claude 已处理消息。
+
 ## 2026-12-22 渠道启动入口及私聊模块独立检出
 
 后续宿主修订 dafe260 / 5762402：模拟 Ctrl+C 后审批画面不变，旧测试宿主重复响铃；修订后同进程保留提醒序号，取消完成提示，审批不重响。新启动或进入恢复 Shell 不继承记录。Rust 300 通过、41 默认忽略；秘书快照、真实 Codex 离线两轮完成、审批及连续退出恢复专项通过。

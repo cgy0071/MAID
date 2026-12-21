@@ -1584,6 +1584,29 @@ env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
         let list=call(&mut h,&a,json!({"op":"contacts"}))?;
         assert_eq!(recipient(&list,"draw")?,target);
         assert!(call(&mut h,&a,request(&a,&target)).is_err());
+        let msg=json!({"op":"message","key":"claude-manual","to":target,"body":"status"});
+        let queued=call(&mut h,&a,msg)?;
+        assert_eq!(queued["reason"],"awaiting_grant");
+        // Observe the granted state before receive-grant would pump the queue.
+        h.entries.get_mut(id).unwrap().grant=Some(ReceiveGrant{left:1,expires:None,explicit:true,sent:None});
+        let query=json!({"op":"lookup","key":"claude-manual"});
+        assert_eq!(call(&mut h,&a,query.clone())?["reason"],"");
+        let parser=h.entries[id].session.parser.clone();
+        parser.lock().unwrap().process("\x1b[2J\x1b[H❯ No, exit\r\nYes, I trust this folder\r\nEnter to confirm · Esc to cancel".as_bytes());
+        let blocked=call(&mut h,&a,query)?;
+        assert_eq!(blocked["reason"],"project_trust");
+        assert_eq!(blocked["id"],queued["id"]);
+        h.pump()?;
+        assert!(h.entries[id].grant.is_none());
+        parser.lock().unwrap().process(b"\x1b[2J\x1b[H");
+        h.op(1,json!({"op":"receive-grant","id":id,"count":1,"minutes":5}))?;
+        for _ in 0..100 {
+            h.pump()?;
+            if call(&mut h,&a,json!({"op":"lookup","key":"claude-manual"}))?["status"]=="delivered"{break}
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(call(&mut h,&a,json!({"op":"lookup","key":"claude-manual"}))?["status"],"delivered");
+        assert!(call(&mut h,&a,request(&a,&target)).is_err());
         Ok(())
     }
     #[test] fn identity_is_authenticated_scoped_and_rechecked()->Result<()>{
