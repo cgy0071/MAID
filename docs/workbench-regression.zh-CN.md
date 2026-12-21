@@ -4,6 +4,8 @@
 
 ## 自动回归
 
+Windows 打包后执行 `python -B tools/verify_windows_package.py dist/MAID-<版本>-windows-x64.zip`，传入实际文件名。先核对同目录 .sha256 中的摘要及文件名，再在含空格的临时目录核对可执行文件版本并运行 PTY、M2、M3、M4-send 和 M4-queue。只用于可信构建产物；摘要匹配不验证发布者。CI 在上传前执行。
+
 阅读器：在同一项目放置 report.md、report.md.txt、report.md.exe 与 guide.MARKDOWN。M 列表只展示 Markdown 文件和目录。点击长文件名前半段应打开完整文件名对应的源码，不能误开短文件；不支持的后缀、二进制及超过 2 MiB 的文件拒绝读取。ConPTY 分屏冒烟用模拟客户端打开 demo.html，检查源码只读、边栏保留、聊天宽度 234 → 104 → 234。
 
 独立工作账号离线查询（2026-12-21，Python 3.12.4）：

@@ -12,15 +12,19 @@ jobs:
         run: .\tools\test_installer_host.ps1
       - run: cargo test --locked
         working-directory: workbench
+      - name: Check offline QQ and Weixin with a Rust host snapshot
+        shell: pwsh
+        working-directory: workbench
+        run: |
+          $env:MAID_TEST_PYTHON = (Get-Command python.exe).Source
+          cargo test --locked secretary_channel_snapshot_contract -- --ignored
       - run: python tools/package_windows.py
       - name: Verify the extracted portable executable
         shell: pwsh
         run: |
-          Expand-Archive (Get-ChildItem dist/*.zip).FullName portable
-          foreach ($arg in @('--version','--pty-smoke','--m2-smoke','--m4-queue-smoke')) {
-            & .\portable\maid.exe $arg
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
+          $archives = @(Get-ChildItem dist/*.zip)
+          if ($archives.Count -ne 1) { throw 'Expected one portable archive' }
+          python -B tools/verify_windows_package.py $archives[0].FullName
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
@@ -44,6 +48,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install pypdf
+      - run: python -B -m unittest discover -s tools -p test_secretary_channel.py -v
+        working-directory: maid
       - run: python -B -m unittest discover -v
         working-directory: maid
         env:
