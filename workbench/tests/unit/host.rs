@@ -1319,7 +1319,9 @@
                 if String::from_utf8_lossy(&buf[..n]).contains("MAID-notification-slow-turn") {
                     thread::sleep(Duration::from_millis(1800));
                 }
-                if !called && String::from_utf8_lossy(&buf[..n]).contains("MAID-approval-probe") {
+                // Auxiliary requests can quote the probe. Only the tool-enabled
+                // user turn may consume this fixture's one approval response.
+                if !called && approval_turn(&buf[..n]) {
                     called=true;
                     item=json!({"type":"function_call","id":"fc_approval","call_id":"approval_probe",
                         "namespace":"mcp__maid_receipts","name":"reply",
@@ -1376,6 +1378,22 @@
             }
         });
         Ok(port)
+ }
+ fn approval_turn(request:&[u8])->bool {
+    let Some(end)=request.windows(4).position(|w|w==b"\r\n\r\n") else{return false};
+    let Ok(body)=serde_json::from_slice::<serde_json::Value>(&request[end+4..]) else{return false};
+    body["tools"].as_array().is_some_and(|tools|tools.iter().any(|t|t.to_string().contains("maid_receipts")))
+        && body["input"].as_array().and_then(|items|items.last()).is_some_and(|last|
+            last["role"]=="user" && last["content"].to_string().contains("MAID-approval-probe"))
+ }
+ #[test]
+ fn auxiliary_requests_cannot_consume_approval_probe(){
+    let request=|role:&str,tools:serde_json::Value|format!("POST /v1/responses HTTP/1.1\r\n\r\n{}",
+        json!({"tools":tools,"input":[{"role":role,"content":"MAID-approval-probe"}]}));
+    let tools=json!([{"name":"mcp__maid_receipts"}]);
+    assert!(!approval_turn(request("developer",tools.clone()).as_bytes()));
+    assert!(!approval_turn(request("user",json!([])).as_bytes()));
+    assert!(approval_turn(request("user",tools).as_bytes()));
  }
  #[test]
  #[ignore="requires local Codex and Windows ConPTY with loopback fixture"]
