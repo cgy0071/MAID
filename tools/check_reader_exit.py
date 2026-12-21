@@ -1,0 +1,118 @@
+"""ConPTY mouse recovery check. Requires Windows, rustc, pywinpty and psutil."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+import psutil
+import winpty
+
+
+READ_SCREEN = r"""
+import ctypes as c,sys
+k=c.windll.kernel32
+k.FreeConsole()
+if not k.AttachConsole(int(sys.argv[1])):sys.exit(1)
+k.CreateFileW.restype=c.c_void_p
+h=c.c_void_p(k.CreateFileW('CONOUT$',0x80000000,3,None,3,0,None))
+b=(c.c_short*11)()
+if not k.GetConsoleScreenBufferInfo(h,c.byref(b)):sys.exit(2)
+s=c.create_unicode_buffer(b[0]+1)
+count=c.c_ulong()
+for i in range(b[6],b[8]+1):
+ if not k.ReadConsoleOutputCharacterW(h,s,b[0],c.c_uint(i<<16),c.byref(count)):sys.exit(3)
+ print(s[:count.value].rstrip())
+"""
+
+
+def exercise(base):
+    project = base / "work"
+    project.mkdir()
+    (project / "demo.html").write_text("<html>Hello</html>")
+    index = base / "projects.json"
+    index.write_text(json.dumps({"projects": {"Viewport": {"repository": "work"}}}))
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(("MAID", "SSH_", "AWO_", "CODEX_", "ANTHROPIC_", "OPENAI_"))}
+    system = Path(env["SYSTEMROOT"])
+    env.update(USERPROFILE=str(base), CODEX_HOME=str(base / "codex"), PYTHONUTF8="1",
+               MAID_NO_UPDATE_CHECK="1", PATH=os.pathsep.join(map(str, (base, system / "System32", system))))
+    exe = base / "maid.exe"
+    term = winpty.PtyProcess.spawn([str(exe), "--index", str(index)], cwd=str(base),
+                                   env=env, dimensions=(72, 270), backend=winpty.Backend.ConPTY)
+
+    def drain():
+        try:
+            while term.read(32768):
+                pass
+        except (EOFError, OSError):
+            pass
+
+    def until(label):
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            screen = subprocess.run([sys.executable, "-B", "-c", READ_SCREEN, str(term.pid)],
+                                    env=env, capture_output=True, encoding="utf-8", timeout=4)
+            if not screen.returncode and label in screen.stdout:
+                return screen.stdout
+            time.sleep(0.1)
+        raise TimeoutError(label)
+
+    def tap(label):
+        for y, line in enumerate(until(label).splitlines(), 1):
+            if label in line:
+                x = line.index(label) + 2
+                term.write(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
+                return
+
+    def client(width):
+        label = f"Width={width} PID="
+        return re.search(label + r"(\d+)", until(label))[1]
+
+    try:
+        threading.Thread(target=drain, daemon=True).start()
+        until("Viewport")
+        for key in ("\x1b[B", "n"):
+            term.write(key)
+            time.sleep(0.2)
+        until("Start a new chat")
+        for key in ("\x1b[C", "\r", "\r"):
+            term.write(key)
+            time.sleep(0.2)
+        original = client(234)
+        tap("demo.html")
+        until("Source / demo.html")
+        assert client(104) == original
+        flag = project / "exit-test"
+        flag.touch()
+        screen = until("Open recovery")
+        flag.unlink()
+        assert "CLIENT EXITED" in screen and "Read only" not in screen and "demo.html" in screen
+        tap("Open recovery")
+        tap("R Restart")
+        assert client(234) != original
+    finally:
+        if term.isalive():
+            term.close(force=True)
+        for process in psutil.process_iter(["name", "exe"]):
+            if process.info["exe"] and Path(process.info["exe"]) == exe:
+                try:
+                    process.terminate()
+                    process.wait(5)
+                except psutil.NoSuchProcess:
+                    pass
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="maid-reader-") as folder:
+        root = Path(folder)
+        shutil.copy2(sys.argv[1], root / "maid.exe")
+        subprocess.run(["rustc", str(Path(__file__).with_name("reader_exit_fixture.rs").resolve()),
+                        "-o", "codex.exe"], cwd=root, check=True)
+        exercise(root)
+    print("PASS: reader split, simulated exit, mouse recovery and new client")

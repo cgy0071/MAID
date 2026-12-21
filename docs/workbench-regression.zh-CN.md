@@ -4,6 +4,8 @@
 
 ## 自动回归
 
+2026-12-22 Windows ConPTY 鼠标恢复：安装 rustc、pywinpty、psutil 后运行 `python -B tools/check_reader_exit.py <解包后的maid.exe>`。rc.20 通过。真实工作台、模拟全屏客户端，打开 demo.html 后同一进程从 234 列缩至 104 列，模拟退出时文档保留，聊天区显示 CLIENT EXITED 而非 Read only。依次点击 Open recovery、R Restart 后验证新进程恢复 234 列。此项不模拟真实 Codex 退出按键，按键另测。
+
 Windows 打包后执行 `python -B tools/verify_windows_package.py dist/MAID-<版本>-windows-x64.zip`，传入实际文件名。先核对同目录 .sha256 中的摘要及文件名，再在含空格的临时目录核对可执行文件版本并运行 PTY、M2、M3、M4-send 和 M4-queue。只用于可信构建产物；摘要匹配不验证发布者。CI 在上传前执行。
 
 阅读器：在同一项目放置 report.md、report.md.txt、report.md.exe 与 guide.MARKDOWN。M 列表只展示 Markdown 文件和目录。点击长文件名前半段应打开完整文件名对应的源码，不能误开短文件；不支持的后缀、二进制及超过 2 MiB 的文件拒绝读取。ConPTY 分屏冒烟用模拟客户端打开 demo.html，检查源码只读、边栏保留、聊天宽度 234 → 104 → 234。
