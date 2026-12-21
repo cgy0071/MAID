@@ -27,7 +27,8 @@ class Queue:
         if record["to"] != target or record["from"] != source:
             raise AssertionError("Wrong bridge endpoints")
         return dict(key=record["key"], target=current, delivery=record["id"],
-                    status=record["status"])
+                    status=record["status"],
+                    **{k: record[k] for k in ("seq", "report") if k in record})
 
 
 data = json.load(sys.stdin)
@@ -41,7 +42,7 @@ with closing(channel.open_store(Path(data["store"]))) as db:
     if record is None:
         drafts.initialize(db)
         dispatch.initialize(db)
-        binding = channel.bind(db, peer, {"fixture": [window]})
+        binding = channel.bind(db, peer, {"fixture": [window]}, queries={"fixture": ["tasks"]})
         allowed = drafts.allow_local(db, binding, *current)
         preview = drafts.record(db, peer, allowed, "1", current=current, now=0,
                                 body="\u8c03\u56fe\n10 ms", output="new.svg")
@@ -62,5 +63,8 @@ with closing(channel.open_store(Path(data["store"]))) as db:
             state = dispatch.sweep_revoked(db, queue=queue)[key]
             print(json.dumps(dict(status=state, **(queue.cancellation or {}))))
             sys.exit(0)
-        print(json.dumps(dispatch.approve_local(db, peer, binding, current, confirmation,
-                                                now=601, queue=queue)))
+        result = dispatch.approve_local(db, peer, binding, current, confirmation,
+                                        now=601, queue=queue)
+        if data["claim"]:
+            result["notification"] = dispatch.claim_receipt(db, peer, binding, current, confirmation)
+        print(json.dumps(result))

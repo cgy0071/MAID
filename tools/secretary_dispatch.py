@@ -2,7 +2,7 @@
 import sqlite3
 from uuid import uuid4
 
-from secretary_channel import check_peer
+from secretary_channel import authorize, check_peer
 
 
 def initialize(db):
@@ -10,6 +10,9 @@ def initialize(db):
         confirmation TEXT PRIMARY KEY REFERENCES previews(confirmation),
         dispatch_key TEXT UNIQUE NOT NULL,
         delivery TEXT UNIQUE)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS receipt_events (
+        delivery TEXT PRIMARY KEY REFERENCES direct_attempts(delivery),
+        seq INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0)""")
 
 
 def _verified(db, peer, binding, current, confirmation):
@@ -63,7 +66,50 @@ def reconcile(db, peer, binding, current, confirmation, *, queue):
         identifier = _validate(status, key, current, delivery)
         db.execute("UPDATE direct_attempts SET delivery=? WHERE confirmation=?",
                    (identifier, confirmation))
-        return dict(key=key, delivery=identifier, status=status["status"])
+        result = dict(key=key, delivery=identifier, status=status["status"])
+        if "seq" in status or "report" in status:
+            seq = status.get("seq")
+            report = status.get("report")
+            if (status["status"] != "done" or type(seq) is not int or not 0 < seq < 2**63
+                    or not isinstance(report, dict) or not isinstance(report.get("summary"), str)
+                    or not report["summary"].strip()):
+                raise ValueError("Invalid host receipt")
+            # Store only the immutable event identity, never paths or report text.
+            db.execute("INSERT INTO receipt_events(delivery,seq) VALUES(?,?) "
+                       "ON CONFLICT(delivery) DO NOTHING", (identifier, seq))
+            if db.execute("SELECT seq FROM receipt_events WHERE delivery=?",
+                          (identifier,)).fetchone() != (seq,):
+                raise ValueError("Receipt sequence changed")
+            result["receipt"] = seq
+        return result
+
+
+def pending_receipts(db, peer, binding, current):
+    """Recover unclaimed confirmations for this verified window after restart."""
+    if current[1] not in authorize(db, peer, binding, current[0], "tasks"):
+        raise PermissionError("Task updates not authorized")
+    return [row[0] for row in db.execute("""
+        SELECT a.confirmation FROM receipt_events r JOIN direct_attempts a USING(delivery)
+        JOIN previews p USING(confirmation) JOIN draft_targets t ON t.id=p.target
+        JOIN bindings b USING(binding) JOIN query_permissions q USING(binding,project)
+        WHERE r.claimed=0 AND b.active=1 AND t.active=1 AND b.binding=?
+          AND t.project=? AND t.window=? AND t.role=? AND t.generation=?
+          AND q.action='tasks' ORDER BY r.rowid""", (binding, *current))]
+
+
+def claim_receipt(db, peer, binding, current, confirmation):
+    """Claim a redacted local notification once; no automatic retry after handoff."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        _, _, _, _, delivery = _verified(db, peer, binding, current, confirmation)
+        if current[1] not in authorize(db, peer, binding, current[0], "tasks"):
+            raise PermissionError("Task updates not authorized")
+        row = db.execute("SELECT seq FROM receipt_events WHERE delivery=? AND claimed=0",
+                         (delivery,)).fetchone()
+        if not row:
+            return None
+        db.execute("UPDATE receipt_events SET claimed=1 WHERE delivery=?", (delivery,))
+        return dict(confirmation=confirmation, event=row[0], status="receipt_received")
 
 
 def revoked_keys(db):

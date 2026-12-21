@@ -19,6 +19,47 @@ import secretary_dispatch as dispatch
 
 
 class DraftContract(unittest.TestCase):
+    def test_receipt_recovery_checks_sequence_and_current_permissions(self):
+        current = ("p", "w", "draw", "instance")
+        peer = sc.Peer("qq", "work", "owner", "private", True)
+
+        class Queue:
+            def enqueue(self, **packet):
+                self.row = dict(key=packet["key"], target=current, delivery="delivery", status="done")
+
+            def lookup(self, key):
+                return self.row
+
+        queue = Queue()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "receipts.db"
+            with closing(sc.open_store(path)) as db:
+                drafts.initialize(db)
+                dispatch.initialize(db)
+                binding = sc.bind(db, peer, {"p": ["w"]}, queries={"p": ["tasks"]})
+                target = drafts.allow_local(db, binding, *current)
+                preview = drafts.record(db, peer, target, "1", current=current, now=0,
+                                        body="draw", output="new.svg")
+                receipt = drafts.record(db, peer, target, "2", current=current, now=1,
+                                        confirm=preview["preview"])
+                args = (peer, binding, current, receipt["confirmation"])
+                dispatch.approve_local(db, *args, now=2, queue=queue)
+                self.assertIsNone(dispatch.claim_receipt(db, *args))
+                queue.row.update(seq=4, report={"summary": "private", "paths": ["secret"]})
+                dispatch.reconcile(db, *args, queue=queue)
+                queue.row.update(seq=5)
+                with self.assertRaises(ValueError):
+                    dispatch.reconcile(db, *args, queue=queue)
+            with closing(sc.open_store(path)) as db:
+                self.assertEqual(dispatch.pending_receipts(db, *args[:3]), [args[-1]])
+                self.assertEqual(dispatch.pending_receipts(db, peer, binding,
+                                                           (*current[:3], "other")), [])
+                sc.revoke_query(db, binding, "p", "tasks")
+                with self.assertRaises(PermissionError):
+                    dispatch.claim_receipt(db, *args)
+                with self.assertRaises(PermissionError):
+                    dispatch.pending_receipts(db, *args[:3])
+
     def test_revoked_batch_recovers_lost_cancel_and_isolates_bad_records(self):
         class Queue:
             def __init__(self):

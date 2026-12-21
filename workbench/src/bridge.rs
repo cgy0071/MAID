@@ -1348,7 +1348,9 @@ mod tests{
     #[ignore = "requires MAID_TEST_PYTHON"]
     fn secretary_private_queue_contract()->Result<()> {
         use std::{io::Write, process::{Command,Stdio}};
-        for (channel,revoke) in [("qq",false),("weixin",false),("qq",true),("weixin",true)] {
+        for (channel,scenario) in ["qq","weixin"].into_iter().flat_map(|c|
+            ["model","revoke","receipt"].into_iter().map(move |s|(c,s))) {
+            let revoke=scenario=="revoke";
             let (mut h,a,b)=fixture("private-queue")?;
             let dst=field(&b,"session_id")?;
             let parser=h.entries[dst].session.parser.clone();
@@ -1356,9 +1358,10 @@ mod tests{
                 format!("\x1b[2J\x1b[H\u{203a} Ask Codex to do anything\r\n{model} high \u{b7} 80% left").as_bytes());
             let context=json!({"channel":channel,"revoke":revoke,"source":a,"target":b,"launch":h.entries[dst].launch_id,
                 "store":Path::new(&h.state).join("private.sqlite")});
-            let run=|record:Value|->Result<Value>{
+            let run=|record:Value,claim:bool|->Result<Value>{
                 let mut input=context.clone();
                 input["record"]=record;
+                input["claim"]=json!(claim);
                 let mut child=Command::new(std::env::var("MAID_TEST_PYTHON")?)
                     .args(["-I","-B","-X","utf8","tests/secretary_queue.py"])
                     .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
@@ -1367,7 +1370,7 @@ mod tests{
                 ensure!(out.status.success(),"Private queue fixture failed");
                 Ok(serde_json::from_slice(&out.stdout)?)
             };
-            let packet=run(Value::Null)?;
+            let packet=run(Value::Null,false)?;
             assert_eq!(packet["target"],json!(["fixture",dst,"draw",h.entries[dst].launch_id]));
             let mut q=request(&a,&b);
             q["key"]=packet["key"].clone();
@@ -1384,7 +1387,7 @@ mod tests{
             let held=call(&mut h,&a,lookup.clone())?;
             assert_eq!(held["reason"],"input_held");
             if revoke {
-                let intent=run(held)?;
+                let intent=run(held,false)?;
                 assert_eq!(intent["status"],"pending");
                 assert_eq!(intent["task"],first["id"]);
                 let cancel=json!({"op":"cancel-queued","id":intent["window"],"task":intent["task"]});
@@ -1398,11 +1401,26 @@ mod tests{
                 h.op(3,json!({"op":"release","id":dst}))?;
                 h.op(1,json!({"op":"receive-grant","id":dst,"count":1,"minutes":5}))?;
                 h.pump()?;
-                assert_eq!(run(call(&mut h,&a,lookup)?)?["status"],"cancelled");
+                assert_eq!(run(call(&mut h,&a,lookup)?,false)?["status"],"cancelled");
                 assert_eq!(getinfo(&h.entries[dst]).receive_left,1);
                 continue;
             }
-            assert_eq!(run(held)?["delivery"],first["id"]);
+            assert_eq!(run(held,false)?["delivery"],first["id"]);
+            if scenario=="receipt" {
+                // Simulate client acceptance without writing private text into a shell.
+                h.db()?.execute("UPDATE tasks SET status='sent' WHERE task_id=?",[field(&first,"id")?])?;
+                let report=json!({"op":"report","delivery":first["id"],"report":{
+                    "summary":"private result","paths":["private.svg"],"checks":"ok","issues":[]}});
+                let ack=call(&mut h,&b,report.clone())?;
+                assert_eq!(call(&mut h,&b,report)?,ack);
+                let done=call(&mut h,&a,lookup)?;
+                assert_eq!(run(done.clone(),false)?["receipt"],ack["seq"]);
+                let notice=run(done.clone(),true)?;
+                assert_eq!(notice["notification"]["status"],"receipt_received");
+                assert!(!notice.to_string().contains("private"));
+                assert!(run(done,true)?["notification"].is_null());
+                continue;
+            }
             frame("gpt-b");
             h.op(3,json!({"op":"release","id":dst}))?;
             assert_eq!(call(&mut h,&a,lookup.clone())?["reason"],"awaiting_grant");
@@ -1410,7 +1428,7 @@ mod tests{
             h.pump()?;
             let end=call(&mut h,&a,lookup)?;
             assert_eq!(end["reason"],"model_changed");
-            assert_eq!(run(end)?["status"],"failed");
+            assert_eq!(run(end,false)?["status"],"failed");
             assert_eq!(getinfo(&h.entries[dst]).receive_left,1);
             assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,1);
         }
