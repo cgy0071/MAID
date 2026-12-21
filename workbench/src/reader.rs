@@ -213,15 +213,19 @@ pub(super) fn split(f:&mut Frame,a:&mut App,mut doc:Rect,foot:Rect)->bool{
     let border=|active|themed(a.color,if active{BRIGHT}else{PASSIVE_BORDER});
     if !chat.is_empty(){
         let w=&a.wins[i];
-        let state=if w.external.is_none() && !w.managed_live(){"Client exited · Esc for recovery"}
+        let exited=w.external.is_none() && !w.managed_live();
+        let state=if exited{"CLIENT EXITED"}
             else if w.output_unavailable{"Output unavailable"}else{"Read only"};
-        let title=format!(" Chat | {caption} | {state} ");
+        let title=if exited{format!(" CLIENT EXITED | {caption} ")}else{format!(" Chat | {caption} | {state} ")};
         let block=panel(&title,a.color).border_style(border(v.chat_focus));
         let area=block.inner(chat);
         f.render_widget(block,chat);
         // Match the standalone terminal, including empty cells after reflow.
         f.render_widget(ratatui::widgets::Clear,area);
-        if w.external.is_some(){crate::transcript::draw_cached(f,area,&w.body,a.color,a.scroll);}
+        if exited{
+            a.buttons.push((chat,Click::Cancel));
+            f.render_widget(Paragraph::new("[Open recovery]  Click here or press Esc to see restart options.").wrap(Wrap{trim:true}),area);
+        }else if w.external.is_some(){crate::transcript::draw_cached(f,area,&w.body,a.color,a.scroll);}
         else if let Some(p)=&w.screen{
             grid_window(f,area,p.screen(),a.color,false,&mut a.pan,w.displayed_scroll>0);
         }else{f.render_widget(Paragraph::new("Waiting for output..."),area)}

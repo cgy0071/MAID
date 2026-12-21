@@ -3027,8 +3027,15 @@ mod tests{
                 assert!(term.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>().contains("see ("));
             }
         }
-        key(&mut a,KeyEvent::new(K::Esc,Mod::NONE),Path::new("unused"),10).unwrap();
+        a.wins[0].kind="recovery-resume-codex".into();
+        render(&mut a);
+        let Page::Reader(v)=&a.page else{panic!()};
+        let action=a.buttons.iter().find(|(r,_)|*r==v.chat).unwrap().1;
+        let text=t.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
+        assert!(text.contains("CLIENT EXITED") && !text.contains("Read only") && !text.contains("see ("));
+        click(&mut a,Path::new("unused"),action).unwrap();
         assert!(matches!(a.page,Page::Conversation) && !a.typing);
+        assert_eq!(a.recovery(),Some(0));
     }
     #[test]
     fn markdown_project_reader_reflows_and_returns_to_tree(){
