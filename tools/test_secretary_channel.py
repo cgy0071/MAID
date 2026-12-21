@@ -14,6 +14,46 @@ import secretary_channel as sc
 from secretary_adapters import QQ, WorkChat
 
 
+import secretary_drafts as drafts
+
+
+class DraftContract(unittest.TestCase):
+    def test_replay_and_rebinding(self):
+        for channel in ("qq", "weixin"):
+            with self.subTest(channel=channel), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "preview.db"
+                peer = sc.Peer(channel, "work", "owner", "private", True)
+                current = ("p", "w", "Draw", "instance1")
+                content = dict(body="补上单位 10 ms", output="new.svg")
+                with closing(sc.open_store(path)) as db:
+                    drafts.initialize(db)
+                    binding = sc.bind(db, peer, {"p": ["w"]})
+                    target = drafts.allow_local(db, binding, *current)
+                    args = dict(current=current, now=10)
+                    item = drafts.record(db, peer, target, "1", **args, **content)
+                    self.assertIsNone(item["confirmation"])
+                    self.assertEqual(item, drafts.record(db, peer, target, "1", **args, **content))
+                    with self.assertRaises(ValueError):
+                        drafts.record(db, peer, target, "1", **args, body="edit", output="new.svg")
+                    args.update(confirm=item["preview"])
+                    for field in ("account", "chat", "sender"):
+                        with self.assertRaises(PermissionError):
+                            drafts.record(db, replace(peer, **{field: "other"}), target, "2", **args)
+                    with self.assertRaises(PermissionError):
+                        drafts.record(db, peer, target, "2", **dict(args, current=(*current[:3], "new")))
+                    with self.assertRaises(ValueError):
+                        drafts.record(db, peer, target, "2", **dict(args, now=610))
+                    result = drafts.record(db, peer, target, "2", **args)
+                    self.assertTrue(result["confirmation"])
+                with closing(sc.open_store(path)) as db:
+                    for event in ("2", "3"):
+                        self.assertEqual(result, drafts.record(db, peer, target, event, **args))
+                    drafts.allow_local(db, binding, *current)
+                    with self.assertRaises(PermissionError):
+                        drafts.record(db, peer, target, "4", **args)
+                    self.assertEqual(db.execute("SELECT count(*) FROM previews").fetchone(), (1,))
+
+
 class Contract(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
