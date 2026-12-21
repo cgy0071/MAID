@@ -150,11 +150,14 @@ If dragging is unavailable, press `Y` in a read-only chat. Use the arrow keys an
 ```text
 status demo
 tasks demo
+alerts demo
 files demo
 draft new.md Write the project report
 confirm
 quit
 ```
+
+`alerts demo` counts up to eight recent events per authorized window. Returning to idle does not mean review passed. Approval prompts are historical; use `status demo` for current activity. The demo explicitly grants this query.
 
 The project and ledger are temporary. File queries return registered metadata only. `confirm` confirms the latest valid draft without dispatching it. Exiting removes the demo data. No login, platform connection or local host is required.
 

@@ -895,6 +895,12 @@
         use std::{io::Write, process::{Command,Stdio}};
         let (mut h,a,b)=fixture("secretary-channel")?;
         h.entries.get_mut(a["session_id"].as_str().unwrap()).unwrap().info.secretary=true;
+        for (text,ticks) in [("Working (esc to interrupt)",2),("› Ask Codex to do anything",4),("",1)] {
+            let s=&h.entries[field(&b,"session_id")?].session;
+            s.parser.lock().unwrap().process(format!("\x1b[2J\x1b[H{text}").as_bytes());
+            s.generation.fetch_add(1,std::sync::atomic::Ordering::Release);
+            for _ in 0..ticks { h.notifications.poll(&h.entries); }
+        }
         for mode in ["awo", "notice"] {
             h.db()?.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,mode,status)
                 VALUES(?1,?2,?3,'private',0,?1,'done')",

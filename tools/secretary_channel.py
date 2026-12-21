@@ -31,7 +31,7 @@ def open_store(path):
             PRIMARY KEY(binding,project,window));
         CREATE TABLE IF NOT EXISTS query_permissions (
             binding TEXT REFERENCES bindings, project TEXT NOT NULL,
-            action TEXT NOT NULL CHECK(action IN ('status','tasks','files')),
+            action TEXT NOT NULL CHECK(action IN ('status','tasks','files','alerts')),
             PRIMARY KEY(binding,project,action));
         CREATE TABLE IF NOT EXISTS inbox (
             channel TEXT, binding TEXT REFERENCES bindings, chat TEXT, event TEXT,
@@ -51,6 +51,22 @@ def open_store(path):
             binding TEXT REFERENCES bindings, project TEXT, name TEXT, size INTEGER, modified TEXT,
             PRIMARY KEY(binding,project,name));
     """)
+    # Older stores constrain the action names. Preserve exactly their grants.
+    def legacy_permissions():
+        schema, = db.execute("SELECT sql FROM sqlite_master WHERE name='query_permissions'").fetchone()
+        return "CHECK(action IN ('status','tasks','files'))" in schema
+
+    if legacy_permissions():
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if legacy_permissions():
+                db.execute("""CREATE TABLE query_permissions_next (
+                    binding TEXT REFERENCES bindings, project TEXT NOT NULL,
+                    action TEXT NOT NULL CHECK(action IN ('status','tasks','files','alerts')),
+                    PRIMARY KEY(binding,project,action))""")
+                db.execute("INSERT INTO query_permissions_next SELECT binding,project,action FROM query_permissions")
+                db.execute("DROP TABLE query_permissions")
+                db.execute("ALTER TABLE query_permissions_next RENAME TO query_permissions")
     return db
 
 
@@ -110,8 +126,8 @@ def bind(db, peer, projects, *, catalogs=None, queries=None):
             db.executemany("INSERT INTO grants VALUES(?,?,?)",
                            [(binding, project, window) for window in windows])
             actions = queries.get(project, ())
-            if not isinstance(actions, (list, tuple)) or not set(actions) <= {"status", "tasks"}:
-                raise ValueError("Expected explicit status or tasks permissions")
+            if not isinstance(actions, (list, tuple)) or not set(actions) <= {"status", "tasks", "alerts"}:
+                raise ValueError("Expected explicit status, tasks or alerts permissions")
             allowed = set(actions)
             if project in (catalogs or {}):
                 allowed.add("files")
@@ -166,6 +182,25 @@ def recent_tasks(project, rows):
         f"{key}={value}" for key, value in counts.items())
 
 
+def recent_alerts(project, rows):
+    counts = {"finished": 0, "approval": 0}
+    for row in rows:
+        alerts = row["progress"].get("recent_alerts")
+        if not isinstance(alerts, list) or len(alerts) > 8:
+            raise ValueError("Expected recent host alerts")
+        previous = None
+        for alert in alerts:
+            if not isinstance(alert, dict) or alert.get("kind") not in ("finished", "approval"):
+                raise ValueError("Invalid alert kind")
+            seq = alert.get("sequence")
+            if type(seq) is not int or seq < 1 or (previous is not None and seq != previous + 1):
+                raise ValueError("Invalid alert sequence")
+            previous = seq
+            counts[alert["kind"]] += 1
+    return (f"{project}: last 8 alerts/window: idle_after_work={counts['finished']} "
+            f"approval_prompts={counts['approval']}")
+
+
 def status_summary(project, rows):
     counts = [w[k] for w in rows for k in ("queued", "sent")]
     if any(type(n) is not int or n < 0 for n in counts):
@@ -193,8 +228,8 @@ def receive_event(db, peer, event, snapshot):
     if (channel, chat) != (peer.channel, peer.chat):
         raise PermissionError("Channel mismatch")
     command, _, project = text.partition(" ")
-    if command not in ("status", "tasks", "files") or not project or any(c.isspace() for c in project):
-        raise ValueError("Expected status, tasks or files followed by PROJECT_ID")
+    if command not in ("status", "tasks", "files", "alerts") or not project or any(c.isspace() for c in project):
+        raise ValueError("Expected status, tasks, alerts or files followed by PROJECT_ID")
     key = channel, binding, chat, event_id
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -219,6 +254,8 @@ def receive_event(db, peer, event, snapshot):
                 f"{name} | {size} B | {modified}" for name, size, modified in files)
         elif command == "tasks":
             body = recent_tasks(project, rows)
+        elif command == "alerts":
+            body = recent_alerts(project, rows)
         else:
             body = status_summary(project, rows)
         request = uuid4().hex

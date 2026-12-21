@@ -1,5 +1,9 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 私聊提示查询
+
+单独授予 alerts，旧库迁移不追加授权。D:/anaconda/python.exe 3.12.4 和隔离 Python 3.10.11 各通过 32 项秘书测试，覆盖撤权、旧库升级、异常序号和两种渠道演示。两版均通过 secretary_channel_snapshot_contract：Rust 测试宿主识别合成 Working→Idle，随后清屏，QQ、微信各查询到一次历史空闲提示而当前活动为 Unknown。未连接真实平台。
+
 ## 2026-12-22 私聊按窗口撤权
 
 补充并发复验：已记录有效回执的任务撤权后不再查队列或发通知；只有 done、没有有效回执的活动授权仍允许后续核对。迟到的 queued、sent、failed、cancelled 不覆盖既有回执。第二个 SQLite 连接在查询期间确认取消后，原连接收到过时 queued 判为 unverified，不再发取消请求。两项缺陷修复前复现，修复后 Python 3.12.4、3.10.11 各 31 项与 Rust 私聊专项均通过；新增双连接断言在两版各单独复测通过。

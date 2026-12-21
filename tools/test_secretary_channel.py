@@ -24,7 +24,7 @@ class DraftContract(unittest.TestCase):
     def test_offline_private_chat_entry(self):
         script = Path(__file__).with_name("secretary_demo.py")
         for platform in ("qq", "weixin"):
-            commands = ("status demo\ntasks demo\nfiles demo\nstatus other\n"
+            commands = ("status demo\ntasks demo\nalerts demo\nfiles demo\nstatus other\n"
                         "draft old.md old\ndraft incomplete\nconfirm\n"
                         "draft new.md 撰写报告\nconfirm\nconfirm\nquit\nstatus demo\n")
             result = subprocess.run([sys.executable, "-X", "utf8", "-B", str(script), platform],
@@ -34,6 +34,7 @@ class DraftContract(unittest.TestCase):
             for marker in ("done=1", "report.md", "Rejected: No active work chat grant", "撰写报告"):
                 self.assertIn(marker, output)
             self.assertEqual(output.count("live=1/1"), 1)
+            self.assertIn("idle_after_work=1 approval_prompts=1", output)
             self.assertEqual(output.count("No current draft."), 2)
             self.assertEqual(output.count("No task dispatched."), 1)
 
@@ -925,6 +926,39 @@ chat.deliver(db, sys.argv[3], submit, now=1)
             chat.deliver(self.db, task, self.fail, now=1)
         self.assertEqual(chat.deliver(self.db, status, lambda _: "accepted", now=1), "accepted")
 
+    def test_alert_permission_upgrade_filters_windows_and_rechecks_grant(self):
+        with self.db:
+            self.db.execute("ALTER TABLE query_permissions RENAME TO saved")
+            self.db.execute("""CREATE TABLE query_permissions (
+                binding TEXT REFERENCES bindings, project TEXT NOT NULL,
+                action TEXT NOT NULL CHECK(action IN ('status','tasks','files')),
+                PRIMARY KEY(binding,project,action))""")
+            self.db.execute("INSERT INTO query_permissions SELECT * FROM saved")
+            self.db.execute("DROP TABLE saved")
+        event = dict(self.event, text="alerts p")
+        with closing(sc.open_store(self.path)) as db:
+            self.assertEqual(sc.authorize(db, self.peer, self.binding, "p", "tasks"), {"w1"})
+            with self.assertRaises(PermissionError):
+                sc.receive(db, self.peer, event, self.snapshot)
+            sc.revoke(db, self.binding)
+            binding = sc.bind(db, self.peer, {"p": ["w1"]}, queries={"p": ["alerts"]})
+            event["bindingId"] = binding
+            progress = self.snapshot["windows"][0]["progress"]
+            alert = dict(kind="approval", sequence=8, body="secret")
+            for invalid in (None, [alert, alert], [alert] * 9, [dict(alert, kind="secret")]):
+                progress["recent_alerts"] = invalid
+                with self.assertRaises(ValueError):
+                    sc.receive(db, self.peer, event, self.snapshot)
+            progress["recent_alerts"] = [alert]
+            request = sc.receive(db, self.peer, event, self.snapshot)
+            progress["recent_alerts"] = []
+            self.assertEqual(sc.receive(db, self.peer, event, self.snapshot), request)
+            body, = db.execute("SELECT body FROM replies WHERE request=?", (request,)).fetchone()
+            self.assertEqual(body, "p: last 8 alerts/window: idle_after_work=0 approval_prompts=1")
+            sc.revoke_query(db, binding, "p", "alerts")
+            with self.assertRaises(PermissionError):
+                WorkChat(self.peer, binding).deliver(db, request, self.fail, now=5)
+
     def test_legacy_store_does_not_infer_query_permissions(self):
         request = self.receive()
         chat = WorkChat(self.peer, self.binding)
@@ -1049,7 +1083,7 @@ if __name__ == "__main__":
     with closing(sc.open_store(":memory:")) as db:
         for channel in ("qq", "weixin"):
             peer = sc.Peer(channel, "work", "owner", "owner", True)
-            binding = sc.bind(db, peer, {"p": [sample["window"]]}, queries={"p": ["status", "tasks"]})
+            binding = sc.bind(db, peer, {"p": [sample["window"]]}, queries={"p": ["status", "tasks", "alerts"]})
             chat = WorkChat(peer, binding)
             if channel == "qq":
                 raw = dict(scope="c2c", senderId="owner", peerId="owner", messageId="1", text="status p")
@@ -1071,4 +1105,14 @@ if __name__ == "__main__":
             chat.deliver(db, request, lambda p: sent.append(p) or "accepted", now=1)
             text = sent[0]["text"] if channel == "qq" else sent[0]["msg"]["item_list"][0]["text_item"]["text"]
             assert text == "p: tasks in last 5 incoming/window: queued=0 sent=0 done=1 failed=0 cancelled=0 other=0"
-        assert db.execute("SELECT count(*) FROM replies WHERE state='accepted'").fetchone() == (4,)
+            if channel == "qq":
+                raw.update(messageId="3", text="alerts p")
+            else:
+                raw["message_id"] = "3"
+                raw["item_list"][0]["text_item"]["text"] = "alerts p"
+            request = chat.ingest(db, raw, sample["snapshot"])
+            sent.clear()
+            chat.deliver(db, request, lambda p: sent.append(p) or "accepted", now=2)
+            text = sent[0]["text"] if channel == "qq" else sent[0]["msg"]["item_list"][0]["text_item"]["text"]
+            assert text == "p: last 8 alerts/window: idle_after_work=1 approval_prompts=0", text
+        assert db.execute("SELECT count(*) FROM replies WHERE state='accepted'").fetchone() == (6,)

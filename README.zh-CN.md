@@ -150,11 +150,14 @@ flowchart LR
 ```text
 status demo
 tasks demo
+alerts demo
 files demo
 draft new.md 撰写项目报告
 confirm
 quit
 ```
+
+`alerts demo` 汇总每个获准窗口最近最多 8 条提示。工作后回到空闲不代表审核通过，历史审批提示也不代表当前仍需审批。查看当前状态请用 `status demo`。示例单独开启了提示查询权限。
 
 示例项目和账本均为临时数据。文件查询只返回登记信息，`confirm` 仅确认最近的有效草稿，不派发任务。退出后清除示例数据。无需登录，不连接真实账号或本机宿主。
 
