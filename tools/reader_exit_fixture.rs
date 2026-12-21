@@ -22,7 +22,7 @@ fn main() {
         let width = info[0];
         if last != width {
             last = width;
-            print!("\x1b[H\x1b[2Jdemo.html\r\nWidth={width} PID={}\r\n{}\r\nprompt\r\n",
+            print!("\x1b[H\x1b[2Jdemo.html:42:8\r\nnotes.md#L42\r\nWidth={width} PID={}\r\n{}\r\nprompt\r\n",
                    std::process::id(), "-".repeat(width as usize));
             std::io::stdout().flush().unwrap();
         }

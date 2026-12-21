@@ -34,7 +34,9 @@ for i in range(b[6],b[8]+1):
 def exercise(base):
     project = base / "work"
     project.mkdir()
-    (project / "demo.html").write_text("<html>Hello</html>")
+    document = ("中" * 100 + "\n\n") * 20 + "before\n**TARGET42**\n" + "after\n" * 100
+    for name in ("demo.html", "notes.md"):
+        (project / name).write_text(document, encoding="utf-8")
     index = base / "projects.json"
     index.write_text(json.dumps({"projects": {"Viewport": {"repository": "work"}}}))
     env = {k: v for k, v in os.environ.items()
@@ -85,8 +87,25 @@ def exercise(base):
             term.write(key)
             time.sleep(0.2)
         original = client(234)
-        tap("demo.html")
-        until("Source / demo.html")
+        def verify_source(name):
+            header = f"Source / {name}   42"
+            rows = until(header).splitlines()
+            i = next(i for i, row in enumerate(rows) if header in row)
+            assert "**TARGET42**" in rows[i + 1], rows[i:i + 2]
+
+        tap("#L42")
+        verify_source("notes.md")
+        assert client(104) == original
+        term.setwinsize(52, 200)
+        until("Width=72 PID=")
+        verify_source("notes.md")
+        term.setwinsize(72, 270)
+        assert client(104) == original
+        verify_source("notes.md")
+        term.write("\x1b")
+        assert client(234) == original
+        tap(":42:8")
+        verify_source("demo.html")
         assert client(104) == original
         flag = project / "exit-test"
         flag.touch()
