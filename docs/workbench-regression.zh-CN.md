@@ -10,7 +10,9 @@ Windows 打包后执行 `python -B tools/verify_windows_package.py dist/MAID-<�
 
 阅读器：在同一项目放置 report.md、report.md.txt、report.md.exe 与 guide.MARKDOWN。M 列表只展示 Markdown 文件和目录。点击长文件名前半段应打开完整文件名对应的源码，不能误开短文件；不支持的后缀、二进制及超过 2 MiB 的文件拒绝读取。ConPTY 分屏冒烟用模拟客户端打开 demo.html，检查源码只读、边栏保留、聊天宽度 234 → 104 → 234。
 
-2026-12-22 Windows 本地复核：独立检出 MAID 5f92440 和 CI 固定的 AWO f05e95394cdb1eb1e6bcf847801abe3621894ef9，放在同一临时目录下，分别命名为 maid 和 agent-workflow-orchestrator。使用 D:/anaconda/python.exe 3.12.4、pypdf 6.21.4、PYTHONUTF8=1，根目录 `-B -m unittest discover` 33/33 通过，另跑渠道 16/16。Windows PowerShell 5.1 的 tools/test_installer_host.ps1 通过 4 个场景。不能用 AWO 的 git archive 替代检出：其 export-ignore 排除 scripts/test_*.py，会导致四项导入错误。未覆盖 Ubuntu、Python 3.10 或 GitHub 托管运行器。
+2026-12-22 Windows 本地复核：独立检出 MAID 5f92440 和 CI 固定的 AWO f05e95394cdb1eb1e6bcf847801abe3621894ef9，放在同一临时目录下，分别命名为 maid 和 agent-workflow-orchestrator。使用 D:/anaconda/python.exe 3.12.4、pypdf 6.21.4、PYTHONUTF8=1，根目录 `-B -m unittest discover` 33/33 通过，另跑渠道 16/16。Windows PowerShell 5.1 的 tools/test_installer_host.ps1 通过 4 个场景。不能用 AWO 的 git archive 替代检出：其 export-ignore 排除 scripts/test_*.py，会导致四项导入错误。
+
+为覆盖 CI 指定的 Python 3.10，另用隔离的 Python Software Foundation NuGet Python 3.10.11 x64（SQLite 3.40.1，pypdf 6.21.4），独立检出 MAID a743764 与上述相同 AWO 提交，禁用用户 site-packages。Windows 主回归 33/33、渠道 16/16、Rust 调用该解释器的 secretary_channel_snapshot_contract 1/1 通过。未覆盖 Ubuntu 或 GitHub 托管运行器。
 
 独立工作账号离线查询（2026-12-22，Python 3.12.4）：
 
