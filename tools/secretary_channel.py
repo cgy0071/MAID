@@ -76,6 +76,10 @@ def authorize(db, peer, binding, project):
 
 
 def receive(db, peer, event, snapshot):
+    return receive_event(db, peer, event, snapshot)[0]
+
+
+def receive_event(db, peer, event, snapshot):
     """Atomically save one status request and its immutable, filtered response."""
     keys = ("channel", "bindingId", "chatId", "eventId", "text")
     if set(event) != set(keys) or any(type(v) is not str or not v.strip() for v in event.values()):
@@ -95,7 +99,7 @@ def receive(db, peer, event, snapshot):
         if saved:
             if saved[0] != text:
                 raise ValueError("Event payload changed")
-            return saved[1]
+            return saved[1], False
         rows = [w for w in snapshot["windows"] if not w["secretary"]
                 and w["progress"]["window"] in windows]
         if len(rows) != len(windows) or {w["progress"]["window"] for w in rows} != windows:
@@ -110,7 +114,7 @@ def receive(db, peer, event, snapshot):
         db.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,?)", (*key, text, request, project))
         db.execute("INSERT INTO replies(reply,request,body) VALUES(?,?,?)",
                    (uuid4().hex, request, body))
-        return request
+        return request, True
 
 
 def claim(db, peer, request, *, now, context_valid):

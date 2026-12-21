@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import secretary_channel as sc
+from secretary_adapters import WorkChat
 
 
 class Contract(unittest.TestCase):
@@ -30,6 +31,63 @@ class Contract(unittest.TestCase):
 
     def receive(self):
         return sc.receive(self.db, self.peer, self.event, self.snapshot)
+
+    def adapter(self, channel):
+        peer = replace(self.peer, channel=channel, chat="owner")
+        return WorkChat(peer, sc.bind(self.db, peer, {"p": ["w1"]}))
+
+    def test_qq_original_private_route(self):
+        chat = self.adapter("qq")
+        raw = dict(scope="c2c", senderId="owner", peerId="owner", messageId="001", text="status p")
+        for bad in [dict(scope="group"), dict(senderId="stranger"), dict(peerId="other"),
+                    dict(quote="status p"), dict(messageId=1.0)]:
+            with self.assertRaises((PermissionError, ValueError)):
+                chat.ingest(self.db, raw | bad, self.snapshot)
+        request = chat.ingest(self.db, raw, self.snapshot)
+        self.assertEqual(chat.ingest(self.db, raw, self.snapshot), request)
+        self.assertEqual(chat.pending(self.db, 1), [request])
+        with self.assertRaises(PermissionError):
+            self.adapter("weixin").deliver(self.db, request, self.fail, now=1)
+        sent = []
+        chat.deliver(self.db, request, lambda p: sent.append(p) or "accepted", now=2)
+        self.assertEqual(sent, [dict(target=dict(scope="c2c", targetId="owner", msgId="001"),
+                                     text="p: live=1/1 queued=1 sent=2")])
+        self.assertEqual(chat.pending(self.db, 3), [])
+
+    def test_weixin_context_expiry_and_unknown_delivery(self):
+        chat = self.adapter("weixin")
+        raw = dict(message_type=1, from_user_id="owner", message_id=9999999999999999999,
+                   context_token="mock-context", item_list=[dict(type=1, text_item=dict(text="status p"))])
+        for bad in [dict(group_id="group"), dict(to_user_id="fun"), dict(message_type=True),
+                    dict(context_token=""), dict(item_list=raw["item_list"] * 2)]:
+            with self.assertRaises((PermissionError, ValueError)):
+                chat.ingest(self.db, raw | bad, self.snapshot)
+        request = chat.ingest(self.db, raw, self.snapshot)
+        self.assertEqual(self.db.execute("SELECT event FROM inbox").fetchone(), (str(raw["message_id"]),))
+        self.assertNotIn("mock-context", repr(chat))
+        self.assertNotIn("mock-context", "".join(self.db.iterdump()))
+        chat.deliver(self.db, request, lambda _: "not_submitted", now=1)
+        with closing(sc.open_store(self.path)) as db:
+            chat = WorkChat(chat.peer, chat.binding)
+            self.assertEqual(chat.pending(db, 3), [request])
+            self.assertEqual(chat.ingest(db, raw, self.snapshot), request)
+            self.assertIsNone(chat.deliver(db, request, self.fail, now=3))
+            second = chat.ingest(db, raw | dict(message_id="next", context_token="fresh"), self.snapshot)
+            self.assertEqual(chat.ingest(db, raw, self.snapshot), request)
+
+            def timeout(payload):
+                self.assertEqual(payload["msg"]["context_token"], "fresh")
+                self.assertEqual(payload["msg"]["to_user_id"], "owner")
+                raise TimeoutError()
+            with self.assertRaises(TimeoutError):
+                chat.deliver(db, request, timeout, now=4)
+            self.assertEqual(chat.pending(db, 5), [second])
+            chat.expire()
+            self.assertIsNone(chat.deliver(db, second, self.fail, now=6))
+            sc.revoke(db, chat.binding)
+            self.assertEqual(chat.pending(db, 7), [])
+            with self.assertRaises(PermissionError):
+                chat.deliver(db, second, self.fail, now=8)
 
     def test_concurrent_replay_and_single_claim(self):
         def run(request):
@@ -104,12 +162,17 @@ if __name__ == "__main__":
     sample = json.load(sys.stdin)
     with closing(sc.open_store(":memory:")) as db:
         for channel in ("qq", "weixin"):
-            peer = sc.Peer(channel, "work", "owner", "private", True)
+            peer = sc.Peer(channel, "work", "owner", "owner", True)
             binding = sc.bind(db, peer, {"p": [sample["window"]]})
-            event = dict(channel=channel, bindingId=binding, chatId=peer.chat,
-                         eventId="1", text="status p")
-            request = sc.receive(db, peer, event, sample["snapshot"])
-            reply = sc.claim(db, peer, request, now=0, context_valid=True)
-            assert reply["text"] == "p: live=1/1 queued=0 sent=0"
-            assert sc.finish(db, reply["replyId"], reply["attempt"], "accepted", now=0)
+            chat = WorkChat(peer, binding)
+            if channel == "qq":
+                raw = dict(scope="c2c", senderId="owner", peerId="owner", messageId="1", text="status p")
+            else:
+                raw = dict(message_type=1, from_user_id="owner", message_id="1", context_token="mock",
+                           item_list=[dict(type=1, text_item=dict(text="status p"))])
+            request = chat.ingest(db, raw, sample["snapshot"])
+            sent = []
+            chat.deliver(db, request, lambda p: sent.append(p) or "accepted", now=0)
+            text = sent[0]["text"] if channel == "qq" else sent[0]["msg"]["item_list"][0]["text_item"]["text"]
+            assert text == "p: live=1/1 queued=0 sent=0"
         assert db.execute("SELECT count(*) FROM replies WHERE state='accepted'").fetchone() == (2,)
