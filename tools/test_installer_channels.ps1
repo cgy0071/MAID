@@ -1,0 +1,83 @@
+param(
+    [Parameter(Mandatory)][string]$Stable,
+    [Parameter(Mandatory)][string]$Preview
+)
+# Exercise the generated CMD and cached PowerShell manager using local release assets.
+$ErrorActionPreference = 'Stop'
+$sandbox = Join-Path ([IO.Path]::GetTempPath()) ("maid channels " + [guid]::NewGuid().ToString('N'))
+$root = Join-Path $sandbox 'install'
+$data = Join-Path $sandbox 'existing data'
+$assets = Join-Path $sandbox 'assets'
+$launcher = Join-Path $root 'bin\maid.cmd'
+$index = Join-Path $data 'projects.json'
+$saved = @(Get-ChildItem Env:MAID_*)
+try {
+    foreach ($item in $saved) { [Environment]::SetEnvironmentVariable($item.Name,$null,'Process') }
+    $env:MAID_NO_UPDATE_CHECK = '1'
+    [void][IO.Directory]::CreateDirectory($assets)
+    [void][IO.Directory]::CreateDirectory($data)
+    foreach ($archive in @($Stable,$Preview)) {
+        $file = Get-Item -LiteralPath $archive
+        Copy-Item -LiteralPath $file.FullName -Destination $assets
+        Copy-Item -LiteralPath ([IO.Path]::ChangeExtension($file.FullName,'sha256')) -Destination $assets
+    }
+    $env:MAID_TRIAL_ASSETS = $assets
+    $env:MAID_TRIAL_STABLE = (Get-Item -LiteralPath $Stable).BaseName -replace '^MAID-|-windows-x64$',''
+    $env:MAID_TRIAL_PREVIEW = (Get-Item -LiteralPath $Preview).BaseName -replace '^MAID-|-windows-x64$',''
+    $stub = @'
+function Invoke-WebRequest([switch]$UseBasicParsing,$Uri,$Method,$TimeoutSec,$ErrorAction,$OutFile) {
+    if ($Uri.EndsWith('/latest')) {
+        return @{BaseResponse=@{ResponseUri=[uri]"https://github.com/cgy0071/MAID/releases/tag/v$env:MAID_TRIAL_STABLE"}}
+    }
+    if ($Uri.EndsWith('.atom')) {
+        return @{Content="<feed><entry><link href='https://github.com/cgy0071/MAID/releases/tag/v$env:MAID_TRIAL_PREVIEW'/></entry></feed>"}
+    }
+    $asset = Join-Path $env:MAID_TRIAL_ASSETS ([IO.Path]::GetFileName($Uri))
+    if ($OutFile) { Copy-Item -LiteralPath $asset -Destination $OutFile; return }
+    return @{Content=[IO.File]::ReadAllText($asset)}
+}
+'@
+    $script = Join-Path $sandbox 'install.ps1'
+    $original = [IO.File]::ReadAllText((Resolve-Path "$PSScriptRoot\..\install.ps1"))
+    $anchor = 'function Invoke-MaidInstaller {'
+    if (-not $original.Contains($anchor)) { throw 'Cannot isolate HTTP requests' }
+    [IO.File]::WriteAllText($script,$original.Replace($anchor,"$anchor`n$stub`n"))
+    [IO.File]::WriteAllText($index,'{"projects":{"sample":{"repository":"work"}}}')
+    $hash = (Get-FileHash -LiteralPath $index).Hash
+    function Verify-Channel($number) {
+        $reported = & $launcher --version
+        if ($LASTEXITCODE -or $reported -cne "MAID $number") { throw "Wrong launcher: $reported" }
+        $settings = Get-Content -LiteralPath (Join-Path $root "releases\$number\maid-install.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($settings.index -ne $index -or (Get-FileHash -LiteralPath $index).Hash -ne $hash) { throw 'Index changed' }
+    }
+    & $script -NoPath -InstallDir $root -DataDir $data -Channel preview
+    Verify-Channel $env:MAID_TRIAL_PREVIEW
+    foreach ($track in @('stable','preview')) {
+        & $launcher install $track
+        if ($LASTEXITCODE) { throw "Failed to install $track" }
+        $expected = if ($track -eq 'stable') { $env:MAID_TRIAL_STABLE } else { $env:MAID_TRIAL_PREVIEW }
+        Verify-Channel $expected
+        & $launcher update
+        if ($LASTEXITCODE) { throw "Failed to update $track" }
+        Verify-Channel $expected
+    }
+    # Damage only the temporary copy. An installed release must not bypass validation.
+    [IO.File]::AppendAllText((Join-Path $assets ([IO.Path]::GetFileName($Stable))), 'corrupt')
+    try {
+        $ErrorActionPreference = 'Continue'
+        $failure = & $launcher install stable 2>&1
+    } finally { $ErrorActionPreference = 'Stop' }
+    if (!$LASTEXITCODE -or "$failure" -notmatch 'SHA-256 verification') { throw 'Expected checksum rejection' }
+    Verify-Channel $env:MAID_TRIAL_PREVIEW
+    Write-Host 'PASS: channel switches, updates, rejected corrupt package and preserved custom index'
+} finally {
+    foreach ($name in 'MAID_NO_UPDATE_CHECK','MAID_TRIAL_ASSETS','MAID_TRIAL_STABLE','MAID_TRIAL_PREVIEW') {
+        [Environment]::SetEnvironmentVariable($name,$null,'Process')
+    }
+    foreach ($item in $saved) { [Environment]::SetEnvironmentVariable($item.Name,$item.Value,'Process') }
+    $dir = Get-Item -LiteralPath $sandbox
+    if ($dir.Parent.FullName -eq [IO.Path]::GetTempPath().TrimEnd('\') -and
+        $dir.Name -match '^maid channels [0-9a-f]{32}$' -and !($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+    }
+}

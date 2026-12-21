@@ -88,6 +88,8 @@ AWO ee68122，D:/anaconda/python.exe 3.12.4，独立临时目录。设置 AWO_RO
 
 ### 2026-12-22 · 正式版隔离试构建（未发布）
 
+安装器专项：Windows PowerShell 5.1 运行 `powershell.exe -NoProfile -File tools/test_installer_channels.ps1 -Stable <正式版ZIP> -Preview <预览版ZIP>`。两个本地包各需同目录同名 .sha256。仅模拟 HTTP 响应，在含空格的独立目录执行实际安装器及生成的 maid.cmd、manage.ps1。预览首装 → install stable → update → install preview → update 通过。损坏临时正式包后校验拒绝，启动器保持预览版。每步验证自定义索引路径与文件摘要；使用 -NoPath，未测真实下载和用户 PATH。
+
 同宿主指纹跨渠道专项：将 MAID_TEST_OLD_EXE 和 MAID_TEST_NEW_EXE 分别指向 rc.20 和正式版试包解压后的 maid.exe，运行 `cargo test --locked --manifest-path workbench/Cargo.toml compatible_packages_keep_writer_and_draft -- --ignored --nocapture`，然后交换两者重跑。两个方向均返回 Host compatible，原进程存活、同一 Shell 的未提交输入可连续编辑，第二个前端在原输入权释放前不能接管，释放后能接管。只验证两个程序的 --upgrade-host 行为，未切换本机安装渠道。
 
 从 fa9ed1d 导出源文件，包含本次 build.rs 宿主子目录指纹修复，仅在隔离副本中将 Cargo.toml 和 Cargo.lock 的版本改为 0.12.0。只改 ui.rs 时宿主指纹不变；只改 host/sounds.rs 时指纹变化。试包 SHA-256：`a86be6a5586393fb99ff5c71e0b538a59ed681dd3c0077e0b8e65875ddd974fc`。不含预览或演示启动器，包含项目文件技能。Rust 289 通过、28 默认跳过，解包冒烟 5/5，rc.19 至试包的真实 Codex 离线升级核对 2 个绑定、0 个额外窗口。正式发版时须按最终提交重新构建及校验。
