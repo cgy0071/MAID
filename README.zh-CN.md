@@ -37,6 +37,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 **预览版**可提前体验新功能，也可能存在影响日常工作的缺陷。两个通道共用真实项目和会话数据，切回稳定版不会撤销数据变更。只想试用界面时，请运行 `maid --demo`。
 
+`maid update` 只更新当前通道。如果只能找到旧版本，或已安装预览版但发布列表里没有预览版，当前版本会继续生效。要主动切回稳定版，请运行 `maid install stable`。
+
 切换通道后运行 `maid --diagnose`。若显示 `Host: compatible`，可继续使用。若显示 `Update ready`，请参阅[更新后台宿主](#更新后台宿主)。若回退后提示宿主比工作台新，请用 `maid install preview` 切回预览版，等当前工作结束后再降级。
 
 ### 便携版与首次使用

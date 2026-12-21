@@ -37,6 +37,8 @@ Open a new PowerShell or CMD window and run `maid`. **Upgrading an older install
 
 **Preview** gives you early access to features that may still have bugs. Both channels use your live projects and sessions. Switching back to stable does not undo data changes. To explore the interface separately, run `maid --demo`.
 
+`maid update` stays on the current channel. If only an older version is available or the feed lists no preview for a preview installation, the installed version stays active. Use `maid install stable` to switch explicitly.
+
 After switching channels, run `maid --diagnose`. If it reports `Host: compatible`, continue working. For `Update ready`, see [Switching the background host](#switching-the-background-host). If the host is newer than the workbench after a downgrade, run `maid install preview` and finish active work before downgrading again.
 
 ### Portable ZIP and first steps

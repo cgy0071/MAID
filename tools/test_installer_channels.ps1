@@ -30,7 +30,13 @@ function Invoke-WebRequest([switch]$UseBasicParsing,$Uri,$Method,$TimeoutSec,$Er
         return @{BaseResponse=@{ResponseUri=[uri]"https://github.com/cgy0071/MAID/releases/tag/v$env:MAID_TRIAL_STABLE"}}
     }
     if ($Uri.EndsWith('.atom')) {
+        if ($env:MAID_TRIAL_NO_RC) {
+            return @{Content="<feed><entry><link href='https://github.com/cgy0071/MAID/releases/tag/v$env:MAID_TRIAL_STABLE'/></entry></feed>"}
+        }
         return @{Content="<feed><entry><link href='https://github.com/cgy0071/MAID/releases/tag/v$env:MAID_TRIAL_PREVIEW'/></entry></feed>"}
+    }
+    if ($Uri -match '/MAID-(0\.0\.0(?:-rc\.1)?)-windows-x64\.sha256$') {
+        return @{Content=('0' * 64 + "  MAID-$($Matches[1])-windows-x64.zip")}
     }
     $asset = Join-Path $env:MAID_TRIAL_ASSETS ([IO.Path]::GetFileName($Uri))
     if ($OutFile) { Copy-Item -LiteralPath $asset -Destination $OutFile; return }
@@ -52,6 +58,14 @@ function Invoke-WebRequest([switch]$UseBasicParsing,$Uri,$Method,$TimeoutSec,$Er
     }
     & $script -NoPath -InstallDir $root -DataDir $data -Channel preview
     Verify-Channel $env:MAID_TRIAL_PREVIEW
+    function Verify-RejectedUpdate($pattern, $number) {
+        $ErrorActionPreference = 'Continue'
+        $failure = & $launcher update 2>&1
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if (!$code -or "$failure" -notmatch $pattern) { throw "Expected $pattern, got $failure" }
+        Verify-Channel $number
+    }
     foreach ($track in @('stable','preview')) {
         & $launcher install $track
         if ($LASTEXITCODE) { throw "Failed to install $track" }
@@ -60,6 +74,18 @@ function Invoke-WebRequest([switch]$UseBasicParsing,$Uri,$Method,$TimeoutSec,$Er
         & $launcher update
         if ($LASTEXITCODE) { throw "Failed to update $track" }
         Verify-Channel $expected
+        if ($track -eq 'stable') {
+            $env:MAID_TRIAL_STABLE = '0.0.0'
+            try { Verify-RejectedUpdate 'Refusing an automatic downgrade' $expected }
+            finally { $env:MAID_TRIAL_STABLE = $expected }
+        } else {
+            $env:MAID_TRIAL_PREVIEW = '0.0.0-rc.1'
+            try { Verify-RejectedUpdate 'Refusing an automatic downgrade' $expected }
+            finally { $env:MAID_TRIAL_PREVIEW = $expected }
+            $env:MAID_TRIAL_NO_RC = '1'
+            try { Verify-RejectedUpdate 'No preview release found' $expected }
+            finally { $env:MAID_TRIAL_NO_RC = $null }
+        }
     }
     # Damage only the temporary copy. An installed release must not bypass validation.
     [IO.File]::AppendAllText((Join-Path $assets ([IO.Path]::GetFileName($Stable))), 'corrupt')
@@ -69,7 +95,7 @@ function Invoke-WebRequest([switch]$UseBasicParsing,$Uri,$Method,$TimeoutSec,$Er
     } finally { $ErrorActionPreference = 'Stop' }
     if (!$LASTEXITCODE -or "$failure" -notmatch 'SHA-256 verification') { throw 'Expected checksum rejection' }
     Verify-Channel $env:MAID_TRIAL_PREVIEW
-    Write-Host 'PASS: channel switches, updates, rejected corrupt package and preserved custom index'
+    Write-Host 'PASS: switches, updates, rejected downgrades, missing preview and corrupt package; preserved custom index'
 } finally {
     foreach ($name in 'MAID_NO_UPDATE_CHECK','MAID_TRIAL_ASSETS','MAID_TRIAL_STABLE','MAID_TRIAL_PREVIEW') {
         [Environment]::SetEnvironmentVariable($name,$null,'Process')
