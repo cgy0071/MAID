@@ -611,6 +611,71 @@
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires installed Codex and MAID_TEST_NEW_EXE for isolated MCP"]
+    fn codex_approval_notification_offline()->Result<()> {
+        use super::super::notifications::Cue;
+        let (mut h,_,codex)=fixture("approval")?;
+        let id=field(&codex,"session_id")?;
+        let base=Path::new(&h.state).join("approval");
+        let (home,project,key)=super::super::tests::timed_upgrade_history(&base,true,true,Duration::from_secs(50))?;
+        let config=home.join("config.toml");
+        let exe=std::env::var("MAID_TEST_NEW_EXE")?;
+        std::fs::write(&config,format!(r#"{}
+[mcp_servers.maid_receipts]
+command = {}
+args = ["--receipt-tool"]
+default_tools_approval_mode = "prompt"
+env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
+"#,std::fs::read_to_string(&config)?,json!(exe),json!(base.join("unused"))))?;
+        let s=crate::session::Session::spawn_with_args(&project,"codex",36,120,Some(true),
+            &[("CODEX_HOME",&home.to_string_lossy()),("CODEX_CI","1"),("MAID_FIXTURE_API_KEY","test-fixture")],
+            &["resume",&key.id])?;
+        h.entries.get_mut(id).unwrap().session=s;
+        let s=&h.entries[id].session;
+        let mut events=Vec::new();
+        let mut sent=false;
+        let mut count=0;
+        let deadline=Instant::now()+Duration::from_secs(23);
+        loop {
+            thread::sleep(Duration::from_millis(220));
+            events.extend(h.notifications.poll(&h.entries));
+            let p=s.parser.lock().unwrap();
+            let text=p.screen().contents();
+            ensure!(Instant::now()<deadline,"Approval timeout: sent={sent}, samples={count}, events={events:?}");
+            if !sent && text.contains("Synthetic history marker") && empty_dispatch_prompt("codex",p.screen()) {
+                drop(p);
+                s.input(b"MAID-approval-probe")?;
+                thread::sleep(Duration::from_millis(350));
+                s.input(b"\r")?;
+                sent=true;
+            } else if activity_label("codex",p.screen())=="Approval" {
+                count+=1;
+                drop(p);
+                match count {
+                    5=>s.resize(24,84)?,
+                    10=>s.resize(48,160)?,
+                    15=>break,
+                    _=>{}
+                }
+            }
+        }
+        assert_eq!(events,[Cue::Approval]);
+        s.input(b"\x1b")?;
+        let mut idle=0;
+        while idle<6 {
+            thread::sleep(Duration::from_millis(220));
+            events.extend(h.notifications.poll(&h.entries));
+            let p=s.parser.lock().unwrap();
+            let activity=activity_label("codex",p.screen());
+            ensure!(Instant::now()<deadline,"After cancellation: {activity}, events={events:?}");
+            if activity=="Idle" {idle+=1} else {idle=0}
+        }
+        assert_eq!(events,[Cue::Approval]);
+        assert_eq!(h.notifications.recent(&h.entries[id]).as_array().unwrap().len(),1);
+        Ok(())
+    }
+    #[cfg(windows)]
+    #[test]
     #[ignore = "requires installed Codex and an isolated loopback provider"]
     fn resumed_codex_notifications_offline()->Result<()> {
         use super::super::{notifications::Cue,sounds};

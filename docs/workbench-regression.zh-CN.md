@@ -222,6 +222,8 @@ awo_codex_continuous_contract 的三轮首次回执均由真实 Codex CLI 调用
 
 ## Windows 提示音
 
+2026-12-22，设置 MAID_TEST_NEW_EXE 指向 rc.20 解包的 maid.exe，独立 TEMP 下运行 `cargo test --locked --manifest-path workbench/Cargo.toml -- --ignored codex_approval_notification_offline resumed_codex_notifications_offline`。两项并行 2/2 通过（13.53 秒），Rust 默认 299 通过、41 默认跳过。真实 Codex 使用隔离配置、回环模型和测试 MCP，弹出 maid_receipts.reply 审批。120×36 → 84×24 → 160×48 各观察到五次 Approval，共一个审批事件。按 Esc 后连续六次 Idle，无完成事件，本地记录仅一条。未批准调用、未接入生产宿主、未测试扬声器。
+
 2026-12-22，Windows 独立 TEMP，运行 `cargo test --locked --manifest-path workbench/Cargo.toml resumed_codex_notifications_offline -- --ignored`，1/1 通过（12.43 秒）。真实 Codex 从合成历史恢复，回环模型延迟 1.8 秒响应。按宿主 220 ms 周期采样，恢复空闲不提示；连续两轮各出现一条回复、一次 Finished 回调及一条新增本地提醒记录。每轮持续观察至少 8 次稳定空闲，未重复提醒。使用记录回调，不播放系统声音；此项不覆盖真实审批弹窗。
 
 验收时用两个前端连接同一隔离宿主。首次空闲无声，Working 后稳定 Idle 只响一次；重复刷新审批框只响一次，继续工作后再次审批应再响。登录错误、退出、恢复 Shell 不触发完成音。静音期间触发事件，取消静音后不补播。

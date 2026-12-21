@@ -1319,6 +1319,12 @@
                 if String::from_utf8_lossy(&buf[..n]).contains("MAID-notification-slow-turn") {
                     thread::sleep(Duration::from_millis(1800));
                 }
+                if !called && String::from_utf8_lossy(&buf[..n]).contains("MAID-approval-probe") {
+                    called=true;
+                    item=json!({"type":"function_call","id":"fc_approval","call_id":"approval_probe",
+                        "namespace":"mcp__maid_receipts","name":"reply",
+                        "arguments":json!({"task_id":"00000000000000000000000000000000","summary":"Offline probe"}).to_string()});
+                }
                 if probe.is_some() || reports.is_some() {
                     let Some(end)=buf[..n].windows(4).position(|w|w==b"\r\n\r\n") else {continue};
                     let req=serde_json::from_slice::<serde_json::Value>(&buf[end+4..n]).unwrap_or_default();
