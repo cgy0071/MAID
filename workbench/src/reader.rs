@@ -191,9 +191,11 @@ pub(super) fn open_link(a:&mut App,line:&str,hit:usize)->bool{
     true
 }
 
-// Keep the host's original PTY geometry. Reflow only this frontend's copy.
+// The focused local frontend may fit a fullscreen client to the chat pane.
 pub(super) fn split(f:&mut Frame,a:&mut App,mut doc:Rect,foot:Rect)->bool{
     let Some(i)=a.window() else{return false};
+    if !matches!(a.page,Page::Reader(_)){return false}
+    let caption=a.caption(&a.wins[i]);
     let Page::Reader(v)=&mut a.page else{return false};
     if v.return_chat.is_none() || v.document.is_none(){return false}
     a.layout.area=Rect::default();
@@ -211,7 +213,9 @@ pub(super) fn split(f:&mut Frame,a:&mut App,mut doc:Rect,foot:Rect)->bool{
     let border=|active|themed(a.color,if active{BRIGHT}else{PASSIVE_BORDER});
     if !chat.is_empty(){
         let w=&a.wins[i];
-        let title=format!(" Chat | {} {} | Read only ",w.name,w.role);
+        let state=if w.external.is_none() && !w.managed_live(){"Client exited · Esc for recovery"}
+            else if w.output_unavailable{"Output unavailable"}else{"Read only"};
+        let title=format!(" Chat | {caption} | {state} ");
         let block=panel(&title,a.color).border_style(border(v.chat_focus));
         let area=block.inner(chat);
         f.render_widget(block,chat);

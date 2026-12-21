@@ -282,11 +282,18 @@ impl App {
         self.note.clear();
     }
     fn child_geometry(&self)->Option<(String,(u16,u16))>{
-        if !matches!(self.page,Page::Home | Page::Conversation){return None}
         // A remote reader reflows the shared grid locally. Even a non-claiming
         // fit would take ownership if nobody currently owns the PTY size.
         if remote_active(self) && !self.typing{return None}
         let w=&self.wins[self.window()?];
+        if let Page::Reader(v)=&self.page{
+            let rows=v.chat.height.saturating_sub(2);
+            let cols=v.chat.width.saturating_sub(2);
+            return (w.managed_live() && w.alternate_screen && !w.output_unavailable
+                && !self.host.skew && self.host.view_resize && rows>=8 && cols>=32)
+                .then(||(w.id.clone(),(rows,cols)))
+        }
+        if !matches!(self.page,Page::Home | Page::Conversation){return None}
         (w.alive && w.external.is_none() && !w.output_unavailable && !self.viewport.is_empty())
             .then(||(w.id.clone(),w.size))
     }
@@ -449,13 +456,17 @@ fn grid_window(f:&mut Frame,area:Rect,s:&vt100::Screen,color:bool,preview:bool,p
             let end=(0..cols).rev().find(|&x|s.cell(y,x).is_some_and(|c|!c.contents().trim_end_matches(' ').is_empty()||c.is_wide_continuation())).map_or(0,|x|x+1);
             let continues=y<last && s.row_wrapped(y);
             let end=if continues{cols}else{end};
-            let rule=end>area.width && (0..end).all(|x|s.cell(y,x).is_some_and(|c|matches!(c.contents().as_str(),"─"|"━"|"═")));
-            let (start,end)=if rule{(0,area.width)}else if (0..margin).all(|x|s.cell(y,x).is_some_and(|c|c.contents().trim().is_empty())){(margin,end)}else{(0,end)};
+            // Codex centers its composer on wide terminals. A padded divider
+            // should neither wrap nor absorb the prompt on the next row.
+            let rule_start=(end>area.width).then(||(0..end).find(|&x|
+                s.cell(y,x).is_some_and(|c|!c.contents().trim().is_empty()))).flatten()
+                .filter(|&start|(start..end).all(|x|s.cell(y,x).is_some_and(|c|matches!(c.contents().as_str(),"─"|"━"|"═"))));
+            let (start,end)=if let Some(x)=rule_start{(x,end.min(x.saturating_add(area.width)))}else if (0..margin).all(|x|s.cell(y,x).is_some_and(|c|c.contents().trim().is_empty())){(margin,end)}else{(0,end)};
             for x in start..end {let Some(c)=s.cell(y,x)else{continue};if c.is_wide_continuation(){continue}
                 let w=if c.is_wide() && area.width>1{2}else{1};if dx+w>area.width{visual.push(std::mem::take(&mut line));dx=0}
                 line.push((dx,c));dx+=w;
             }
-            if !continues || rule {
+            if !continues || rule_start.is_some() {
                 visual.push(std::mem::take(&mut line));
                 dx=0;
             }
@@ -2976,7 +2987,10 @@ mod tests{
         std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(root).unwrap();
         assert!(matches!(a.page,Page::Reader(_)));
-        for (width,height) in [(160,32),(120,24),(80,24),(64,24),(48,14)]{
+        a.host.view_resize=true;
+        a.host.skew=false;
+        a.layout.remote_override=Some(false);
+        for (width,height) in [(270,72),(160,32),(120,24),(80,24),(64,24),(48,14)]{
             let mut term=Terminal::new(TestBackend::new(width,height)).unwrap();
             let mut hit=Default::default();
             term.draw(|f|{hit=draw(f,&mut a);}).unwrap();
@@ -2991,6 +3005,14 @@ mod tests{
             assert_eq!(content.contains("see ("),height>=22);
             if let Page::Reader(v)=&a.page {
                 let r=v.chat;
+                assert_eq!(a.child_geometry(),None);
+                a.wins[0].alternate_screen=true;
+                let expected=(r.width>=34 && r.height>=10).then(||("test".to_owned(),(r.height-2,r.width-2)));
+                assert_eq!(a.child_geometry(),expected);
+                a.layout.remote_override=Some(true);
+                assert_eq!(a.child_geometry(),None);
+                a.layout.remote_override=Some(false);
+                a.wins[0].alternate_screen=false;
                 if !r.is_empty(){
                     let b=term.backend().buffer();
                     assert_eq!(b[(r.right()-2,r.bottom()-2)].bg,Color::Reset);
@@ -4397,6 +4419,14 @@ mod tests{
             let b=t.backend().buffer();let row=(0..width).map(|x|b[(x,11)].symbol()).collect::<String>();
             assert!(row.starts_with(" Enter  Browse"));assert_eq!(b[(0,10)].bg,Color::Reset);assert_ne!(b[(1,11)].bg,b[(8,11)].bg);
             assert_eq!(b[(width-1,11)].bg,Color::Rgb(27,37,44));}}
+    #[test]fn split_keeps_centered_composer_rules_on_one_row(){
+        let mut p=vt100::Parser::new(4,28,0);
+        p.process(format!("        answer\r\n        {}\r\n        prompt\r\n        {}","─".repeat(18),"─".repeat(18)).as_bytes());
+        let mut t=Terminal::new(TestBackend::new(10,4)).unwrap();
+        t.draw(|f|grid(f,f.area(),p.screen(),true,false)).unwrap();
+        let rows=t.backend().buffer().content.chunks(10).map(|row|row.iter().map(|c|c.symbol()).collect::<String>()).collect::<Vec<_>>();
+        assert_eq!(rows,["answer    ","──────────","prompt    ","──────────"]);
+    }
     #[test]fn narrower_reader_keeps_both_halves_of_line(){
         let mut p=vt100::Parser::new(3,14,2);p.process(b"ABCDEFGHIJKLMN");
         let mut t=Terminal::new(TestBackend::new(7,3)).unwrap();
