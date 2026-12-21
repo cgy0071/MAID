@@ -12,7 +12,8 @@ Windows 打包后执行 `python -B tools/verify_windows_package.py dist/MAID-<�
 
 独立工作账号离线查询（2026-12-21，Python 3.12.4）：
 
-- `D:/anaconda/python.exe -B -m unittest discover -s tools -p test_secretary_channel.py`：13 项通过。并发重放只领取一次；同键异文、群聊、错误账号、无权限项目及撤权后回传拒绝。微信等待有效上下文，明确未提交最多尝试三次，结果未知不自动重发。
+- `D:/anaconda/python.exe -B -m unittest discover -s tools -p test_secretary_channel.py`：16 项通过。并发重放只领取一次；同键异文、群聊、错误账号、无权限项目及撤权后回传拒绝。微信等待有效上下文，明确未提交最多尝试三次，结果未知不自动重发。
+- 新绑定默认只允许 status。按项目传入 `queries={"p": ["status", "tasks"], "other": ["tasks"]}` 可分别授权。仅登记文件时传 `queries={}` 并提供 catalogs。调用 `revoke_query(db, binding, "p", "tasks")` 后，该权限下的原请求重放、待发列表和领取均被拦截，其他权限保留。旧离线库没有权限记录时不自动推断，需在本机撤销旧绑定并重新登记，旧回复不会转到新绑定。
 - 离线 `files PROJECT_ID` 默认关闭。本机调用 `bind(db, peer, {"p": ["w1"]}, catalogs={"p": (root, ["Fig 5.svg"])})` 明确登记每项目最多五份文件。仅公开登记时的相对路径、字节数和 UTC 修改时间，审核状态未知。更新清单需撤销后重新绑定。QQ、微信模拟私聊均验证无正文和本机根目录、撤权后拒发；另测越界路径、设备名、隐藏文件、敏感名称和硬链接拒绝。未提供任意路径读取、文件下载或在线传输。
 - 微信同一绑定使用两个实例、两个数据库连接。按本地首次接收事务的提交顺序记录最新请求编号，重复事件不更新编号。领取时在同一事务校验，旧实例不能消耗重试次数；新实例可用最新上下文处理积压请求。令牌只留内存，旧库升级后等待新事件。未核验平台侧乱序时间戳或真实令牌有效期。
 - 仅在确认某平台工作账号的唯一发送进程已停止后调用 `recover_after_worker_exit(db, channel=..., account=...)`。同库两个 QQ 账号与一个微信账号共用相同事件号。首个 QQ 的 Python 子进程在离线提交回调中异常退出，确认退出后撤销绑定并恢复两次，分别影响 1、0 条；迟到确认不覆盖 unknown，另外两条仍可正常确认。

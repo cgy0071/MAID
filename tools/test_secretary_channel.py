@@ -22,7 +22,8 @@ class Contract(unittest.TestCase):
         self.db = sc.open_store(self.path)
         self.addCleanup(self.db.close)
         self.peer = sc.Peer("qq", "work", "owner", "chat", True)
-        self.binding = sc.bind(self.db, self.peer, {"p": ["w1"], "other": ["w2"]})
+        self.binding = sc.bind(self.db, self.peer, {"p": ["w1"], "other": ["w2"]},
+                               queries={"p": ["status", "tasks"], "other": ["status"]})
         self.event = dict(channel="qq", bindingId=self.binding, chatId="chat",
                           eventId="001", text="status p")
         self.snapshot = dict(windows=[
@@ -36,7 +37,7 @@ class Contract(unittest.TestCase):
 
     def adapter(self, channel):
         peer = replace(self.peer, channel=channel, chat="owner")
-        return WorkChat(peer, sc.bind(self.db, peer, {"p": ["w1"]}))
+        return WorkChat(peer, sc.bind(self.db, peer, {"p": ["w1"]}, queries={"p": ["status", "tasks"]}))
 
     def test_encoding_failure_before_submission_survives_restart(self):
         chat = self.adapter("qq")
@@ -212,6 +213,50 @@ class Contract(unittest.TestCase):
         self.assertEqual(reply["text"], "p: tasks in last 5 incoming/window: "
                          "queued=0 sent=0 done=1 failed=1 cancelled=0 other=1")
 
+    def test_query_permissions_survive_reopen_and_filter_pending(self):
+        self.snapshot["windows"][0]["progress"]["recent_incoming"] = []
+        chat = WorkChat(self.peer, self.binding)
+        status = self.receive()
+        self.event.update(eventId="2", text="tasks p")
+        task = self.receive()
+        with self.assertRaises(PermissionError):
+            sc.receive(self.db, self.peer, dict(self.event, text="tasks other"), self.snapshot)
+        with closing(sc.open_store(self.path)) as db:
+            self.assertEqual(chat.pending(db, 0), [status, task])
+            self.assertEqual(sc.revoke_query(db, self.binding, "p", "tasks"), 1)
+        self.assertEqual(chat.pending(self.db, 1), [status])
+        with self.assertRaises(PermissionError):
+            self.receive()
+        with self.assertRaises(PermissionError):
+            chat.deliver(self.db, task, self.fail, now=1)
+        self.assertEqual(chat.deliver(self.db, status, lambda _: "accepted", now=1), "accepted")
+
+    def test_legacy_store_does_not_infer_query_permissions(self):
+        request = self.receive()
+        chat = WorkChat(self.peer, self.binding)
+        self.db.execute("DROP TABLE query_permissions")
+        with closing(sc.open_store(self.path)) as db:
+            self.assertEqual(chat.pending(db, 0), [])
+            with self.assertRaises(PermissionError):
+                chat.deliver(db, request, self.fail, now=0)
+            sc.revoke(db, self.binding)
+            binding = sc.bind(db, self.peer, {"p": ["w1"]})
+            fresh = sc.receive(db, self.peer, dict(self.event, bindingId=binding), self.snapshot)
+            self.assertNotEqual(fresh, request)
+            self.assertEqual(WorkChat(self.peer, binding).pending(db, 1), [fresh])
+
+    def test_status_only_default_and_tasks_only_binding(self):
+        self.snapshot["windows"][0]["progress"]["recent_incoming"] = []
+        for account, queries, allowed, denied in [
+                ("default", None, "status p", "tasks p"),
+                ("review", {"p": ["tasks"]}, "tasks p", "status p")]:
+            peer = replace(self.peer, account=account)
+            binding = sc.bind(self.db, peer, {"p": ["w1"]}, queries=queries)
+            event = dict(self.event, bindingId=binding, text=denied)
+            with self.assertRaises(PermissionError):
+                sc.receive(self.db, peer, event, self.snapshot)
+            self.assertTrue(sc.receive(self.db, peer, dict(event, text=allowed), self.snapshot))
+
     def test_account_and_project_boundaries(self):
         for change in [dict(private=False), dict(sender="guest"), dict(account="fun"),
                        dict(chat="other"), dict(channel="weixin")]:
@@ -310,7 +355,7 @@ if __name__ == "__main__":
     with closing(sc.open_store(":memory:")) as db:
         for channel in ("qq", "weixin"):
             peer = sc.Peer(channel, "work", "owner", "owner", True)
-            binding = sc.bind(db, peer, {"p": [sample["window"]]})
+            binding = sc.bind(db, peer, {"p": [sample["window"]]}, queries={"p": ["status", "tasks"]})
             chat = WorkChat(peer, binding)
             if channel == "qq":
                 raw = dict(scope="c2c", senderId="owner", peerId="owner", messageId="1", text="status p")

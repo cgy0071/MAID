@@ -29,6 +29,10 @@ def open_store(path):
         CREATE TABLE IF NOT EXISTS grants (
             binding TEXT REFERENCES bindings, project TEXT, window TEXT,
             PRIMARY KEY(binding,project,window));
+        CREATE TABLE IF NOT EXISTS query_permissions (
+            binding TEXT REFERENCES bindings, project TEXT NOT NULL,
+            action TEXT NOT NULL CHECK(action IN ('status','tasks','files')),
+            PRIMARY KEY(binding,project,action));
         CREATE TABLE IF NOT EXISTS inbox (
             channel TEXT, binding TEXT REFERENCES bindings, chat TEXT, event TEXT,
             body TEXT NOT NULL, request TEXT UNIQUE NOT NULL, project TEXT NOT NULL,
@@ -80,9 +84,13 @@ def file_metadata(root, name):
     return name, info.st_size, datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(timespec="seconds")
 
 
-def bind(db, peer, projects, *, catalogs=None):
+def bind(db, peer, projects, *, catalogs=None, queries=None):
     """Local owner operation. Changing the project allowlist requires a new binding."""
     check_peer(peer)
+    if queries is None:
+        queries = {p: ["status"] for p in projects}
+    if not isinstance(queries, dict) or not queries.keys() <= projects.keys():
+        raise ValueError("Unknown query project")
     binding = uuid4().hex
     entries = []
     for project, (root, names) in (catalogs or {}).items():
@@ -98,6 +106,16 @@ def bind(db, peer, projects, *, catalogs=None):
                 raise ValueError("Expected explicit project and window IDs")
             db.executemany("INSERT INTO grants VALUES(?,?,?)",
                            [(binding, project, window) for window in windows])
+            actions = queries.get(project, ())
+            if not isinstance(actions, (list, tuple)) or not set(actions) <= {"status", "tasks"}:
+                raise ValueError("Expected explicit status or tasks permissions")
+            allowed = set(actions)
+            if project in (catalogs or {}):
+                allowed.add("files")
+            if not allowed:
+                raise ValueError("Project has no permitted queries")
+            db.executemany("INSERT INTO query_permissions VALUES(?,?,?)",
+                           [(binding, project, action) for action in allowed])
     return binding
 
 
@@ -106,11 +124,19 @@ def revoke(db, binding):
         db.execute("UPDATE bindings SET active=0 WHERE binding=?", (binding,))
 
 
-def authorize(db, peer, binding, project):
+def revoke_query(db, binding, project, action):
+    """Local, one-way removal. Restoring permissions requires a new binding."""
+    with db:
+        return db.execute("""DELETE FROM query_permissions
+            WHERE binding=? AND project=? AND action=?""", (binding, project, action)).rowcount
+
+
+def authorize(db, peer, binding, project, action):
     check_peer(peer)
     rows = db.execute("""SELECT window FROM grants JOIN bindings USING(binding)
-        WHERE active=1 AND binding=? AND project=? AND channel=? AND account=? AND sender=? AND chat=?""",
-                      (binding, project, peer.channel, peer.account, peer.sender, peer.chat))
+        JOIN query_permissions USING(binding,project)
+        WHERE active=1 AND binding=? AND project=? AND channel=? AND account=? AND sender=? AND chat=?
+        AND action=?""", (binding, project, peer.channel, peer.account, peer.sender, peer.chat, action))
     windows = {row[0] for row in rows}
     if not windows:
         raise PermissionError("No active work chat grant")
@@ -169,7 +195,7 @@ def receive_event(db, peer, event, snapshot):
     key = channel, binding, chat, event_id
     with db:
         db.execute("BEGIN IMMEDIATE")
-        windows = authorize(db, peer, binding, project)
+        windows = authorize(db, peer, binding, project, command)
         saved = db.execute("""SELECT body,request FROM inbox
             WHERE (channel,binding,chat,event)=(?,?,?,?)""", key).fetchone()
         if saved:
@@ -206,9 +232,9 @@ def claim(db, peer, request, *, now, context_valid, context_request=None):
     """Channel retains reply context. Recheck the verified peer before submission."""
     with db:
         db.execute("BEGIN IMMEDIATE")
-        binding, project = db.execute("SELECT binding,project FROM inbox WHERE request=?",
-                                      (request,)).fetchone() or (None, None)
-        authorize(db, peer, binding, project)
+        binding, project, body = db.execute("SELECT binding,project,body FROM inbox WHERE request=?",
+                                            (request,)).fetchone() or (None, None, "")
+        authorize(db, peer, binding, project, body.partition(" ")[0])
         if context_valid is not True:
             return None
         if peer.channel == "weixin" and not db.execute(
