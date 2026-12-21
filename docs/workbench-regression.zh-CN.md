@@ -294,6 +294,15 @@ awo_codex_continuous_contract 的三轮首次回执均由真实 Codex CLI 调用
 - rc.20 与 0.12.0 试包各通过 Rust 默认测试 298 项，默认跳过 35 项；各通过解包冒烟 5 项。从 rc.19 分别升级，均恢复 2 个 Codex 绑定，无额外窗口。隔离渠道切换、损坏包拒绝、自定义索引保留、预览版阅读器分屏模拟退出与鼠标恢复通过。
 - 本地试包 SHA-256：rc.20 为 `72da6f412b06a79f58702dbe18783daf8e5efd83d33adc15be80ad11186c1612`；0.12.0 为 `96143860d1e7d7dfbbd41830bd0e335ee04f1121cd39763f33419c08d4fbe4dc`。未发布。
 
+## 2026-12-22 秘书状态与投递阻塞一致性
+
+刷新期间锁住解析器，秘书查询 workspace_status(progress=true) 应立即返回 Unknown / refreshing_screen；释放后同一 AGY 主题页应返回 Needs input / agy_theme_setup。不能用前一帧的活动状态拼接后一帧的原因。真实离线混合窗口在 120×36、84×24、160×48 下复核，保持原断言。
+
+预览 38b0b60、稳定候选 ca42649 各通过 Rust 默认 301 项（另 41 项默认忽略），单独运行客户端专项各 4 项通过，含秘书各 20 轮。两包均通过路径扫描、解包冒烟、分屏 Ctrl+C 三轮和安装渠道切换。稳定候选使用本机 AWO 工作树与 D:/anaconda/python.exe 3.12.4 隔离验证 9/9；不代表线上模型或托管 CI 验证。Windows 审批事件已验证，扬声器听感待实机确认。
+
+- rc.20 ZIP SHA-256: b7a3bd4b67757d99cb8edc420190a7ca3214a31fa97d1c037757b20604448da1
+- 0.12.0 ZIP SHA-256: 0868fde794872337d589aa26508b639d0d732f66bc54b7688c0543622ca25e80
+
 ## Windows 提示音
 
 2026-12-22，设置 MAID_TEST_NEW_EXE 指向 rc.20 解包的 maid.exe，独立 TEMP 下运行 `cargo test --locked --manifest-path workbench/Cargo.toml -- --ignored codex_approval_notification_offline resumed_codex_notifications_offline`。两项并行 2/2 通过（13.53 秒），Rust 默认 299 通过、41 默认跳过。真实 Codex 使用隔离配置、回环模型和测试 MCP，弹出 maid_receipts.reply 审批。120×36 → 84×24 → 160×48 各观察到五次 Approval，共一个审批事件。按 Esc 后连续六次 Idle，无完成事件，本地记录仅一条。未批准调用、未接入生产宿主、未测试扬声器。
