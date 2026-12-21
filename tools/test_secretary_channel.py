@@ -2,6 +2,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
@@ -9,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import secretary_channel as sc
-from secretary_adapters import WorkChat
+from secretary_adapters import QQ, WorkChat
 
 
 class Contract(unittest.TestCase):
@@ -35,6 +36,23 @@ class Contract(unittest.TestCase):
     def adapter(self, channel):
         peer = replace(self.peer, channel=channel, chat="owner")
         return WorkChat(peer, sc.bind(self.db, peer, {"p": ["w1"]}))
+
+    def test_encoding_failure_before_submission_survives_restart(self):
+        chat = self.adapter("qq")
+        raw = dict(scope="c2c", senderId="owner", peerId="owner", messageId="42", text="tasks p")
+        self.snapshot["windows"][0]["progress"]["recent_incoming"] = []
+        request = chat.ingest(self.db, raw, self.snapshot)
+        with patch.object(QQ, "encode", side_effect=ValueError("invalid payload")):
+            with self.assertRaisesRegex(ValueError, "invalid payload"):
+                chat.deliver(self.db, request, self.fail, now=0)
+        with closing(sc.open_store(self.path)) as db:
+            resumed = WorkChat(chat.peer, chat.binding)
+            self.assertEqual(resumed.pending(db, 1), [])
+            self.assertEqual(resumed.pending(db, 2), [request])
+            sent = []
+            resumed.deliver(db, request, lambda p: sent.append(p) or "accepted", now=2)
+            self.assertEqual(sent[0]["target"]["msgId"], "42")
+            self.assertIsNone(resumed.deliver(db, request, self.fail, now=3))
 
     def test_qq_original_private_route(self):
         chat = self.adapter("qq")

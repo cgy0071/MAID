@@ -8,7 +8,8 @@
 
 独立工作账号离线查询（2026-12-21，Python 3.12.4）：
 
-- `python -B -m unittest discover -s tools -p test_secretary_channel.py`：8 项通过。并发重放只领取一次；同键异文、群聊、错误账号、无权限项目及撤权后回传拒绝。微信等待有效上下文，明确未提交最多尝试三次，结果未知不自动重发。
+- `python -B -m unittest discover -s tools -p test_secretary_channel.py`：9 项通过。并发重放只领取一次；同键异文、群聊、错误账号、无权限项目及撤权后回传拒绝。微信等待有效上下文，明确未提交最多尝试三次，结果未知不自动重发。
+- QQ 和微信分别解析私聊事件、组装回复，共用 WorkChat 的授权及投递流程。模拟 QQ 在调用发送端前组装失败，重新打开账本后按退避时间恢复，仍使用原消息编号；一旦进入发送端后发生超时则等待核对。
 - tools/secretary_adapters.py 以本机绑定的工作账号和已核验事件为输入，每个绑定按入站顺序处理。QQ 仅接受 c2c，按原消息编号回复；微信仅接受单条直接文本，长编号无损保存。微信上下文仅驻留内存，重启或过期后等待同绑定的新查询，重放不刷新上下文。只有 ingest 成功后才能推进渠道游标；重启时用 pending 找回待回复项。
 - 设置 MAID_TEST_PYTHON 为解释器绝对路径，运行 `cargo test --locked --manifest-path workbench/Cargo.toml secretary_channel_snapshot_contract -- --ignored`：通过。两个渠道分别查询 Rust 测试宿主生成的 workspace_status 快照。
 - tools/secretary_channel.py 是离线模块。可信适配器负责验证工作账号、私聊发送者及回复上下文，本机配置绑定与项目窗口白名单。`status PROJECT_ID` 返回在线数、排队数和已发送数。平台登录、真实收发、文件外发、任务派发均未启用。
