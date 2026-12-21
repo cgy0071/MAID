@@ -116,7 +116,7 @@ def exercise(base):
         screen = until("Open recovery")
         flag.unlink()
         assert "CLIENT EXITED" in screen and "Read only" not in screen and "demo.html" in screen
-        tap("[Restart]")
+        tap("[New chat]")
         restarted = client(234)
         assert restarted != original
         tap("prompt")

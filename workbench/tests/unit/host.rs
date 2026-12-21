@@ -1971,7 +1971,7 @@ wire_api = "responses"
     db.execute_batch("CREATE TABLE tasks(task_id TEXT PRIMARY KEY,from_window TEXT,to_window TEXT,body TEXT,auto_return INTEGER,status TEXT,reply_summary TEXT);")?;
     let session=Session::spawn(&state,12,60)?;
     session.input(if cfg!(windows){b"exit\r"}else{b"exit\n"})?;
-    let info=Info{id:"dead-lease".into(),cwd:state.to_string_lossy().into_owned(),kind:"codex".into(),name:"Codex".into(),secretary:false,alive:false,receive_left:0,policy:Default::default(),activity:String::new()};
+    let info=Info{id:"dead-lease".into(),cwd:state.to_string_lossy().into_owned(),kind:"codex".into(),name:"Codex".into(),secretary:false,alive:false,receive_left:0,policy:Default::default(),starts_new:false,activity:String::new()};
     let mut hub=Hub{db:Some(db),..Default::default()};
     hub.entries.insert(info.id.clone(),Entry{launch_session_id:None,launch_id:String::new(),grant:None,token:String::new(),info,session,writer:Some(7),view_owner:None,history:None,color:None,quit:Default::default(),resume_claim:None,delivery:None,exit_frame:None,first_line:None,interrupt:None});
     let deadline=Instant::now()+Duration::from_secs(2);

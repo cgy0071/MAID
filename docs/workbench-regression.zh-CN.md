@@ -1,5 +1,9 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 无历史退出按钮统一（晚于 06c5e3c 双包）
+
+新宿主在窗口列表中标记自行退出且没有历史绑定的客户端。普通恢复面板与文档分屏共用判断，显示 New chat；已绑定对话保持 Restart。旧宿主未提供该标记时保留旧行为。Rust 默认 300 通过、41 忽略，含普通面板切换两种绑定状态。D:/anaconda/python.exe 3.12.4 运行 tools/check_reader_exit.py 配新 debug 构建，Windows ConPTY 模拟无历史客户端自行退出和 Ctrl+C 退出，分别点击 New chat 均产生新进程。此前双包的 Restart 断言仅适用于旧构建；新宿主需重新打包验收。
+
 ## 2026-12-22 分屏自动刷新与 Ctrl+C 恢复
 
 用 D:/anaconda/python.exe 3.12.4 运行 tools/check_reader_exit.py，分别传入 06c5e3c 的 rc.20 与正式候选解包程序。Windows ConPTY 双包通过：文档分屏时由模拟客户端主动输出，无键鼠操作即可读到更新。模拟自行退出后点击分屏 Restart 得到新进程；再点击提示符进入 TYPING，向终端发送 Ctrl+C，恢复页显示 CLIENT EXITED、No verified history 和 Use Shell，不再标为只读或输入中。点击 New chat 再次得到新进程。模拟客户端不产生历史，未核验真实 Codex 的退出次数或对话续接。自行退出与 Ctrl+C 两条路径的按钮文案仍不同。

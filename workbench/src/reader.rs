@@ -252,7 +252,7 @@ pub(super) fn split(f:&mut Frame,a:&mut App,mut doc:Rect,foot:Rect)->bool{
         // Match the standalone terminal, including empty cells after reflow.
         f.render_widget(ratatui::widgets::Clear,area);
         if exited{
-            let primary=if w.kind.starts_with("recovery-new-"){"[New chat]"}else{"[Restart]"};
+            let primary=if w.starts_new_chat(){"[New chat]"}else{"[Restart]"};
             let mut remaining=area;
             if w.visible && area.width>=primary.len() as u16 && area.height>0 {
                 let button=Rect::new(area.x,area.y,primary.len() as u16,1);

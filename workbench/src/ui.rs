@@ -15,8 +15,11 @@ use std::{io::{self, IsTerminal}, path::{Path,PathBuf}, sync::{mpsc, Arc, Mutex}
 
 #[derive(Clone,Copy,PartialEq,Debug)]
 enum Node { AddProject, Secretary, Project(usize), Window(usize) }
-struct Win { p:usize, name:String, id:String, kind:String, role:String, alive:bool, receive_left:u64, policy:crate::host::Policy, agy_busy:bool, secretary:bool, external:Option<external::Row>, body:String, visible:bool, screen:Option<vt100::Parser>, output_unavailable:bool, cursor_position:Option<(u16,u16)>, hide_cursor:bool, alternate_screen:bool, mouse_mode:bool, displayed_scroll:usize, max_scroll:usize, size:(u16,u16) }
+struct Win { starts_new:bool, p:usize, name:String, id:String, kind:String, role:String, alive:bool, receive_left:u64, policy:crate::host::Policy, agy_busy:bool, secretary:bool, external:Option<external::Row>, body:String, visible:bool, screen:Option<vt100::Parser>, output_unavailable:bool, cursor_position:Option<(u16,u16)>, hide_cursor:bool, alternate_screen:bool, mouse_mode:bool, displayed_scroll:usize, max_scroll:usize, size:(u16,u16) }
 impl Win {
+    fn starts_new_chat(&self)->bool {
+        self.kind.starts_with("recovery-new-") || (!self.alive && self.starts_new)
+    }
     fn managed_live(&self)->bool{
         self.visible && self.alive && self.external.is_none() && !self.kind.starts_with("recovery-")
     }
@@ -322,7 +325,7 @@ impl App {
                     || rows.iter().any(|row|{
                         self.hub.activity.get(&row.id)!=Some(&row.activity)
                             || !self.wins.iter().any(|w|w.id==row.id && w.visible && w.external.is_none()
-                                && w.kind==row.kind && w.alive==row.alive && w.policy==row.policy
+                                && w.kind==row.kind && w.alive==row.alive && w.starts_new==row.starts_new && w.policy==row.policy
                                 && w.receive_left==row.receive_left)
                     })
             }
@@ -671,7 +674,7 @@ fn index_info(index:&Path)->[String;2]{
 }
 fn recovery_panel(f:&mut Frame,a:&mut App,i:usize,r:Rect,foot:Rect){
     let w=&a.wins[i];
-    let fresh=w.kind.starts_with("recovery-new-");
+    let fresh=w.starts_new_chat();
     let shell=w.alive && !w.output_unavailable;
     let title=if fresh{"Client exited. No verified history."}else{"Client exited. Role and task retained."};
     let primary=if fresh{"[R New chat]"}else{"[R Restart]"};
@@ -1537,7 +1540,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         ensure!(a.recovery().is_some(),"Window changed. Check its current state.");
         let i=a.window().context("Select a conversation")?;
         let w=&a.wins[i];
-        if matches!(w.kind.as_str(),"recovery-resume-pi"|"pi") {
+        if !w.starts_new_chat() && matches!(w.kind.as_str(),"recovery-resume-pi"|"pi") {
             if let Some(saved)=a.host.upgrade_identities()?.and_then(|mut ids|ids.remove(&w.id)){
                 a.page=Page::ConfirmX(format!("Restart {}? Pi cannot verify other writers. Close other copies of this chat first.",a.caption(w)),false,
                     ConfirmTarget::RestartPi{id:w.id.clone(),saved,focused:matches!(a.page,Page::Conversation)});
@@ -1545,11 +1548,13 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
             }
             anyhow::bail!("No verified Pi conversation. Open History (A) or start a new chat.")
         }
+        let fresh=w.starts_new_chat();
         a.host.restart_client(&a.wins[i].id)?;
         a.wins[i].screen=None;
         a.scroll_to_live();
         a.open_conversation(i);
-        a.note="Client restarted. Role and task preserved.".into();
+        a.note=if fresh{"New chat started. Role and task preserved."}
+            else{"Client restarted. Role and task preserved."}.into();
         return Ok(())
     }
     if action==Click::ManageTask{return center::manage(a)}
@@ -2171,7 +2176,7 @@ fn apply_external(a:&mut App,db:&Path,p:usize,r:external::Row,body:Option<String
             if !reading || body.starts_with("Cannot read") {a.wins[i].body=body;}
         }
         a.wins[i].alive=matches!(r.status.as_str(),"running"|"working"|"idle"|"done");a.wins[i].external=Some(r);return Ok(i)}
-    let role=ledger::role(db,&id)?;a.wins.push(Win{p,name:r.name.clone(),id,kind:String::new(),role,alive:matches!(r.status.as_str(),"running"|"working"|"idle"|"done"),receive_left:0,policy:Default::default(),secretary:false,agy_busy:false,external:Some(r),body:body.unwrap_or_else(||"Reading saved messages...".into()),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(24,80)});Ok(a.wins.len()-1)}
+    let role=ledger::role(db,&id)?;a.wins.push(Win{starts_new:false,p,name:r.name.clone(),id,kind:String::new(),role,alive:matches!(r.status.as_str(),"running"|"working"|"idle"|"done"),receive_left:0,policy:Default::default(),secretary:false,agy_busy:false,external:Some(r),body:body.unwrap_or_else(||"Reading saved messages...".into()),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(24,80)});Ok(a.wins.len()-1)}
 fn paths_same(a:&Path,b:&Path)->bool{a==b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a,b)|a==b)}
 fn folder(path:PathBuf)->Result<Page>{let mut rows=std::fs::read_dir(&path)?.filter_map(|e|e.ok()).filter(|e|e.file_type().is_ok_and(|t|t.is_dir())).map(|e|e.path()).collect::<Vec<_>>();rows.sort();Ok(Page::Folder(path,0,rows))}
 fn save_secretary(state:&Path,cwd:&Path,kind:&str)->Result<()>{let path=state.join("secretary.json");std::fs::write(path,serde_json::to_vec(&serde_json::json!({"client":kind,"cwd":cwd}))?)?;Ok(())}
@@ -2256,7 +2261,7 @@ fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Catalog(entri
             a.note=if a.host.skew {
                 "Exited. Select next window. Avoid Close."
             } else {
-                "Exited. Select Restart to continue."
+                "Exited. Choose a recovery action."
             }.into();
         }
         for w in &mut a.wins {
@@ -2278,9 +2283,9 @@ fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Catalog(entri
         apply(a,db,Update::List(items))?;workspace::roster(a);center::refresh(a);
     },Update::Available(version)=>a.available=Some(version),Update::Tasks(v)=>{a.envelopes=v;center::refresh(a)},Update::External(path,items)=>{if let Some(p)=a.projects.iter().position(|(_,root)|root==&path){for w in &mut a.wins{if w.p==p && w.external.is_some(){w.visible=false;}}for(r,body)in items{apply_external(a,db,p,r,body)?;}for w in &mut a.wins{if w.p==p && w.external.is_some() && !w.visible{w.body.clear();}}if let Some(i)=a.window(){if !a.wins[i].visible{a.navigate(Node::Project(p));a.page=Page::Home;a.note="External binding changed. Refresh with A.".into();}}}},Update::Error(e)=>a.note=e,Update::List(items)=>{let previous=if a.selected==Node::Secretary{a.window()}else{None};for row in items{
     a.hub.activity.insert(row.id.clone(),row.activity.clone());
-    if let Some(w)=a.wins.iter_mut().find(|w|w.id==row.id){if w.kind!=row.kind{w.screen=None;w.kind=row.kind.clone();w.body.clear();}w.alive=row.alive;w.receive_left=row.receive_left;w.policy=row.policy;continue}
+    if let Some(w)=a.wins.iter_mut().find(|w|w.id==row.id){if w.kind!=row.kind{w.screen=None;w.kind=row.kind.clone();w.body.clear();}w.alive=row.alive;w.starts_new=row.starts_new;w.receive_left=row.receive_left;w.policy=row.policy;continue}
     let p=if row.secretary{usize::MAX}else if let Some(p)=a.projects.iter().position(|(_,p)|paths_same(p,Path::new(&row.cwd))){p}else{continue};
-    let role=ledger::role(db,&row.id)?;a.wins.push(Win{p,name:row.name.replace(" (resumed) #", " #"),id:row.id.clone(),kind:row.kind,role,alive:row.alive,receive_left:row.receive_left,policy:row.policy,secretary:row.secretary,agy_busy:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:0,size:(24,80)});
+    let role=ledger::role(db,&row.id)?;a.wins.push(Win{starts_new:row.starts_new,p,name:row.name.replace(" (resumed) #", " #"),id:row.id.clone(),kind:row.kind,role,alive:row.alive,receive_left:row.receive_left,policy:row.policy,secretary:row.secretary,agy_busy:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:0,size:(24,80)});
     }if previous.is_some() && previous!=a.window() && matches!(a.page,Page::Conversation|Page::ConfirmX(..)){a.navigate(Node::Secretary);a.folded=false;a.page=Page::Home;}if let Some(i)=a.wins.iter().position(|w|Some(&w.id)==a.awaiting.as_ref() && w.alive){let sec=a.wins[i].secretary;a.navigate(if sec{Node::Secretary}else{Node::Window(i)});a.awaiting=None;a.page=Page::Conversation;}}
     Update::ScreenUnavailable(id)=>if let Some(w)=a.wins.iter_mut().find(|w|w.id==id){w.output_unavailable=true;},
     Update::Screen(id,request,s)=>{if let Some(i)=a.window(){let w=&mut a.wins[i];if w.id==id{
@@ -2926,7 +2931,7 @@ mod tests{
         a.page=Page::Conversation;
         a.typing=true;
         a.wins[0].role="Reviewer".into();
-        let row=crate::host::Info{id:"test".into(),name:"codex".into(),kind:"recovery-resume-codex".into(),cwd:"alpha".into(),secretary:false,alive:true,policy:Default::default(),receive_left:0,activity:"Shell".into()};
+        let row=crate::host::Info{id:"test".into(),name:"codex".into(),kind:"recovery-resume-codex".into(),cwd:"alpha".into(),secretary:false,alive:true,policy:Default::default(),receive_left:0,starts_new:false,activity:"Shell".into()};
         apply(&mut a,Path::new("unused"),Update::Roster(vec![row])).unwrap();
         assert!(!a.typing);
         assert_eq!(a.wins[0].role,"Reviewer");
@@ -3098,6 +3103,23 @@ mod tests{
         }
     }
     #[test]
+    fn direct_exit_labels_follow_saved_history() {
+        let mut a=test_app();
+        a.page=Page::Conversation;
+        let mut term=Terminal::new(TestBackend::new(110,24)).unwrap();
+        for fresh in [true,false] {
+            let row=Info{id:"test".into(),name:"codex".into(),cwd:"alpha".into(),
+                kind:"codex".into(),secretary:false,alive:false,receive_left:0,
+                policy:Default::default(),starts_new:fresh,activity:"Exited".into()};
+            apply(&mut a,Path::new("unused"),Update::Roster(vec![row])).unwrap();
+            term.draw(|f|{draw(f,&mut a);}).unwrap();
+            let text=term.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
+            assert_eq!(text.contains("[R New chat]"),fresh);
+            assert_eq!(text.contains("[R Restart]"),!fresh);
+            assert_eq!(text.contains("No verified history"),fresh);
+        }
+    }
+    #[test]
     fn client_exit_returns_typing_focus_once() {
         for secretary in [false,true] {
             let mut a=test_app();
@@ -3110,7 +3132,7 @@ mod tests{
             let ended=||Update::Roster(vec![Info{
                 id:"test".into(),name:"Shell".into(),cwd:"alpha".into(),
                 kind:"shell".into(),secretary,alive:false,receive_left:0,
-                policy:Default::default(),activity:String::new(),
+                policy:Default::default(),starts_new:false,activity:String::new(),
             }]);
             apply(&mut a,Path::new("unused"),ended()).unwrap();
             assert!(!a.typing && !a.folded && matches!(a.page,Page::Home));
@@ -3394,7 +3416,7 @@ mod tests{
         assert!(matches!(a.page,Page::Home));
         Ok(())
     }
-    fn test_app()->App{App{layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],delivery_mode:0,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,policy:Default::default(),secretary:false,agy_busy:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
+    fn test_app()->App{App{layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],delivery_mode:0,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{starts_new:false,p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,policy:Default::default(),secretary:false,agy_busy:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
     #[test]
     fn readonly_refresh_after_selection_and_lost_mouse_up(){
         for remote in [false,true]{
@@ -3673,7 +3695,7 @@ mod tests{
     fn remote_idle_polls_do_not_flush_but_status_tasks_and_removals_redraw() -> Result<()>{
         let mut a=test_app();
         let mut row=Info{id:"test".into(),name:"Shell".into(),kind:"shell".into(),cwd:"alpha".into(),
-            secretary:false,alive:true,policy:Default::default(),receive_left:0,activity:"Idle".into()};
+            secretary:false,alive:true,policy:Default::default(),receive_left:0,starts_new:false,activity:"Idle".into()};
         let db=Path::new("unused");
         a.layout.remote_override=Some(true);
         assert!(a.poll_needs_draw(&Update::Roster(vec![row.clone()])));
@@ -4113,7 +4135,7 @@ mod tests{
         apply(&mut a,db,Update::HostOffline).unwrap();
         assert!(a.wins[0].output_unavailable && !a.typing);
         assert!(a.wins[0].screen.as_ref().unwrap().screen().contents().contains("cached output"));
-        let roster=vec![Info{id:"test".into(),cwd:"alpha".into(),kind:"shell".into(),name:"Shell".into(),secretary:false,alive:true,receive_left:0,policy:Default::default(),activity:String::new()}];
+        let roster=vec![Info{id:"test".into(),cwd:"alpha".into(),kind:"shell".into(),name:"Shell".into(),secretary:false,alive:true,receive_left:0,policy:Default::default(),starts_new:false,activity:String::new()}];
         apply(&mut a,db,Update::HostRecovered(Host::disconnected_fixture(),roster)).unwrap();
         assert!(a.wins[0].output_unavailable && !a.typing);
         assert!(a.note.contains("before retrying"));
@@ -4507,7 +4529,7 @@ mod tests{
         a.projects.push(("beta".into(), "beta".into()));
         apply(&mut a, &db, Update::List(vec![Info {
             id: "target".into(), name: "shell #2".into(), cwd: "beta".into(),
-            kind: "shell".into(), secretary: false, alive: true, receive_left:0,policy:Default::default(),activity:String::new(),
+            kind: "shell".into(), secretary: false, alive: true, receive_left:0,policy:Default::default(),starts_new:false,activity:String::new(),
         }]))?;
         let draw_view = |a: &mut App, page, node, width, fold| {
             a.page=page; a.selected=node; a.folded=fold;
@@ -4830,7 +4852,7 @@ fn copy_view_only_captures_chat_and_never_steals_typing(){
         assert_eq!(a.projects[0].0,"alpha");
         apply(&mut a,db,Update::Roster(vec!["test","new"].into_iter().enumerate().map(|(p,id)|Info{
             id:id.into(),name:"codex".into(),cwd:["alpha","awo"][p].into(),kind:"codex".into(),
-            secretary:false,alive:true,receive_left:0,policy:Default::default(),activity:String::new()
+            secretary:false,alive:true,receive_left:0,policy:Default::default(),starts_new:false,activity:String::new()
         }).collect())).unwrap();
         apply(&mut a,db,Update::Catalog(entries,Some([("new".into(),"Manager".into())].into()))).unwrap();
         assert_eq!(a.wins[1].p,1);

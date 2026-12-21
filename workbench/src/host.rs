@@ -15,7 +15,7 @@ use serde_json::{json,Value};
 use std::{collections::BTreeMap,fs::File,io::{Read,Write},path::Path,sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant}};
 
 #[derive(Debug,Clone,Serialize,Deserialize)]
-pub struct Info {pub id:String,pub cwd:String,pub kind:String,pub name:String,pub secretary:bool,pub alive:bool,#[serde(default)] pub receive_left:u64,#[serde(default)] pub policy:Policy,#[serde(default)] pub activity:String}
+pub struct Info {pub id:String,pub cwd:String,pub kind:String,pub name:String,pub secretary:bool,pub alive:bool,#[serde(default)] pub receive_left:u64,#[serde(default)] pub policy:Policy,#[serde(default)] pub activity:String,#[serde(default)] pub starts_new:bool}
 #[derive(Debug,Serialize,Deserialize)]
 pub struct Snapshot{
     pub data:Vec<u8>,pub rows:u16,pub cols:u16,pub scroll:usize,pub generation:u64,
@@ -388,7 +388,7 @@ fn getinfo(e:&Entry)->Info{
     let activity=if !alive {"Exited"} else if e.info.kind.starts_with("recovery-") {"Shell"} else {
         e.session.parser.try_lock().ok().map_or("Unknown",|p| activity_label(&e.info.kind,p.screen()))
     }.to_owned();
-    Info{alive,receive_left,activity,..e.info.clone()}
+    Info{alive,receive_left,activity,starts_new:!alive && e.history.is_none() && e.info.kind!="shell",..e.info.clone()}
 }
 // Join terminal autowraps without joining a full-width drawing border to the
 // composer below it. Explicit newlines remain distinct.
@@ -1388,7 +1388,7 @@ impl Hub{
  }
  ensure!(self.entries.len()<256,"Session history limit reached");let (r,c)=dims(&v)?;
  self.next+=1;let n=self.next;let id=format!("native-{:x}-{:x}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),n);
- let name=format!("{kind} #{n}");let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true,receive_left:0,policy:Default::default(),activity:String::new()};
+ let name=format!("{kind} #{n}");let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true,receive_left:0,policy:Default::default(),activity:String::new(),starts_new:false};
  let entry=self.spawn_entry(info.clone(),history,r,c,v["color"].as_bool())?;
  self.entries.insert(id,entry);Ok(json!(info))}
  _=>{let e=self.entries.get_mut(v["id"].as_str().unwrap_or("")).context("Conversation no longer available")?;
