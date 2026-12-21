@@ -39,6 +39,9 @@ def snapshot(source, target):
 
 
 def main():
+    # Redirected Windows consoles may use GBK. Keep the actual cargo failure
+    # visible even when a terminal fixture contains unrepresentable glyphs.
+    sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("awo", type=Path)
     args = parser.parse_args()
