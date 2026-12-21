@@ -10,7 +10,9 @@ Windows 打包后执行 `python -B tools/verify_windows_package.py dist/MAID-<�
 
 阅读器：在同一项目放置 report.md、report.md.txt、report.md.exe 与 guide.MARKDOWN。M 列表只展示 Markdown 文件和目录。点击长文件名前半段应打开完整文件名对应的源码，不能误开短文件；不支持的后缀、二进制及超过 2 MiB 的文件拒绝读取。ConPTY 分屏冒烟用模拟客户端打开 demo.html，检查源码只读、边栏保留、聊天宽度 234 → 104 → 234。
 
-独立工作账号离线查询（2026-12-21，Python 3.12.4）：
+2026-12-22 Windows 本地复核：独立检出 MAID 5f92440 和 CI 固定的 AWO f05e95394cdb1eb1e6bcf847801abe3621894ef9，放在同一临时目录下，分别命名为 maid 和 agent-workflow-orchestrator。使用 D:/anaconda/python.exe 3.12.4、pypdf 6.21.4、PYTHONUTF8=1，根目录 `-B -m unittest discover` 33/33 通过，另跑渠道 16/16。Windows PowerShell 5.1 的 tools/test_installer_host.ps1 通过 4 个场景。不能用 AWO 的 git archive 替代检出：其 export-ignore 排除 scripts/test_*.py，会导致四项导入错误。未覆盖 Ubuntu、Python 3.10 或 GitHub 托管运行器。
+
+独立工作账号离线查询（2026-12-22，Python 3.12.4）：
 
 - `D:/anaconda/python.exe -B -m unittest discover -s tools -p test_secretary_channel.py`：16 项通过。并发重放只领取一次；同键异文、群聊、错误账号、无权限项目及撤权后回传拒绝。微信等待有效上下文，明确未提交最多尝试三次，结果未知不自动重发。
 - 新绑定默认只允许 status。按项目传入 `queries={"p": ["status", "tasks"], "other": ["tasks"]}` 可分别授权。仅登记文件时传 `queries={}` 并提供 catalogs。调用 `revoke_query(db, binding, "p", "tasks")` 后，该权限下的原请求重放、待发列表和领取均被拦截，其他权限保留。旧离线库没有权限记录时不自动推断，需在本机撤销旧绑定并重新登记，旧回复不会转到新绑定。
@@ -29,8 +31,8 @@ Windows 打包后执行 `python -B tools/verify_windows_package.py dist/MAID-<�
 - Windows 安装 Codex 后执行 `cargo test --locked --manifest-path workbench/Cargo.toml -- secretary_resumed_codex_offline installed_codex_ installed_new_codex_ installed_pinned_paste_offline --ignored --test-threads=1`。2026-12-21 联跑 5/5 通过。秘书为测试身份，目标为真实 Codex 恢复合成历史，模型服务仅本机模拟。输入占用时排队，释放后核对同一投递 ID、单条任务及 Codex 历史中一次用户输入与后续助手回复。首次仅见 delivered 未见回复，模拟服务改为限时持续响应；另一次空白会话退出超时，测试改为等待空提示稳定 500 ms 再输入。
 - 2026-12-22 新增启动中断专项：空白 Codex 窗口执行 Restart 后立即获取输入权并只发一次 Ctrl+C。两次实测均返回 recovery-new-codex，保留窗口和角色，未绑定旧历史。第二次额外验证重启后能键入 maid-probe 并用 Ctrl+U 清除，未提交。此测试通过宿主接口操作，不覆盖鼠标点击。
 - 设置 AWO_ROOT 为本地 AWO 源码根目录，AWO_PYTHON 为 Python 绝对路径，AWO_TEST_PLAN 为该源码的 examples/maid-m03-1217.json。运行
-  `cargo test --locked --manifest-path workbench/Cargo.toml host::bridge::tests::awo_ -- --ignored`。五项通过，各用独立临时账本。
-- 重启专项 `awo_service_restart_contract`：实际 serve-plans 进程在第二轮查询时被终止，第二个进程从同一账本恢复，核对任务、原键和投递 ID，图注仍等待。测试宿主重新打开 SQLite 后，旧控制者被拒绝，唯一任务 binding_changed 且未开始投递。此处模拟宿主实例切换，不等于真实客户端跨宿主长时间运行。
+  `cargo test --locked --manifest-path workbench/Cargo.toml host::bridge::tests::awo_ -- --ignored`。六项通过，各用独立临时账本。此专项使用 AWO ee68122，与上方 Python 回归的固定版本不同。
+- 重启专项 `awo_service_restart_contract`：实际 serve-plans 进程在第二轮查询时被终止，第二个进程从同一账本恢复，核对任务、原键和投递 ID，图注仍等待。执行宿主启动清理后，旧控制者被拒绝，唯一任务 host_restarted 且未开始投递。另见下方 AWO 调度中断记录。
 - 调度专项以 examples/maid-plan.json 新建计划，重复执行 serve-plans --once。首图退回，修正版验收后才生成图注，完成后再轮询为空。使用真实调度代码和 Rust 测试宿主，模拟客户端提交、交付和审核；未覆盖持续运行服务或真实客户端跨重启无人值守。
 
 Windows 跨包升级专项：分别校验并解压上一版和本次候选 ZIP。在独立 PowerShell 中设置
@@ -46,7 +48,7 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 任一窗口出现另一窗口的历史标记、额外恢复或零窗口切换均不通过。若出现 SQLite migration 23，
 记录临时目录与客户端版本，按启动失败排查，不复制生产数据库。该项不覆盖不同客户端混合迁移。
 
-在 workbench 运行 cargo test --locked；本机发版前追加 -- --include-ignored。在仓库根目录运行 Python unittest discover 和 tools/package_windows.py。解压后验证版本、帮助、客户端、诊断、PTY、多会话和队列冒烟。CI 只运行工作流中列出的子集。
+在 workbench 运行 cargo test --locked；本机发版前用 `cargo test --locked -- --ignored --list` 列出专项，按各自隔离目录、客户端、授权和版本要求逐项运行并记录未测项。不要一并运行 --include-ignored：同指纹兼容和跨版本升级需要不同包组合，真实联调需要独立授权。在仓库根目录分别运行上述两组 Python 回归和 tools/package_windows.py。解压后验证版本、帮助、客户端、诊断、PTY、多会话和队列冒烟。CI 只运行工作流中列出的子集。
 
 | 场景 | 验收要求 | Rust 测试定位 |
 |---|---|---|
