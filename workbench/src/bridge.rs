@@ -625,11 +625,16 @@ mod tests{
     fn awo_service_restart_contract() -> Result<()> {
         run_awo_contract(true,Some("--recovery"))
     }
+    #[test]
+    #[ignore = "requires AWO_ROOT and AWO_PYTHON with serve-plans support"]
+    fn awo_lost_enqueue_ack_contract() -> Result<()> {
+        run_awo_contract(true,Some("--lost-ack"))
+    }
     fn run_awo_contract(plan:bool,service:Option<&str>) -> Result<()> {
         use std::io::{BufRead, BufReader, Write};
         use std::process::{Command, Stdio};
-        let recovery=service==Some("--recovery");
-        let (mut h, lead, draw) = fixture(if recovery {"awo-recovery"} else if service.is_some() {"awo-scheduler"} else if plan {"awo-plan"} else {"awo-rounds"})?;
+        let recovery=matches!(service,Some("--recovery"|"--lost-ack"));
+        let (mut h, lead, draw) = fixture(if service==Some("--lost-ack") {"awo-lost-ack"} else if recovery {"awo-recovery"} else if service.is_some() {"awo-scheduler"} else if plan {"awo-plan"} else {"awo-rounds"})?;
         let root = Path::new(lead["launch_cwd"].as_str().unwrap());
         let ledger=root.join("host.sqlite3");
         let reopen=||->Result<Connection>{

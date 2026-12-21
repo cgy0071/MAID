@@ -70,3 +70,10 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 - 64×24 模拟终端三秒差分输出：空闲 0、常规活动 21196、低流量 3441 字节。未测 UU 真机网络流量。提示音实际听感、已登录 Grok 迁移仍待验证。
 
 - Rust: 289 passed, 26 ignored by default. Host sound test: synthetic Codex frames, launch change, approval deduplication and mute/unmute with a recording callback; no speaker playback.
+
+### AWO 调度中断（2026-12-21）
+
+AWO ee68122，D:/anaconda/python.exe 3.12.4，独立临时目录。设置 AWO_ROOT、AWO_PYTHON 和指向 AWO examples/maid-m03-1217.json 的 AWO_TEST_PLAN 后执行
+`cargo test --locked --manifest-path workbench/Cargo.toml host::bridge::tests::awo_ -- --ignored --nocapture`，5/5 通过。
+
+除常规两轮、图与 caption、调度器和已确认入队后重启外，另在宿主写入队列但尚未向调度进程返回确认时终止该进程。重启后只查原键，投递 ID 和任务 ID 不变，未再次调用 queue_checked，caption 仍等待。重新打开宿主账本后旧控制方被拒，唯一任务未开始投递，失败原因为 binding_changed。使用真实 AWO 调度进程、测试宿主和模拟终端，未验证真实客户端长时间无人值守。

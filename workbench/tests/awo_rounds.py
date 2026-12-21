@@ -8,7 +8,8 @@ import sys
 awo, root = map(Path, sys.argv[1:3])
 plan = Path(sys.argv[3]) if len(sys.argv) >= 4 else None
 scheduler = sys.argv[4:] == ["--scheduler"]
-recovery = sys.argv[4:] == ["--recovery"]
+lost_ack = sys.argv[4:] == ["--lost-ack"]
+recovery = lost_ack or sys.argv[4:] == ["--recovery"]
 sys.path.insert(0, str(awo / "scripts"))
 from awo_agent import run
 from maid_rpc import MaidRPC
@@ -47,7 +48,7 @@ def advance():
 
 
 def service_cycle(first):
-    # A real long-running service, stopped during a read on its second tick.
+    # Interrupt either at the committed enqueue boundary or on a later read.
     with subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", *sys.argv[:4], "--worker"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                           encoding="utf-8") as child:
@@ -65,6 +66,10 @@ def service_cycle(first):
                 if op == "queue_checked":
                     assert first and not host.packets
                 result = host.call(op, **request)
+                if lost_ack and first and op == "queue_checked":
+                    assert result["status"] == "queued"
+                    # Kill the worker before it can persist the host's reply.
+                    return request["packet"]["task_id"]
                 if snapshot and op == "lookup" and result:
                     assert request["key"] == result["key"] == host.last_key
                     assert result["id"] == next(iter(host.packets))
