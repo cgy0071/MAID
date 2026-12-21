@@ -4,7 +4,7 @@
 
 ## 自动回归
 
-2026-12-22 Windows ConPTY 鼠标恢复：安装 rustc、pywinpty、psutil 后运行 `python -B tools/check_reader_exit.py <解包后的maid.exe>`。rc.20 通过。真实工作台、模拟全屏客户端，打开 demo.html 后同一进程从 234 列缩至 104 列，模拟退出时文档保留，聊天区显示 CLIENT EXITED 而非 Read only。依次点击 Open recovery、R Restart 后验证新进程恢复 234 列。此项不模拟真实 Codex 退出按键，按键另测。
+2026-12-22 Windows ConPTY 鼠标恢复：安装 rustc、pywinpty、psutil 后运行 `python -B tools/check_reader_exit.py <解包后的maid.exe>`。rc.20 通过。真实工作台、模拟全屏客户端，打开 demo.html 后同一进程从 234 列缩至 104 列，模拟退出时文档保留，聊天区显示 CLIENT EXITED 而非 Read only。单击聊天区首行 Restart 后验证新进程恢复 234 列。此项不模拟真实 Codex 退出按键，按键另测。
 
 Windows 打包后执行 `python -B tools/verify_windows_package.py dist/MAID-<版本>-windows-x64.zip`，传入实际文件名。先核对同目录 .sha256 中的摘要及文件名，再在含空格的临时目录核对可执行文件版本并运行 PTY、M2、M3、M4-send 和 M4-queue。只用于可信构建产物；摘要匹配不验证发布者。CI 在上传前执行。
 
@@ -70,14 +70,14 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 宿主默认在工作转为稳定空闲时播放系统信息音，明确需要审批时播放警告音。依据客户端画面判断，停止工作不代表任务验收成功。多个前端共享提醒。在项目索引旁的 native-workbench-state/host-*/ 下对应宿主目录创建空文件 mute-sounds 即可静音，移除后恢复，无需重启。
 
-## 2026-12-21 · rc.20 Windows 隔离复核
+## 2026-12-22 · rc.20 Windows 隔离复核
 
-- ZIP SHA-256：`b4c858c1c4ca3c17f2d92ad03bbd8f3eab012d44051683e6a755bf1af6d757f5`。解包冒烟 5 项通过；rc.19 → rc.20 两个 Codex 窗口恢复，绑定 2/2，无额外窗口。
+- ZIP SHA-256：`260247e89f84073265f957c65706dd7b86e01d7bdc60cec03d8b8c11345c031b`。解包冒烟 5 项通过；rc.19 → rc.20 两个 Codex 窗口恢复，绑定 2/2，无额外窗口。
 - 源码专项：真实 Codex + 本地模拟服务，新建与恢复会话迁移、打断后重启原对话均通过。真实 Pi 离线验证退出回 Shell、拒绝错误 ID、按原 ID 恢复、/new 未保存时拒绝继承旧 ID。首次身份测试失败：宿主测试进程未使用子进程的临时历史目录；隔离修正后两项通过。
 - 复现 Pi：将 MAID_PI_TEST_ROOT 设为系统临时目录下尚不存在的绝对路径（每次换新），在仓库根目录运行 `cargo test --locked --manifest-path workbench/Cargo.toml live_pi_ -- --ignored --test-threads=1`。
 - 64×24 模拟终端三秒差分输出：空闲 0、常规活动 21196、低流量 3441 字节。未测 UU 真机网络流量。提示音实际听感、已登录 Grok 迁移仍待验证。
 
-- Rust: 289 passed, 26 ignored by default. Host sound test: synthetic Codex frames, launch change, approval deduplication and mute/unmute with a recording callback; no speaker playback.
+- Rust: 289 passed, 28 ignored by default. Host sound test: synthetic Codex frames, launch change, approval deduplication and mute/unmute with a recording callback; no speaker playback.
 
 ### AWO 调度中断（2026-12-21）
 

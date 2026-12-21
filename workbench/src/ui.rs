@@ -1554,6 +1554,12 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         return Ok(())
     }
     if action==Click::Restart{
+        if matches!(a.page,Page::Reader(_)){
+            let i=a.window().context("Select a conversation")?;
+            let w=&a.wins[i];
+            ensure!(w.visible && w.external.is_none() && !w.managed_live(),"Window changed. Check its current state.");
+            press(a,K::Esc,Mod::NONE)?;
+        }
         ensure!(a.recovery().is_some(),"Window changed. Check its current state.");
         let i=a.window().context("Select a conversation")?;
         let w=&a.wins[i];
@@ -3031,6 +3037,9 @@ mod tests{
         render(&mut a);
         let Page::Reader(v)=&a.page else{panic!()};
         let action=a.buttons.iter().find(|(r,_)|*r==v.chat).unwrap().1;
+        let hit=(v.chat.x+2,v.chat.y+1);
+        assert_eq!(a.buttons.iter().find(|(r,_)|r.contains(hit.into())).unwrap().1,Click::Restart);
+        assert_eq!(action,Click::Cancel);
         let text=t.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
         assert!(text.contains("CLIENT EXITED") && !text.contains("Read only") && !text.contains("see ("));
         click(&mut a,Path::new("unused"),action).unwrap();

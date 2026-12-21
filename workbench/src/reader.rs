@@ -224,8 +224,19 @@ pub(super) fn split(f:&mut Frame,a:&mut App,mut doc:Rect,foot:Rect)->bool{
         // Match the standalone terminal, including empty cells after reflow.
         f.render_widget(ratatui::widgets::Clear,area);
         if exited{
+            let primary=if w.kind.starts_with("recovery-new-"){"[New chat]"}else{"[Restart]"};
+            let mut remaining=area;
+            if w.visible && area.width>=primary.len() as u16 && area.height>0 {
+                let button=Rect::new(area.x,area.y,primary.len() as u16,1);
+                f.render_widget(Paragraph::new(primary).style(themed(a.color,Color::Cyan)
+                    .add_modifier(Modifier::REVERSED|Modifier::BOLD)),button);
+                // First hit wins. Only the explicit button can start a client.
+                a.buttons.push((button,Click::Restart));
+                remaining.y+=1;
+                remaining.height-=1;
+            }
             a.buttons.push((chat,Click::Cancel));
-            f.render_widget(Paragraph::new("[Open recovery]  Click here or press Esc to see restart options.").wrap(Wrap{trim:true}),area);
+            f.render_widget(Paragraph::new("[Open recovery]  Esc for more options.").wrap(Wrap{trim:true}),remaining);
         }else if w.external.is_some(){crate::transcript::draw_cached(f,area,&w.body,a.color,a.scroll);}
         else if let Some(p)=&w.screen{
             grid_window(f,area,p.screen(),a.color,false,&mut a.pan,w.displayed_scroll>0);

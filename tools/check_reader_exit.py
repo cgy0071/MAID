@@ -93,8 +93,7 @@ def exercise(base):
         screen = until("Open recovery")
         flag.unlink()
         assert "CLIENT EXITED" in screen and "Read only" not in screen and "demo.html" in screen
-        tap("Open recovery")
-        tap("R Restart")
+        tap("[Restart]")
         assert client(234) != original
     finally:
         if term.isalive():
