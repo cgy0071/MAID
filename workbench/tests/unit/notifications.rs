@@ -54,10 +54,22 @@
         assert!(tick(&hub, idle, 6).is_empty());
         assert!(tick(&hub, busy, 3).is_empty());
         assert_eq!(tick(&hub, idle, 8), [Cue::Finished]);
+        assert!(tick(&hub, busy, 3).is_empty());
+        hub.entries.get_mut(id).unwrap().interrupt = Some(std::time::Instant::now());
+        assert!(tick(&hub, idle, 5).is_empty());
+        hub.entries.get_mut(id).unwrap().interrupt = None;
+        assert!(tick(&hub, idle, 6).is_empty());
+        assert_eq!(tick(&hub, approval, 3), [Cue::Approval]);
+        hub.entries.get_mut(id).unwrap().interrupt = Some(std::time::Instant::now());
+        assert!(tick(&hub, approval, 3).is_empty());
+        hub.entries.get_mut(id).unwrap().interrupt = None;
+        assert!(tick(&hub, approval, 3).is_empty());
         let records = monitor.recent(&hub.entries[id]);
         assert_eq!(records[0]["kind"], "approval");
         assert_eq!(records[1]["kind"], "finished"); // muted
         assert_eq!(records[2]["sequence"], 3);
+        assert_eq!(records[3]["sequence"], 4);
+        assert_eq!(records[3]["kind"], "approval");
         hub.entries.get_mut(id).unwrap().launch_id.push('y');
         assert_eq!(monitor.recent(&hub.entries[id]), serde_json::json!([]));
         Ok(())

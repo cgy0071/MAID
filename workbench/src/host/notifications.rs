@@ -66,27 +66,37 @@ impl Watch {
 pub(super) struct Monitor(BTreeMap<String, Watch>);
 
 impl Monitor {
+    fn same_client(w: &Watch, entry: &Entry) -> bool {
+        w.launch == entry.launch_id && entry.info.kind != "shell"
+            && !entry.info.kind.starts_with("recovery-") && entry.session.alive()
+    }
+
     // Keep the local event stream separate from sound coalescing and mute.
     pub(super) fn recent(&self, entry: &Entry) -> serde_json::Value {
         match self.0.get(&entry.info.id) {
-            Some(w) if entry.launch_id == w.launch && entry.interrupt.is_none()
-                && entry.session.alive() => serde_json::json!(w.recent),
+            Some(w) if Self::same_client(w, entry) => serde_json::json!(w.recent),
             _ => serde_json::json!([]),
         }
     }
 
     pub(super) fn poll(&mut self, entries: &BTreeMap<String, Entry>) -> Vec<Cue> {
-        self.0.retain(|id, w| entries.get(id).is_some_and(|e|
-            e.launch_id == w.launch && e.interrupt.is_none() && e.session.alive()));
+        self.0.retain(|id, w| entries.get(id).is_some_and(|e| Self::same_client(w, e)));
         let mut events = Vec::new();
         for (id, e) in entries {
             let kind = &e.info.kind;
-            if kind == "shell" || kind.starts_with("recovery-") || e.interrupt.is_some()
-                || !e.session.alive() { continue; }
+            if kind == "shell" || kind.starts_with("recovery-") || !e.session.alive() { continue; }
             let w = self.0.entry(id.clone()).or_insert_with(|| Watch {
                 launch: e.launch_id.clone(), ..Watch::default()
             });
             let generation = e.session.generation.load(Ordering::Acquire);
+            // Ctrl+C may only interrupt a turn. Disarm completion without losing
+            // this launch's event history or rearming the same approval dialog.
+            if e.interrupt.is_some() {
+                w.working = false;
+                w.stable = 0;
+                w.cached = None;
+                continue;
+            }
             if w.cached.map(|x| x.0) != Some(generation) {
                 let Ok(parser) = e.session.parser.try_lock() else { continue };
                 w.cached = Some((generation, activity_label(kind, parser.screen())));
