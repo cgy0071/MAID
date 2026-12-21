@@ -136,7 +136,15 @@ def _pending(db, peer, binding, now, *, current=None, request=None):
     check_peer(peer)
     if type(now) is not int or now < 0:
         raise ValueError("Invalid local clock")
-    return db.execute("""
+    # Preview-only stores have no dispatch schema. When enabled, check the
+    # committed approval again at claim time: an in-flight confirmation may
+    # have returned to pending after approve_local superseded queued replies.
+    approvals = ("SELECT confirmation FROM direct_attempts"
+                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                               "AND name='direct_attempts'").fetchone()
+                 else "SELECT NULL AS confirmation WHERE 0")
+    return db.execute(f"""
+        WITH approvals AS ({approvals})
         SELECT i.request,t.project,t.window,t.role,t.generation
         FROM inbox i JOIN replies r USING(request)
         JOIN preview_events e USING(binding,event)
@@ -148,7 +156,8 @@ def _pending(db, peer, binding, now, *, current=None, request=None):
           AND (? OR (t.project,t.window,t.role,t.generation)=(?,?,?,?))
           AND r.state='pending' AND r.retry_at<=? AND (? IS NULL OR i.request=?)
           AND ((e.kind='draft' AND p.confirmation IS NULL AND p.expires>?)
-               OR (e.kind='confirm' AND p.confirmation IS NOT NULL))
+               OR (e.kind='confirm' AND p.confirmation IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.confirmation=p.confirmation)))
         ORDER BY i.rowid""", (binding, peer.channel, peer.account, peer.sender, peer.chat,
                               current is None, *(current if current is not None else (None,) * 4),
                               now, request, request, now))

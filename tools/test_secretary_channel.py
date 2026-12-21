@@ -851,6 +851,47 @@ chat.deliver(db, sys.argv[3], submit, now=1)
                 replay = WorkChat(peer, binding).preview(db, raw, target=target, current=current, now=13)
                 self.assertEqual(first["confirmation"], replay["confirmation"])
 
+    def test_local_approval_during_confirmation_send_blocks_stale_retry(self):
+        from secretary_demo import event
+        drafts.initialize(self.db)
+        dispatch.initialize(self.db)
+        current = ("p", "w1", "draw", "instance")
+        for platform in ("qq", "weixin"):
+            with self.subTest(platform=platform):
+                chat = self.adapter(platform)
+                target = drafts.allow_local(self.db, chat.binding, *current)
+
+                def receive(n, text):
+                    return chat.preview(self.db, event(platform, n, text),
+                                        target=target, current=current, now=n)
+
+                draft = receive(1, "draft\nfigure.svg\nDraw")
+                cid = receive(2, "confirm " + draft["preview"])["confirmation"]
+                request, = chat.pending_previews(self.db, current=current, now=3)
+                packets = []
+
+                class Queue:
+                    def enqueue(self, **packet):
+                        packets.append(packet)
+
+                    def lookup(self, key):
+                        return None
+
+                def submit(_):
+                    with closing(sc.open_store(self.path)) as owner:
+                        dispatch.approve_local(owner, chat.peer, chat.binding, current,
+                                               cid, now=4, queue=Queue())
+                    return "not_submitted"
+
+                self.assertEqual(chat.deliver(self.db, request, submit, current=current, now=3),
+                                 "not_submitted")
+                self.assertEqual(len(packets), 1)
+                with closing(sc.open_store(self.path)) as reopened:
+                    restored = WorkChat(chat.peer, chat.binding)
+                    self.assertFalse(restored.pending_previews(reopened, current=current, now=9))
+                    self.assertIsNone(restored.deliver(reopened, request, self.fail,
+                                                       current=current, now=9))
+
     def test_preview_reply_round_trip(self):
         drafts.initialize(self.db)
         for channel in ("qq", "weixin"):
