@@ -12,12 +12,23 @@ jobs:
         run: .\tools\test_installer_host.ps1
       - run: cargo test --locked
         working-directory: workbench
-      - name: Check offline QQ and Weixin with a Rust host snapshot
+      - name: Check offline QQ and Weixin snapshot and queue contracts
         shell: pwsh
         working-directory: workbench
         run: |
           $env:MAID_TEST_PYTHON = (Get-Command python.exe).Source
-          cargo test --locked secretary_channel_snapshot_contract -- --ignored
+          $contracts = @(
+            'host::bridge::tests::secretary_channel_snapshot_contract',
+            'host::bridge::tests::secretary_private_queue_contract'
+          )
+          foreach ($contract in $contracts) {
+            $output = cargo test --locked -- --ignored --exact $contract
+            $code = $LASTEXITCODE
+            $output
+            if ($code -ne 0 -or -not ($output -match '^test result: ok[.] 1 passed;')) {
+              throw "Missing or failed offline contract: $contract"
+            }
+          }
       - run: python tools/package_windows.py
       - name: Verify the extracted portable executable
         shell: pwsh
