@@ -79,6 +79,22 @@ def receive(db, peer, event, snapshot):
     return receive_event(db, peer, event, snapshot)[0]
 
 
+def recent_tasks(project, rows):
+    counts = dict.fromkeys(("queued", "sent", "done", "failed", "cancelled", "other"), 0)
+    for row in rows:
+        recent = row["progress"].get("recent_incoming")
+        if not isinstance(recent, list) or len(recent) > 5:
+            raise ValueError("Expected recent host records")
+        for item in recent:
+            if not isinstance(item, dict):
+                raise ValueError("Invalid host record")
+            if item.get("mode") in ("legacy", "awo"):
+                status = item.get("status")
+                counts[status if isinstance(status, str) and status in counts else "other"] += 1
+    return f"{project}: tasks in last 5 incoming/window: " + " ".join(
+        f"{key}={value}" for key, value in counts.items())
+
+
 def receive_event(db, peer, event, snapshot):
     """Atomically save one status request and its immutable, filtered response."""
     keys = ("channel", "bindingId", "chatId", "eventId", "text")
@@ -88,8 +104,8 @@ def receive_event(db, peer, event, snapshot):
     if (channel, chat) != (peer.channel, peer.chat):
         raise PermissionError("Channel mismatch")
     command, _, project = text.partition(" ")
-    if command != "status" or len(project.split()) != 1:
-        raise ValueError("Only status PROJECT_ID is supported")
+    if command not in ("status", "tasks") or not project or any(c.isspace() for c in project):
+        raise ValueError("Expected status PROJECT_ID or tasks PROJECT_ID")
     key = channel, binding, chat, event_id
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -105,11 +121,14 @@ def receive_event(db, peer, event, snapshot):
         if len(rows) != len(windows) or {w["progress"]["window"] for w in rows} != windows:
             raise ValueError("Window identity missing or ambiguous")
         # Never include prompts, handoffs, paths, model output or arbitrary status text.
-        counts = [w[k] for w in rows for k in ("queued", "sent")]
-        if any(type(n) is not int or n < 0 for n in counts):
-            raise ValueError("Invalid status counts")
-        body = (f"{project}: live={sum(w['alive'] is True for w in rows)}/{len(rows)} "
-                f"queued={sum(counts[::2])} sent={sum(counts[1::2])}")
+        if command == "tasks":
+            body = recent_tasks(project, rows)
+        else:
+            counts = [w[k] for w in rows for k in ("queued", "sent")]
+            if any(type(n) is not int or n < 0 for n in counts):
+                raise ValueError("Invalid status counts")
+            body = (f"{project}: live={sum(w['alive'] is True for w in rows)}/{len(rows)} "
+                    f"queued={sum(counts[::2])} sent={sum(counts[1::2])}")
         request = uuid4().hex
         db.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,?)", (*key, text, request, project))
         db.execute("INSERT INTO replies(reply,request,body) VALUES(?,?,?)",

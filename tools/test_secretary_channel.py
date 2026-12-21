@@ -107,12 +107,30 @@ class Contract(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.receive()
 
+    def test_task_counts_filter_messages_and_freeze_on_replay(self):
+        self.event["text"] = "tasks p"
+        with self.assertRaises(ValueError):
+            self.receive()
+        progress = self.snapshot["windows"][0]["progress"]
+        progress["recent_incoming"] = [
+            dict(mode="legacy", status="done", id="private"),
+            dict(mode="awo", status="failed", reason="secret"),
+            dict(mode="notice", status="done"),
+            dict(mode="message", status="queued"),
+            dict(mode="awo", status="private status")]
+        request = self.receive()
+        progress["recent_incoming"].clear()
+        self.assertEqual(request, self.receive())
+        reply = sc.claim(self.db, self.peer, request, now=0, context_valid=True)
+        self.assertEqual(reply["text"], "p: tasks in last 5 incoming/window: "
+                         "queued=0 sent=0 done=1 failed=1 cancelled=0 other=1")
+
     def test_account_and_project_boundaries(self):
         for change in [dict(private=False), dict(sender="guest"), dict(account="fun"),
                        dict(chat="other"), dict(channel="weixin")]:
             with self.assertRaises(PermissionError):
                 sc.receive(self.db, replace(self.peer, **change), self.event, self.snapshot)
-        for text in ["dispatch p", "status unauthorized", "status p\ncmd"]:
+        for text in ["dispatch p", "status unauthorized", "status p\ncmd", "tasks unauthorized", "tasks p\n"]:
             self.event["text"] = text
             with self.assertRaises((PermissionError, ValueError)):
                 self.receive()
@@ -175,4 +193,14 @@ if __name__ == "__main__":
             chat.deliver(db, request, lambda p: sent.append(p) or "accepted", now=0)
             text = sent[0]["text"] if channel == "qq" else sent[0]["msg"]["item_list"][0]["text_item"]["text"]
             assert text == "p: live=1/1 queued=0 sent=0"
-        assert db.execute("SELECT count(*) FROM replies WHERE state='accepted'").fetchone() == (2,)
+            if channel == "qq":
+                raw.update(messageId="2", text="tasks p")
+            else:
+                raw["message_id"] = "2"
+                raw["item_list"][0]["text_item"]["text"] = "tasks p"
+            request = chat.ingest(db, raw, sample["snapshot"])
+            sent.clear()
+            chat.deliver(db, request, lambda p: sent.append(p) or "accepted", now=1)
+            text = sent[0]["text"] if channel == "qq" else sent[0]["msg"]["item_list"][0]["text_item"]["text"]
+            assert text == "p: tasks in last 5 incoming/window: queued=0 sent=0 done=1 failed=0 cancelled=0 other=0"
+        assert db.execute("SELECT count(*) FROM replies WHERE state='accepted'").fetchone() == (4,)

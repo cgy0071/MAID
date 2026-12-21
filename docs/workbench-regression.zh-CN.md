@@ -8,10 +8,11 @@
 
 独立工作账号离线查询（2026-12-21，Python 3.12.4）：
 
-- `python -B -m unittest discover -s tools -p test_secretary_channel.py`：7 项通过。并发重放只领取一次；同键异文、群聊、错误账号、无权限项目及撤权后回传拒绝。微信等待有效上下文，明确未提交最多尝试三次，结果未知不自动重发。
+- `python -B -m unittest discover -s tools -p test_secretary_channel.py`：8 项通过。并发重放只领取一次；同键异文、群聊、错误账号、无权限项目及撤权后回传拒绝。微信等待有效上下文，明确未提交最多尝试三次，结果未知不自动重发。
 - tools/secretary_adapters.py 以本机绑定的工作账号和已核验事件为输入，每个绑定按入站顺序处理。QQ 仅接受 c2c，按原消息编号回复；微信仅接受单条直接文本，长编号无损保存。微信上下文仅驻留内存，重启或过期后等待同绑定的新查询，重放不刷新上下文。只有 ingest 成功后才能推进渠道游标；重启时用 pending 找回待回复项。
 - 设置 MAID_TEST_PYTHON 为解释器绝对路径，运行 `cargo test --locked --manifest-path workbench/Cargo.toml secretary_channel_snapshot_contract -- --ignored`：通过。两个渠道分别查询 Rust 测试宿主生成的 workspace_status 快照。
-- tools/secretary_channel.py 是离线模块。可信适配器负责验证工作账号、私聊发送者及回复上下文，本机配置绑定与项目窗口白名单；只识别 status PROJECT_ID，返回在线数、排队数和已发送数。平台登录、真实收发、文件外发、任务派发均未启用。
+- tools/secretary_channel.py 是离线模块。可信适配器负责验证工作账号、私聊发送者及回复上下文，本机配置绑定与项目窗口白名单。`status PROJECT_ID` 返回在线数、排队数和已发送数。平台登录、真实收发、文件外发、任务派发均未启用。
+- `tasks PROJECT_ID` 从各授权窗口最近 5 条收到的记录中统计 legacy 和 AWO 任务。普通消息与提醒占用记录名额但不计入任务数，不能用此结果推断全部历史或审核通过数。仅返回状态计数，未知状态归入 other，不返回任务 ID、失败详情或正文。重复事件返回首次快照。QQ 和微信均用 Rust 测试宿主中的一条完成任务及一条提醒验证，完成数应为 1。
 
 秘书与 AWO 隔离回归（2026-12-21，AWO ee68122，D:/anaconda/python.exe 3.12.4）：
 

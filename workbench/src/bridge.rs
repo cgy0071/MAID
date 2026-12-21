@@ -1096,6 +1096,11 @@ mod tests{
         use std::{io::Write, process::{Command,Stdio}};
         let (mut h,a,b)=fixture("secretary-channel")?;
         h.entries.get_mut(a["session_id"].as_str().unwrap()).unwrap().info.secretary=true;
+        for mode in ["awo", "notice"] {
+            h.db()?.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,mode,status)
+                VALUES(?1,?2,?3,'private',0,?1,'done')",
+                params![mode,a["session_id"].as_str().unwrap(),b["session_id"].as_str().unwrap()])?;
+        }
         let snapshot=call(&mut h,&a,json!({"op":"workspace_status","progress":true}))?;
         let mut child=Command::new(std::env::var("MAID_TEST_PYTHON")?)
             .args(["-I","-B","-X","utf8","../tools/test_secretary_channel.py"])
