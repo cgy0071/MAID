@@ -920,7 +920,6 @@ mod tests{
         let (mut h,a,b)=fixture("secretary-resume")?;
         let src=a["session_id"].as_str().unwrap();
         let dst=b["session_id"].as_str().unwrap();
-        h.entries.get_mut(src).unwrap().info.secretary=true;
         let base=Path::new(&h.state).join("isolated");
         let (home,project,key)=super::super::tests::upgrade_history(&base,true,true)?;
         let session=crate::session::Session::spawn_with_args(&project,"codex",36,160,Some(true),
@@ -940,8 +939,25 @@ mod tests{
             drop(parser);
             thread::sleep(Duration::from_millis(60));
         }
-        let to=recipient(&call(&mut h,&a,json!({"op":"contacts"}))?,"draw")?;
+        let contacts=json!({"op":"contacts"});
+        assert_eq!(call(&mut h,&a,contacts.clone())?,json!([]));
+        let acl=Path::new(&h.state).join("message-contacts.json");
+        std::fs::write(&acl,json!([[src,dst]]).to_string())?;
+        let to=recipient(&call(&mut h,&a,contacts.clone())?,"draw")?;
         assert_eq!(to["conversation_id"],key.id);
+        assert!(call(&mut h,&a,request(&a,&to)).is_err());
+        h.op(3,json!({"op":"acquire","id":dst}))?;
+        let held=call(&mut h,&a,json!({"op":"message","key":"withdrawn","to":to,
+            "body":"Revoked ordinary probe"}))?;
+        assert_eq!(held["reason"],"input_held");
+        std::fs::write(&acl,"[]")?;
+        assert_eq!(call(&mut h,&a,contacts.clone())?,json!([]));
+        h.op(3,json!({"op":"release","id":dst}))?;
+        h.pump()?;
+        let lookup=json!({"op":"lookup","key":"withdrawn"});
+        assert_eq!(call(&mut h,&a,lookup.clone())?["reason"],"binding_changed");
+        h.entries.get_mut(src).unwrap().info.secretary=true;
+        assert_eq!(recipient(&call(&mut h,&a,contacts)?,"draw")?,to);
         h.op(3,json!({"op":"acquire","id":dst}))?;
         let q=json!({"op":"message","key":"resume-probe","to":to,"body":"Offline secretary check"});
         let row=call(&mut h,&a,q.clone())?;
@@ -962,10 +978,14 @@ mod tests{
             thread::sleep(Duration::from_millis(60));
         }
         assert_eq!(call(&mut h,&a,q)?["id"],row["id"]);
-        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,1);
+        let revoked=call(&mut h,&a,lookup)?;
+        assert_eq!(revoked["id"],held["id"]);
+        assert_eq!(revoked["reason"],"binding_changed");
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,2);
         let log=home.join("sessions").join(key.log.context("Missing synthetic log")?);
         loop {
             let events=std::fs::read_to_string(&log)?;
+            assert!(!events.contains("Revoked ordinary probe"));
             let mut submitted=0;
             let mut answered=false;
             for line in events.lines() {
