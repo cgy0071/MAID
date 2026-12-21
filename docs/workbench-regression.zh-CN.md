@@ -222,6 +222,8 @@ awo_codex_continuous_contract 的三轮首次回执均由真实 Codex CLI 调用
 
 ## Windows 提示音
 
+2026-12-22，Windows 独立 TEMP，运行 `cargo test --locked --manifest-path workbench/Cargo.toml resumed_codex_notifications_offline -- --ignored`，1/1 通过（12.43 秒）。真实 Codex 从合成历史恢复，回环模型延迟 1.8 秒响应。按宿主 220 ms 周期采样，恢复空闲不提示；连续两轮各出现一条回复、一次 Finished 回调及一条新增本地提醒记录。每轮持续观察至少 8 次稳定空闲，未重复提醒。使用记录回调，不播放系统声音；此项不覆盖真实审批弹窗。
+
 验收时用两个前端连接同一隔离宿主。首次空闲无声，Working 后稳定 Idle 只响一次；重复刷新审批框只响一次，继续工作后再次审批应再响。登录错误、退出、恢复 Shell 不触发完成音。静音期间触发事件，取消静音后不补播。
 
 宿主默认在工作转为稳定空闲时播放系统信息音，明确需要审批时播放警告音。依据客户端画面判断，停止工作不代表任务验收成功。多个前端共享提醒。在项目索引旁的 native-workbench-state/host-*/ 下对应宿主目录创建空文件 mute-sounds 即可静音，移除后恢复，无需重启。

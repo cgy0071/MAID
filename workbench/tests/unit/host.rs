@@ -1315,6 +1315,10 @@
                     continue;
                 }
                 let mut item=json!({"type":"message","id":"msg_fixture","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Offline fixture reply"}]});
+                // Keep the real CLI in Working across multiple host polls.
+                if String::from_utf8_lossy(&buf[..n]).contains("MAID-notification-slow-turn") {
+                    thread::sleep(Duration::from_millis(1800));
+                }
                 if probe.is_some() || reports.is_some() {
                     let Some(end)=buf[..n].windows(4).position(|w|w==b"\r\n\r\n") else {continue};
                     let req=serde_json::from_slice::<serde_json::Value>(&buf[end+4..n]).unwrap_or_default();

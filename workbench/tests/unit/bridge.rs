@@ -611,6 +611,41 @@
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires installed Codex and an isolated loopback provider"]
+    fn resumed_codex_notifications_offline()->Result<()> {
+        use super::super::{notifications::Cue,sounds};
+        let (mut h,_,codex)=fixture("notification")?;
+        let id=field(&codex,"session_id")?;
+        let (home,_)=resume_peer(&mut h,id,"alerts",Duration::from_secs(60))?;
+        let mute=home.join("mute-sounds");
+        let mut played=Vec::new();
+        for turn in 0..=2 {
+            if turn>0 {
+                h.entries[id].session.input(format!("MAID-notification-slow-turn {turn}").as_bytes())?;
+                thread::sleep(Duration::from_millis(350));
+                h.entries[id].session.input(b"\r")?;
+            }
+            let deadline=Instant::now()+Duration::from_secs(16);
+            let mut stable=0;
+            loop {
+                thread::sleep(Duration::from_millis(220));
+                sounds::dispatch(&h.notifications.poll(&h.entries),&mute,|cue|played.push(cue));
+                let parser=h.entries[id].session.parser.lock().unwrap();
+                let screen=parser.screen();
+                let activity=activity_label("codex",screen);
+                if activity=="Idle" && screen.contents().matches("Offline fixture reply").count()>=turn {
+                    stable+=1;
+                    if stable>=8 {break}
+                } else {stable=0}
+                ensure!(Instant::now()<deadline,"turn {turn}: {activity}, cues={played:?}");
+            }
+            assert_eq!(played,vec![Cue::Finished;turn]);
+            assert_eq!(h.notifications.recent(&h.entries[id]).as_array().unwrap().len(),turn);
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    #[test]
     #[ignore = "requires installed AGY and Codex, isolated profiles and a loopback provider"]
     fn mixed_agy_codex_startup_offline()->Result<()> {
         let (mut h,agy,codex)=fixture("mixed")?;
