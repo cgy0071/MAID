@@ -145,6 +145,19 @@ If dragging is unavailable, press `Y` in a read-only chat. Use the arrow keys an
 
 ## 2. Optional Python CLI & AWO Workflows
 
+**Offline private chat demo (source only)**: From the repository root, run `python -X utf8 tools/secretary_demo.py qq` with Python 3.10+. Replace `qq` with `weixin` to simulate Weixin. Enter one line at a time:
+
+```text
+status demo
+tasks demo
+files demo
+draft new.md Write the project report
+confirm
+quit
+```
+
+The project and ledger are temporary. File queries return registered metadata only. `confirm` confirms the latest valid draft without dispatching it. Exiting removes the demo data. No login, platform connection or local host is required.
+
 > Enable this layer when you want **read-only knowledge study, draft-first approval gates, shared scheduling, and independent review with evidence IDs**. MAID and [AWO](https://github.com/cgy0071/agent-workflow-orchestrator) are separate projects with independent releases.
 
 ### Workflow overview

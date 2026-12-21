@@ -21,6 +21,22 @@ from secretary_worker import receive_and_reply, reply_pending, serve, tick
 
 
 class DraftContract(unittest.TestCase):
+    def test_offline_private_chat_entry(self):
+        script = Path(__file__).with_name("secretary_demo.py")
+        for platform in ("qq", "weixin"):
+            commands = ("status demo\ntasks demo\nfiles demo\nstatus other\n"
+                        "draft old.md old\ndraft incomplete\nconfirm\n"
+                        "draft new.md 撰写报告\nconfirm\nconfirm\nquit\nstatus demo\n")
+            result = subprocess.run([sys.executable, "-X", "utf8", "-B", str(script), platform],
+                                    input=commands, encoding="utf-8", capture_output=True,
+                                    check=True, timeout=10)
+            output = result.stdout
+            for marker in ("done=1", "report.md", "Rejected: No active work chat grant", "撰写报告"):
+                self.assertIn(marker, output)
+            self.assertEqual(output.count("live=1/1"), 1)
+            self.assertEqual(output.count("No current draft."), 2)
+            self.assertEqual(output.count("No task dispatched."), 1)
+
     def test_worker_loop_recovers_and_retires_terminal_attempts(self):
         class Stop:
             def __init__(self):

@@ -145,6 +145,19 @@ flowchart LR
 
 ## 二、可选 Python CLI 与 AWO 进阶工作流
 
+**离线体验秘书私聊（仅源码版）**：在仓库根目录用 Python 3.10+ 运行 `python -X utf8 tools/secretary_demo.py qq`，将 `qq` 换成 `weixin` 即可模拟微信。逐行输入：
+
+```text
+status demo
+tasks demo
+files demo
+draft new.md 撰写项目报告
+confirm
+quit
+```
+
+示例项目和账本均为临时数据。文件查询只返回登记信息，`confirm` 仅确认最近的有效草稿，不派发任务。退出后清除示例数据。无需登录，不连接真实账号或本机宿主。
+
 > 以下能力按需启用，适合需要**知识库只读学习、草稿审批门禁、共享调度与独立审核证据链**的用户；MAID 与 [AWO](https://github.com/cgy0071/agent-workflow-orchestrator) 为两个独立项目，各自发布更新。
 
 ### 工作流概览
