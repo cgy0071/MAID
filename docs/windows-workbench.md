@@ -12,6 +12,14 @@ On a managed conversation in preview or read-only mode, press Alt+V to pin it. S
 
 Ctrl+F searches a snapshot of the active terminal buffer, newest first, up to 1 MiB. Select a result and press Ctrl+C to copy the complete line. Esc returns to live output. While typing, these keys belong to the client. Normal exit saves the sidebar width and managed window identities locally; reopening never restores input rights or relaunches a missing client.
 
+## Share a chat with a remote terminal
+
+Press `?` on the home screen. The guide shows the remote mode for this window. Press `R` or click **Remote mode** in the footer to switch between Auto, On and Off. Auto detects UU remote CMD, SSH and Windows Remote Desktop. Set `MAID_LOW_TRAFFIC=1` or `0` before launch to start with On or Off.
+
+A remote reader wraps the shared terminal locally. Typing gives that window control of the client size. To restore the desktop view, press `Ctrl+]` or tap **Read only** in the typing window, then focus the desktop chat at the latest output. Use `Ctrl+L` to retry from preview or read-only mode. Keep the chat open.
+
+If you cannot drag to select text, press `Y` in read-only chat. Use the arrow keys and `Space` to mark rows or `A` for the visible screen. Press `C` to copy to Windows and `Esc` to return. Pasting on another device requires clipboard sharing.
+
 ## Install or update from PowerShell
 
 ```powershell

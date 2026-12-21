@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.12.0-rc.19 - Preview
+
+- Keep read-only chats current after text selection and recover from missed mouse releases. Use Ctrl+L to redraw or Y to copy without dragging.
+- Adjust refresh for remote terminals and keep the chat visible alongside Markdown and math previews on wide screens.
+- Recognize wrapped Codex status lines after a long paste and verify the selected model and reasoning level before submission.
+- Recognize Antigravity sessions that recorded a temporary MAID MCP directory alongside the project.
+
 ## v0.12.0-rc.18 - Preview
 
 - Show how to release typing before retrying a host upgrade. Offer a read-only check for a previous plan only when its executable shares the installation and project index.

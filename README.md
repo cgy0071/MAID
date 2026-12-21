@@ -98,6 +98,14 @@ Three border styles distinguish MAID controls from live terminal output:
 
 ![Focused live terminal with bright green double-line border and persistent project tree](docs/images/workbench-live-typing.png)
 
+### Remote terminals
+
+On the home screen press `?` to see **Remote mode**. Press `R` or click the footer control to cycle through Auto, On and Off for this window. Auto detects UU remote CMD, SSH and Windows Remote Desktop. To override detection at launch, set `MAID_LOW_TRAFFIC=1` for On or `MAID_LOW_TRAFFIC=0` for Off.
+
+Remote mode slows refresh when idle. A remote reader wraps the chat locally. Once you start typing, the client fits that window. To use the larger local display again, tap **Ctrl+] Read only** in the typing window or press `Ctrl+]`. Keep the local chat at the latest output and bring it to the foreground. It retries automatically. Use `Ctrl+L` in the local preview or read-only chat to redraw and retry.
+
+If dragging is unavailable, press `Y` in a read-only chat. Use the arrow keys and `Space` to mark rows or `A` for the visible screen, then `C` to copy to the Windows clipboard. Press `Esc` to return. Copying to a phone depends on clipboard sharing in the remote client.
+
 ### Key capabilities
 
 - **Send messages across windows** with `Ctrl+K` or `[Send message]`. Click a target in the sidebar. Choose `Message` for plain text, `Task` for a receipt or `Task + return` to see the summary in the source window. Codex and AGY receive new messages automatically at an empty, idle prompt. For other clients, choose `Allow limited` under `[Receiving]` in the target window. Tasks queued before upgrading keep their original rules.
@@ -123,7 +131,8 @@ Three border styles distinguish MAID controls from live terminal output:
 |---|---|
 | `Up/Down`, `Left/Right` | Move across tree and form fields / cycle choices; in folder browser, `Left` opens parent (drives at root) |
 | `Enter` / `Esc` | Enter conversation, unlock typing, confirm choice / return to previous view |
-| `Ctrl+]` / `Ctrl+B` / `Ctrl+L` | Return to read-only / toggle left sidebar / edit folder address |
+| `Ctrl+]` / `Ctrl+B` / `Ctrl+L` | Return to read-only / toggle left sidebar / redraw preview or read-only chat, or edit the folder address while browsing |
+| `Y` | Open copy view in a read-only chat |
 | `N` / `S` / `P` / `A` | Start a fresh chat / Secretary setup / Add project folder / Find saved conversations |
 | `Alt+E` / `Alt+T` / `Delete` | Edit role & task / Transfer across projects / Close session or remove project index (with confirm) |
 | `/` / `Alt+I` / `Alt+J` | Search projects, clients, or roles (or saved titles in Resume) / Open inbox / Recent tasks |

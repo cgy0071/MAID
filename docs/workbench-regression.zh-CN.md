@@ -13,6 +13,8 @@
 | 本地消息 | 仅匹配客户端、项目及会话 ID，排除工具输出 | readable_history_is_project_scoped_and_excludes_tool_events、claude_messages_skip_other_sessions_and_tools |
 | 滚动 | 默认最新，阅读时不跳底，触顶反滚立即响应 | linked_history_starts_at_tail_and_holds_position_until_end、reversing_from_the_top_does_not_have_to_consume_extra_wheel_ticks |
 | 窄屏、全屏、焦点 | 切单栏仍能滚动；最大化解绑弹窗可见；输入切换不清屏 | narrowing_a_scrolled_preview_keeps_wheel_on_the_same_conversation、unbind_after_maximize_stays_visible_through_resize、focused_terminal_keeps_cells_and_geometry_through_mode_and_status_changes |
+| 远程只读与输入交接 | 只读不改共享终端尺寸，释放输入后本机自动放大，底栏提示可见且不遮挡回执 | remote_writer_releases_geometry_for_an_already_open_local_view、pending_fit_hint_tracks_the_measured_frame_without_hiding_replies、release_hint_has_its_own_hitbox_and_never_overlaps_a_reply |
+| 远程刷新 | 空闲轮询不重复输出，状态、回执和窗口变化仍刷新，项目树隐藏对话时暂停该对话的快照 | remote_idle_polls_do_not_flush_but_status_tasks_and_removals_redraw、remote_readers_never_request_a_shared_resize_and_suspend_hidden_chat_frames |
 
 ## Windows 实机必测
 
@@ -21,3 +23,4 @@
 3. 无 Herdr 时从缺 ID 的旧条目按 A，搜索后用 V 核对，Esc 返回、L 关联。条目数不增加，名称和角色不变，重启可读；解绑不关闭外部窗口。标题无问号乱码，按钮无空档。
 4. 在 120x32、64x24、48x24 间往返，最大化并还原。核对中英文换行、真彩、固定底栏、输入法光标、预览与输入焦点。滚轮、翻页、Home、End、R 刷新均可用，表单不误滚。
 5. 双前端验证租约、队列防重、审批弹窗拦截、回执及升级恢复。检查旧宿主有任务时保留、空闲时退出，安装前后索引校验值一致。
+6. 两个前端共用隔离 Shell，本机 270×72，远程 52×46。确认远程只读时切换到 48×24、64×24 不会改变本机 234×68 的对话区。远程进入输入模式后，终端变为 50×40，本机按 Ctrl+L 不能抢占。分别点远程底栏 Read only 和按 Ctrl+]，确认本机停在最新输出时无需再按键即可恢复。确认 Y 打开复制视图，Esc 返回。记录空闲和持续输出时的终端字节数，远程软件网络流量另测。

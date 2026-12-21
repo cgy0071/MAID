@@ -232,6 +232,7 @@ impl Session {
             match launch {
                 Launch::AgyDirectory => {
                     let config=AgyConfig::create()?;
+                    crate::history::record_agy_overlay(cwd,&config.0)?;
                     cmd.arg("--add-dir");
                     cmd.arg(&config.0);
                     agy_config=Some(config);
@@ -620,6 +621,33 @@ mod tests {
         let observed=serde_json::json!({"model":"gpt-test","reasoning":"high","model_source":"live_footer"});
         assert_eq!(write_submission(&mut bytes,&parser,&AtomicU64::new(0),b"test",Some("codex"),Some(&observed)),Submission::ModelChanged);
         assert!(bytes.is_empty());
+    }
+    #[test]
+    fn codex_narrow_collapsed_paste_only_submits_the_pinned_model(){
+        struct Draft<'a>{screen:&'a Mutex<vt100::Parser>, frame:String, sent:Vec<u8>}
+        impl Write for Draft<'_>{
+            fn write(&mut self,b:&[u8])->std::io::Result<usize>{
+                self.sent.extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self)->std::io::Result<()>{
+                self.screen.lock().unwrap().process(self.frame.as_bytes());
+                Ok(())
+            }
+        }
+        let bytes=vec![b'x';1813];
+        for (model,effort,allowed) in [("gpt-test","medium",true),("gpt-other","medium",false),("gpt-test","high",false)]{
+            let mut p=vt100::Parser::new(24,84,0);
+            p.process("› Ask Codex to do anything\r\n  gpt-test medium · project".as_bytes());
+            let pin=crate::host::bridge::gate::observe("codex",p.screen());
+            assert_eq!(pin["model"],"gpt-test");
+            let screen=Mutex::new(p);
+            let frame=format!("\x1b[2J\x1b[H› [Pasted Content 1813 chars]\r\n  {model} {effort} · E:\\project\\\r\n  work\\review · test\r\n  history… · 5h 76% left · weekly 89% left\r\n  esc latest                   ⚠ 5 warnings · f2 to view");
+            let mut draft=Draft{screen:&screen,frame,sent:vec![]};
+            let result=write_submission(&mut draft,&screen,&AtomicU64::new(0),&bytes,Some("codex"),Some(&pin));
+            assert_eq!(result,if allowed{Submission::Submitted}else{Submission::ClientPrompt});
+            assert_eq!(draft.sent.strip_prefix(bytes.as_slice()).unwrap(),if allowed{&b"\r"[..]}else{b""});
+        }
     }
     #[test]
     fn pinned_model_rechecked_after_draft_redraw(){

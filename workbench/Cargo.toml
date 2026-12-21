@@ -1,6 +1,6 @@
 [package]
 name = "maid"
-version = "0.12.0-rc.18"
+version = "0.12.0-rc.19"
 edition = "2021"
 publish = false
 
@@ -19,7 +19,7 @@ zstd = { version = "0.13", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Wdk_Storage_FileSystem", "Win32_System_IO"] }
-winapi = { version = "0.3", features = ["handleapi", "jobapi","jobapi2", "winnt","sddl","securitybaseapi","processthreadsapi","namedpipeapi","winbase","memoryapi","fileapi","ioapiset","synchapi","errhandlingapi","winuser","wincon"] }
+winapi = { version = "0.3", features = ["tlhelp32","handleapi", "jobapi","jobapi2", "winnt","sddl","securitybaseapi","processthreadsapi","namedpipeapi","winbase","memoryapi","fileapi","ioapiset","synchapi","errhandlingapi","winuser","wincon"] }
 
 [patch.crates-io]
 vt100 = { path = "third_party/vt100" }

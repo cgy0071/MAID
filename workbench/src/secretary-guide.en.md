@@ -95,6 +95,13 @@ Run `maid --diagnose` again and look for `Host: compatible`. Verify each origina
 - For Busy, check other terminals, Herdr and background clients. If the source is unknown, avoid guessing who holds the lock. Type in only one window at a time. Unbind leaves the external client open.
 - In read-only mode, scroll with the wheel or PgUp/PgDn. Enter enables typing. While typing, Esc goes to the client. Press Ctrl+] to return to read-only mode, then Esc to return to Projects.
 
+## The local chat stays small after remote use
+
+1. Check which window shows LIVE TYPING for that chat. Idle describes the client workload. It can still have a typing owner. In that window, save any draft and press Ctrl+] or tap the Read only footer. Returning to Projects also releases typing. Keep the conversation open.
+2. Focus the local preview or read-only chat and return to the latest output. MAID retries automatically. Press Ctrl+L to redraw and retry if needed. A reader cannot take input away from another window. Avoid closing the chat, restarting the host or clearing locks to resize a view.
+3. From Home, press ? and check Remote mode. Auto detects UU remote CMD, SSH and Windows Remote Desktop. Use R or the footer to choose On for the remote window and Off for the desktop if needed. Remote readers wrap locally. Existing frontend processes must reopen to load an updated interface.
+4. If dragging is unavailable, press Y in read-only chat. Use the arrow keys and Space to select lines, A for the visible screen, C for the Windows clipboard and Esc to return. A phone needs clipboard sharing to paste the result.
+
 ## AWO reminder after a review
 
 Check the task ID and review event in AWO. If accepted or returned for repair, ignore the old reminder and track repairs under the new task ID. If review is pending, continue the review even if the reminder was cancelled.

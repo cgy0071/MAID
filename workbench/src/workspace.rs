@@ -4,6 +4,9 @@ use rusqlite::Connection;
 
 #[derive(Default)]
 pub(super) struct Layout {
+    pub remote_detected: bool,
+    pub remote_override: Option<bool>,
+    pub fit_pending: Option<String>,
     selection: Option<Selection>,
     pointer: Option<Pointer>,
     pub text_area:Rect,
@@ -242,6 +245,7 @@ fn client_pointer(a:&mut App,input:&Event)->bool{
 
 pub(super) fn stop_drag(a:&mut App){
     finish_pointer(a);
+    if a.layout.selection.as_ref().is_some_and(|s|!s.active()){a.layout.selection=None;}
     if let Some(s)=&mut a.layout.selection{s.track.edge=None;s.track.released=true;}
 }
 
@@ -296,6 +300,9 @@ pub(super) fn select_text(a:&mut App,input:&Event)->bool {
                     && matches!(a.page,Page::Home|Page::Conversation) {
                     if let Some(i)=a.window().filter(|&i|a.wins[i].id==s.id) {
                         if !a.typing {
+                            if let Some((line,hit))=s.frozen.as_ref().and_then(|b|reader::link_at(b,s.bounds,m.column,m.row)){
+                                if reader::open_link(a,&line,hit){return true}
+                            }
                             a.open_conversation(i);
                             if let Err(e)=a.enable_typing(i){a.note=format!("Read only. {e}");}
                         }
@@ -313,6 +320,12 @@ pub(super) fn select_text(a:&mut App,input:&Event)->bool {
             true
         }
         Event::Key(k) if k.kind==KeyEventKind::Release=>false,
+        Event::Key(k) if !a.typing && k.code==K::Char('m') && k.modifiers.is_empty()
+            && a.layout.selection.as_ref().is_some_and(|s|s.active() && !s.id.is_empty())=>{
+            let path=a.layout.selection.take().unwrap().text().replace("\r\n","");
+            if !reader::open_link(a,path.trim(),0){a.note="Select a readable file path in this project.".into()}
+            true
+        }
         Event::Key(k) if a.layout.selection.as_ref().is_some_and(Selection::active)
             && k.modifiers==Mod::CONTROL && matches!(k.code,K::Char('c'|'C'))=>{
             let text=a.layout.selection.as_ref().unwrap().text();
@@ -327,7 +340,12 @@ pub(super) fn select_text(a:&mut App,input:&Event)->bool {
             a.layout.selection=None;
             true
         }
-        Event::Key(k) if k.code==K::Esc && a.layout.selection.take().is_some()=>true,
+        Event::Key(k) if k.code==K::Esc && a.layout.selection.take().is_some()=>{
+            // Clear the selection without consuming the first half of AGY's rewind gesture.
+            !(a.typing && !local && matches!(a.page,Page::Conversation)
+                && a.layout.find.is_none() && k.modifiers.is_empty()
+                && a.window().is_some_and(|i|a.wins[i].kind=="agy"))
+        }
         _=>{a.layout.selection=None;false}
     }
 }
@@ -356,12 +374,16 @@ pub(super) fn draw_selection(f:&mut Frame,a:&mut App){
         s.end.1=s.end.1.clamp(s.bounds.x,s.bounds.right()-1);
         s.capture(image,offset as i32);
     }
+    // Keep the click snapshot for links, but a missing mouse-up must not stall live output.
+    if !local && !s.active(){return}
     let frozen=s.frozen.as_ref().unwrap();
     for y in s.area.y..s.area.bottom(){
         let span=if s.track.body.is_some_and(|(lo,hi)|!(lo..=hi).contains(&i32::from(y))){
             0..0
         }else{s.span(i32::from(y)+s.track.top)};
         for x in s.area.x..s.area.right(){
+            // Keep the copied text stable, but let live output outside the selection advance.
+            if !local && s.track.released && !span.contains(&x){continue}
             b[(x,y)].clone_from(&frozen[(x,y)]);
             if span.contains(&x){b[(x,y)].modifier.toggle(Modifier::REVERSED);}
         }
@@ -370,8 +392,8 @@ pub(super) fn draw_selection(f:&mut Frame,a:&mut App){
         let r=f.area();
         let bar=Rect::new(r.x,r.bottom()-1,r.width,1);
         f.render_widget(ratatui::widgets::Clear,bar);
-        let hints=[("Ctrl+C","Copy"),("Esc","Cancel"),("Drag+wheel","Extend")];
-        footer(f,bar,&hints[..if local{2}else{3}],a.color);
+        let hints=[("Ctrl+C","Copy"),("Esc","Cancel"),("M","Open file"),("Drag+wheel","Extend")];
+        footer(f,bar,&hints[..if local || a.typing{2}else{4}],a.color);
     }
 }
 
@@ -627,7 +649,7 @@ impl Find {
 }
 
 #[cfg(windows)]
-fn copy(text:&str)->Result<()>{
+pub(super) fn copy(text:&str)->Result<()>{
     copy_to_window(text,unsafe {winapi::um::wincon::GetConsoleWindow()})
 }
 #[cfg(windows)]
@@ -692,7 +714,7 @@ fn isolated_unicode_clipboard()->Result<()>{
     Ok(())
 }
 #[cfg(not(windows))]
-fn copy(_text:&str)->Result<()>{anyhow::bail!("Clipboard requires Windows")}
+pub(super) fn copy(_text:&str)->Result<()>{anyhow::bail!("Clipboard requires Windows")}
 
 pub(super) fn handle(a:&mut App,k:KeyEvent,page:usize)->Result<bool>{
     if let Some(v)=&mut a.layout.find{

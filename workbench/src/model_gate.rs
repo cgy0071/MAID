@@ -12,20 +12,100 @@ pub(crate) fn observe(kind:&str,screen:&vt100::Screen)->Value {
 // never a model-like string embedded in the draft or earlier output.
 pub(crate) fn matches_after_paste(kind:&str,screen:&vt100::Screen,expected:&Value)->bool {
     if expected["model"].as_str().is_none() || client_blocks_submission(kind,screen){return false}
+    // A collapsed paste has no user text below its placeholder. Read physical
+    // rows so a full-width path cannot swallow the next piece of the footer.
+    if kind=="codex" {
+        let rows=screen.rows(0,screen.size().1).map(|r|r.trim().to_owned())
+            .filter(|r|!r.is_empty()).collect::<Vec<_>>();
+        if let Some(i)=rows.iter().rposition(|r|r.starts_with('›')){
+            if rows[i].starts_with("› [Pasted Content "){
+                let Some(n)=rows[i].strip_prefix("› [Pasted Content ").and_then(|r|r.strip_suffix(" chars]")) else{return false};
+                if n.parse::<usize>().ok().is_none_or(|v|v==0){return false}
+                let mut footer=&rows[i+1..];
+                if footer.last().is_some_and(|s|codex_hint(s)){
+                    footer=&footer[..footer.len()-1];
+                }
+                if footer.is_empty() || footer.len()>4 || parse_footer(kind,&footer[..1])!=*expected{return false}
+                if footer.len()==1{return true}
+                if footer[1..].iter().any(|r|r.starts_with("gpt-") || r.contains('⚠')){return false}
+                return codex_usage_tail(footer.last().unwrap())
+                    && (footer.len()==2 || footer[1..footer.len()-1].iter().all(|r|!r.contains(" · ") || r.contains('/') || r.contains('\\')));
+            }
+        }
+    }
+
     let lines=visible_prompt_lines(screen,usize::MAX);
     let marker=match kind {"codex"=>'›',"agy"=>'>',_=>return false};
     let Some(i)=lines.iter().rposition(|line|line.trim_start().starts_with(marker)) else{return false};
     let tail=&lines[i+1..];
     let Some((last,prior))=tail.split_last() else{return false};
-    let last=if kind=="codex" && last.trim().strip_prefix('⚠').is_some_and(|s|{
+    let (last,prior)=if kind=="codex" && last.trim().strip_prefix('⚠').is_some_and(|s|{
         s.trim().split_once(' ').is_some_and(|(count,text)|count.parse::<u32>().is_ok()
             && matches!(text,"warning · f2 to view"|"warnings · f2 to view"))
     }){
+        let Some(status)=prior.split_last() else{return false};
+        status
+    }else{(last,prior)};
+    // Codex can lay out the title and usage counters on a separate visual row.
+    // Only accept the adjacent model row with a complete usage continuation.
+    let last=if kind=="codex" && codex_usage_tail(last) {
         let Some(status)=prior.last() else{return false};
         status
     }else{last};
     if kind=="codex" && !last.contains(" · "){return false}
     parse_footer(kind,std::slice::from_ref(last))==*expected
+}
+
+fn codex_hint(row:&str)->bool {
+    let text=row.strip_prefix("esc latest").or_else(||row.strip_prefix("enter/esc latest")).unwrap_or(row).trim();
+    if text.is_empty(){return true}
+    text.strip_prefix('⚠').is_some_and(|s|s.trim().split_once(' ').is_some_and(|(count,label)|
+        count.parse::<u32>().is_ok() && matches!(label,"warning · f2 to view"|"warnings · f2 to view")))
+}
+
+#[test]
+fn codex_collapsed_paste_with_narrow_status(){
+    let model="gpt-test（Lab 测试） medium · E:\\example\\";
+    let expected=parse_footer("codex",&[model.into()]);
+    for (title,hint,ok) in [
+        ("history… · 5h 76% left · weekly 89% left","esc latest       ⚠ 5 warnings · f2 to view",true),
+        ("history… · 5h 76% left · weekly 89% left","esc latest",true),
+        ("history… · 5h 76% left · weekly 89% left","esc latest  unknown",false),
+        ("history… · 5h 76% left · weekly 103% left","esc latest",false),
+        ("gpt-other high · new","esc latest",false),
+    ]{
+        for level in ["medium","high"]{
+            let mut p=vt100::Parser::new(24,84,0);
+            p.process(format!("› [Pasted Content 1813 chars]\r\n  {}\r\n  project\\review · Title\r\n  {title}\r\n  {hint}",model.replace("medium",level)).as_bytes());
+            assert_eq!(matches_after_paste("codex",p.screen(),&expected),ok && level=="medium");
+        }
+    }
+}
+
+fn codex_usage_tail(row:&str)->bool {
+    let percent=|s:&str| s.strip_suffix("% left")
+        .and_then(|n|n.parse::<u8>().ok()).is_some_and(|n|n<=100);
+    let Some((head,week))=row.trim().rsplit_once(" · weekly ") else{return false};
+    let Some((title,hours))=head.rsplit_once(" · 5h ") else{return false};
+    !title.is_empty() && !title.contains('·') && percent(hours) && percent(week)
+}
+
+#[test]
+fn codex_wrapped_usage_after_paste(){
+    let footer="gpt-test（Lab 测试） medium · project · title";
+    let expected=parse_footer("codex",&[footer.into()]);
+    for (row,ok) in [
+        ("continued… · 5h 9% left · weekly 80% left",true),
+        ("continued… · 5h 9% left · weekly 101% left",false),
+        ("gpt-other high · label · 5h 9% left · weekly 80% left",false),
+        ("unrelated",false),
+    ]{
+        for level in ["medium","low"]{
+            let mut p=vt100::Parser::new(36,180,0);
+            p.process(format!("› draft\r\n{}\r\n{row}\r\n⚠ 5 warnings · f2 to view",footer.replace("medium",level)).as_bytes());
+            assert_eq!(matches_after_paste("codex",p.screen(),&expected),ok && level=="medium");
+        }
+    }
 }
 
 fn parse_footer(kind:&str,tail:&[String])->Value {

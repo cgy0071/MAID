@@ -341,6 +341,41 @@ fn file_uri(path: &Path) -> String {
     format!("file://{}{encoded}", if cfg!(windows) { "/" } else { "" })
 }
 
+// AGY persists --add-dir in its workspace list even after the MCP overlay
+// is removed. Keep the association outside the client and project directories.
+fn overlay_record(path: &Path) -> Option<PathBuf> {
+    let temp = std::env::temp_dir();
+    let leaf = path.file_name()?.to_str()?;
+    let suffix = leaf.strip_prefix("maid-mcp-")?;
+    if path.parent()? != temp || suffix.len() > 72 ||
+        suffix.split('-').count() != 3 ||
+        !suffix.split('-').all(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    Some(temp.join("maid-overlay-index").join(leaf))
+}
+
+pub(crate) fn record_agy_overlay(project: &Path, overlay: &Path) -> Result<()> {
+    use std::io::Write;
+    let record = overlay_record(overlay).context("Invalid MAID overlay path")?;
+    fs::create_dir_all(record.parent().unwrap())?;
+    let project = project.canonicalize()?;
+    File::create_new(record)?.write_all(file_uri(&project).as_bytes())?;
+    Ok(())
+}
+
+fn agy_scope(uris: &[String], project: &Path) -> bool {
+    let Some((first, extras)) = uris.split_first() else { return false };
+    if !agy_workspace(first).is_some_and(|p| same_project(&p,project)) { return false }
+    extras.iter().all(|uri| {
+        let Some(path) = agy_workspace(uri) else { return false };
+        let Some(record) = overlay_record(&path) else { return false };
+        let Ok(meta) = fs::symlink_metadata(&record) else { return false };
+        meta.is_file() && meta.len() <= 8192 &&
+            fs::read_to_string(record).is_ok_and(|s| s == file_uri(project))
+    })
+}
+
 fn scan_agy(roots: &Roots, project: &Path, id: Option<&str>) -> Result<Vec<Row>> {
     use rusqlite::{Connection, OpenFlags};
     let index = roots.agy.join("conversation_summaries.db");
@@ -358,8 +393,7 @@ fn scan_agy(roots: &Roots, project: &Path, id: Option<&str>) -> Result<Vec<Row>>
         let Ok(id) = row.get::<_, String>(0) else { continue; };
         if !uuid(&id) { continue; }
         let uris: Vec<String> = serde_json::from_str(&row.get::<_, String>(1).unwrap_or_default()).unwrap_or_default();
-        let [uri] = &uris[..] else { continue; };
-        if !agy_workspace(uri).is_some_and(|p| same_project(&p, project)) { continue; }
+        if !agy_scope(&uris, project) { continue; }
         if safe_log(&roots.agy.join("conversations"), Path::new(&format!("{id}.db"))).is_none() { continue; }
         let key = Key { client: Client::Agy, id: id.to_ascii_lowercase(), log: None };
         let role_hint = named_role(&row.get::<_,String>(4).unwrap_or_default());
@@ -1313,6 +1347,41 @@ mod tests {
         assert!(validate_in(&f.roots, &rows[0].key, &f.other).is_err());
         assert_eq!(fs::read(&index)?, before);
         assert!(!f.roots.agy.join("conversation_summaries.db-shm").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn antigravity_overlay_is_bound_to_its_original_project() -> Result<()> {
+        let f = Fixture::new()?;
+        let db = rusqlite::Connection::open(f.agy_index()?)?;
+        let overlay = std::env::temp_dir().join(format!("maid-mcp-{}-{}-0",
+            std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()));
+        let set = |p:&Path, extra:&Path| db.execute(
+            "UPDATE conversation_summaries SET workspace_uris=?1 WHERE conversation_id=?2",
+            [json!([file_uri(p),file_uri(extra)]).to_string(),AGY.into()]);
+        fs::create_dir(&overlay)?;
+        set(&f.project,&overlay)?;
+        assert!(scan_agy(&f.roots,&f.project,None)?.is_empty());
+        let record = overlay_record(&overlay).unwrap();
+        assert!(!record.exists());
+        record_agy_overlay(&f.project,&overlay)?;
+        fs::remove_dir(&overlay)?;
+        let rows=scan_agy(&f.roots,&f.project,None)?;
+        assert_eq!(rows.len(),1);
+        validate_in(&f.roots,&rows[0].key,&f.project)?;
+        assert!(!overlay.exists());
+        fs::remove_file(&record)?;
+        assert!(validate_in(&f.roots,&rows[0].key,&f.project).is_err());
+        assert!(!record.exists());
+        record_agy_overlay(&f.project,&overlay)?;
+        set(&f.other,&overlay)?;
+        let other=scan_agy(&f.roots,&f.other,None)?;
+        assert_eq!(other.len(),1);
+        assert_eq!(other[0].key.id,NEW);
+        assert!(validate_in(&f.roots,&rows[0].key,&f.other).is_err());
+        set(&f.project,&f.other)?;
+        assert!(validate_in(&f.roots,&rows[0].key,&f.project).is_err());
+        fs::remove_file(overlay_record(&overlay).unwrap())?;
         Ok(())
     }
 
