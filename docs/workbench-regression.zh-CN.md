@@ -108,6 +108,15 @@ awo_codex_continuous_contract 的三轮首次回执均由真实 Codex CLI 调用
 
 模拟微信发送端返回 accepted 前由第二个 SQLite 连接取得写锁。原连接记录仍为 sending；释放写锁后同一 WorkChat 的下一轮只补记结果，不重新发送，再次轮询无操作。若工作进程退出丢失内存结果，确认该账号唯一发送进程已停止后才调用 recover_after_worker_exit，QQ 专项验证状态进入 unknown 且不重发。工作账号本地接口 WorkChat.unresolved_receipts 只列出对应绑定的确认编号、状态和尝试次数；另一个账号查询为空。Python 3.12.4 和 3.10.11 各 25/25，Rust 隔离私聊队列专项通过。未连接真实平台。
 
+## 2026-12-22 测试模块拆分后重建
+
+将 host、bridge、notifications 的独立测试模块移至 workbench/tests/unit，保留原模块路径和条件编译。临时副本逐一追加注释并执行原 build.rs：三份测试源码均不改变宿主指纹，三份对应运行时源码均改变指纹。基线 host-1-73b2524e7551b79e。其他仍内联在运行时文件中的测试不在此结论内。
+
+重建后两个版本默认 Rust 各 298 通过、36 跳过，AWO 专项 8/8。两包路径扫描、解包各 5/5、隔离安装切换和损坏包拒绝通过。rc.19 到两个目标各恢复两个绑定并完成原生 MCP 上下文核对，双向切换保留输入权与草稿。预览版阅读器分屏退出及鼠标恢复通过。此批本地试包 SHA-256 取代下方旧值：
+
+- 0.12.0-rc.20：`548c47ccf1bcd8dd5b4405c963474ebab528196f69c451325f6da5c18076dd9e`
+- 0.12.0：`1c4659a1cc12b067d5525bd26b5cebec35dacd806e57e815a3b7e66939ac9947`
+
 ## 2026-12-22 双包与 MCP 复验
 
 新增专项 `packaged_codex_context_offline`（沿用 packaged_codex_upgrade_offline 的环境变量，单独加 --ignored 运行）。使用下列已解包的两个目标程序分别从 rc.19 升级；Codex CLI 0.179.0 恢复两个合成会话后，通过 Reviewer 的 ConPTY 输入触发本机回环模型指定的 window_context 工具调用。验证客户端实际回传的项目、角色、任务、交接、非秘书身份及 verified_resume=true。两条路径各通过一次。未验证在线模型自主选择工具、审批或主动报告。两份测试树默认 Rust 各 298 通过、36 跳过。新增测试修改了 host.rs，最终发版须重建并复验指纹。
