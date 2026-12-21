@@ -1,5 +1,9 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 跨版本技能恢复与真实 Codex MCP
+
+使用下文 06c5e3c 双包的解包程序作为 MAID_TEST_NEW_EXE，以 rc.19 为 MAID_TEST_OLD_EXE，在各目标版本对应的测试树运行 `cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_context_offline -- --ignored --nocapture`。rc.20（4.08 秒）和正式候选（4.07 秒）均通过。隔离旧宿主启用项目文件管理技能，Reviewer 单窗口临时关闭。升级后 Reviewer 和 Planner 两个保存窗口均恢复，额外窗口为零，角色、任务和交接保持，两者均继承项目默认且无窗口覆盖。真实 Reviewer Codex 通过本机回环模型调用 window_context，核对技能名称、项目作用域和完整正文。未执行文件编辑或归档操作。
+
 ## 2026-12-22 已恢复 Codex 与洁净 AGY 的跨项目阻塞保护
 
 Windows 独立 TEMP 下运行 `cargo test --locked --manifest-path workbench/Cargo.toml -- --ignored mixed_agy_codex_startup_offline agy_clean_startup_gate`，2/2 通过。并行测试使用进程内递增编号隔离 AGY 目录，避免同时创建同一路径。Rust 默认回归 299 通过、0 失败、39 默认跳过。

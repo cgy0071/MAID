@@ -1494,6 +1494,14 @@ wire_api = "responses"
         expected.push((row.id,history.id,marker,fields));
     }
     ensure!(expected[0].0!=expected[1].0,"Duplicate window");
+    if probe {
+        // Configure the isolated source host before the upgrade. The project
+        // preference persists; the reviewer's temporary opt-out must expire.
+        let set=|window:&str,mode:&str|old.rpc(json!({"op":"project-skill",
+            "root":project,"window":window,"set":mode}));
+        ensure!(set("","on")?["active"]==true,"Project skill not enabled");
+        ensure!(set(&expected[0].0,"off")?["active"]==false,"Override not applied");
+    }
     let verify=|host:&Host|->Result<()>{
         let deadline=Instant::now()+Duration::from_secs(20);
         let rows=host.list()?;
@@ -1525,6 +1533,11 @@ wire_api = "responses"
     let result=verify(&new).and_then(|_|->Result<()>{
         if probe {
             let window=&expected[0].0;
+            for (id,..) in &expected {
+                let settings=new.project_skill(&project,id,None)?;
+                ensure!(settings==json!({"project":true,"window":null,"active":true}),
+                    "Restored skill did not inherit the project default");
+            }
             new.acquire(window)?;
             new.input(window,b"offline-context-probe")?;
             thread::sleep(Duration::from_millis(250));
@@ -1536,6 +1549,8 @@ wire_api = "responses"
             ensure!(ctx["client"]=="codex" && ctx["project"]=="project" && ctx["verified_resume"]==true
                 && ctx["role"]=="Reviewer" && ctx["task"]=="Inspect" && ctx["handoff"]=="Verify"
                 && ctx["secretary"]==false,"Wrong restored context");
+            ensure!(ctx["skills"]==json!([{"name":"maid-project-files","scope":"project",
+                "instructions":crate::project_skill::FILES}]),"Wrong restored MCP skill");
         }
         Ok(())
     });
