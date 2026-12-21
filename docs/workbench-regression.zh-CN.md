@@ -8,7 +8,8 @@
 
 - 默认测试 `secretary_cross_project_delivers_once_after_input_release`：跨项目目标持有输入时连续查原键三次，释放后确认送达，同键重试仍只有一笔记录。
 - 设置 AWO_ROOT 为本地 AWO 源码根目录，AWO_PYTHON 为 Python 绝对路径，AWO_TEST_PLAN 为该源码的 examples/maid-m03-1217.json。运行
-  `cargo test --locked --manifest-path workbench/Cargo.toml host::bridge::tests::awo_ -- --ignored`。三项通过，各用独立临时账本。
+  `cargo test --locked --manifest-path workbench/Cargo.toml host::bridge::tests::awo_ -- --ignored`。四项通过，各用独立临时账本。
+- 重启专项 `awo_service_restart_contract`：实际 serve-plans 进程在第二轮查询时被终止，第二个进程从同一账本恢复，核对任务、原键和投递 ID，图注仍等待。测试宿主重新打开 SQLite 后，旧控制者被拒绝，唯一任务 binding_changed 且未开始投递。此处模拟宿主实例切换，不等于真实客户端跨宿主长时间运行。
 - 调度专项以 examples/maid-plan.json 新建计划，重复执行 serve-plans --once。首图退回，修正版验收后才生成图注，完成后再轮询为空。使用真实调度代码和 Rust 测试宿主，模拟客户端提交、交付和审核；未覆盖持续运行服务或真实客户端跨重启无人值守。
 
 Windows 跨包升级专项：分别校验并解压上一版和本次候选 ZIP。在独立 PowerShell 中设置

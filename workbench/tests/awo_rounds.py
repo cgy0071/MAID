@@ -1,11 +1,14 @@
 """Drive the Rust test host through the local AWO checkout."""
 import json
+import subprocess
+import threading
 from pathlib import Path
 import sys
 
 awo, root = map(Path, sys.argv[1:3])
 plan = Path(sys.argv[3]) if len(sys.argv) >= 4 else None
 scheduler = sys.argv[4:] == ["--scheduler"]
+recovery = sys.argv[4:] == ["--recovery"]
 sys.path.insert(0, str(awo / "scripts"))
 from awo_agent import run
 from maid_rpc import MaidRPC
@@ -25,6 +28,7 @@ class TestPipe(MaidRPC):
         if op == "queue_checked":
             assert fields["constraint"] == {"models": ["gpt-test"], "reasoning": "high"}
             self.packets[result["id"]] = fields["packet"]
+            self.last_key = fields["key"]
         return result
 
 
@@ -40,6 +44,42 @@ def advance():
     if scheduler:
         return cli("serve-plans", "--once")[name]
     return cli("plan-step", name)
+
+
+def service_cycle(first):
+    # A real long-running service, stopped during a read on its second tick.
+    with subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", *sys.argv[:4], "--worker"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                          encoding="utf-8") as child:
+        timeout = threading.Timer(25, child.kill)
+        timeout.start()
+        snapshot = None
+        try:
+            for line in child.stdout:
+                request = json.loads(line)
+                if "op" not in request:
+                    snapshot = request[name]["nodes"]
+                    assert snapshot["caption"]["phase"] == "waiting"
+                    continue
+                op = request.pop("op")
+                if op == "queue_checked":
+                    assert first and not host.packets
+                result = host.call(op, **request)
+                if snapshot and op == "lookup" and result:
+                    assert request["key"] == result["key"] == host.last_key
+                    assert result["id"] == next(iter(host.packets))
+                    assert result["status"] == "queued"
+                    return snapshot["figure"]["task"]
+                print(json.dumps(result), file=child.stdin, flush=True)
+            raise AssertionError("service exited before a repeated lookup")
+        finally:
+            timeout.cancel()
+            child.kill()
+
+
+if sys.argv[4:] == ["--worker"]:
+    cli("serve-plans")
+    raise AssertionError("unexpected service return")
 
 
 cli("init-isolated", "--project", str(root))
@@ -59,8 +99,20 @@ if plan:
     assert check["reviewer"]["model"] == reviewer_rule["models"][0]
     name = json.loads(plan.read_text(encoding="utf-8-sig"))["id"]
     assert not cli("plan-add", str(plan))["dispatched"]
-    if scheduler:
+    if scheduler or recovery:
         cli("plan-enable", name)
+    if recovery:
+        original_task = service_cycle(True)
+        assert service_cycle(False) == original_task
+        assert len(host.packets) == 1
+        assert host.call("fixture_restart") is True
+        try:
+            cli("serve-plans", "--once")
+        except PermissionError as exc:
+            assert "not the bound controller" in str(exc)
+        else:
+            raise AssertionError("changed controller accepted")
+        sys.exit(0)
     nodes = advance()["nodes"]
     assert nodes["caption"]["phase"] == "waiting"
     row = nodes["figure"]
