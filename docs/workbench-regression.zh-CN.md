@@ -1,5 +1,11 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 两个已恢复 Codex 的跨项目普通消息
+
+Windows 上运行 `cargo test --locked --manifest-path workbench/Cargo.toml resumed_codex -- --ignored`，双端专项及秘书三轮专项 2/2 通过。增加撤权后已送达记录不变和合并输入检查后，单独复跑 resumed_codex_project_pair_offline 通过（8.26 秒）。
+
+测试宿主创建两个独立目录、独立 CODEX_HOME 和不同合成会话，真实 Codex 恢复并连接本机回环模型。授权前双向联系人为空，授权后双方可见，跨项目工作流仍拒绝。两端使用相同消息键分别投递，编号不同，各自重试返回原编号。输入占用期间各排队一条，撤权后释放输入，两个原键均为 binding_changed，已送达两条仍为 delivered。核对两份历史各只有一次对应方向的探测输入，均无撤销内容，账本共四条。桥接调用由测试程序驱动，未覆盖真实 AGY 与 Codex 混合双端或模型自主发起。
+
 ## 2026-12-22 阻塞提示更新后双包验收（06c5e3c）
 
 | 本地试包 | ZIP SHA-256 | 包内文件数 |

@@ -580,19 +580,16 @@
         secretary_rounds(20,Duration::from_secs(3))
     }
     #[cfg(windows)]
-    fn secretary_rounds(rounds:i64, gap:Duration)->Result<()> {
-        let (mut h,a,b)=fixture("secretary-resume")?;
-        let src=a["session_id"].as_str().unwrap();
-        let dst=b["session_id"].as_str().unwrap();
-        let base=Path::new(&h.state).join("isolated");
+    fn resume_peer(h:&mut Hub,dst:&str,folder:&str,lifetime:Duration)->Result<(std::path::PathBuf,Key)>{
+        let base=Path::new(&h.state).join(folder);
         let budget=Duration::from_secs(18);
-        let lifetime=(budget+gap)*rounds as u32+Duration::from_secs(5);
         let (home,project,key)=super::super::tests::timed_upgrade_history(&base,true,true,lifetime)?;
         let session=crate::session::Session::spawn_with_args(&project,"codex",36,160,Some(true),
             &[("CODEX_HOME",&home.to_string_lossy()),("CODEX_CI","1"),
               ("MAID_FIXTURE_API_KEY","test-fixture")],&["resume",&key.id])?;
         let entry=h.entries.get_mut(dst).unwrap();
         entry.session=session;
+        entry.info.kind="codex".into();
         entry.info.cwd=project.to_string_lossy().into_owned();
         entry.history=Some(key.clone());
         entry.info.policy=Policy::Automatic;
@@ -609,6 +606,90 @@
             drop(parser);
             thread::sleep(Duration::from_millis(60));
         }
+        Ok((home,key))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires two isolated Codex clients and local loopback providers"]
+    fn resumed_codex_project_pair_offline()->Result<()> {
+        let (mut h,a,b)=fixture("pair")?;
+        let ids=[field(&a,"session_id")?,field(&b,"session_id")?];
+        let mut peers=Vec::new();
+        for (id,folder) in ids.into_iter().zip(["first","second"]) {
+            let (home,key)=resume_peer(&mut h,id,folder,Duration::from_secs(75))?;
+            let who=identity(h.db()?,&h.entries[id])?;
+            assert_eq!(who["conversation_id"],key.id);
+            peers.push((who,home.join("sessions").join(key.log.context("Missing log")?)));
+        }
+        assert_ne!(peers[0].0["conversation_id"],peers[1].0["conversation_id"]);
+        let acl=Path::new(&h.state).join("message-contacts.json");
+        let contacts=json!({"op":"contacts"});
+        for (peer,_) in &peers {
+            assert_eq!(call(&mut h,peer,contacts.clone())?,json!([]));
+        }
+        std::fs::write(&acl,json!([ids]).to_string())?;
+        let mut deliveries=Vec::new();
+        for i in 0..2 {
+            let from=&peers[i].0;
+            let (to,log)=&peers[1-i];
+            assert_eq!(&call(&mut h,from,contacts.clone())?[0]["identity"],to);
+            assert!(call(&mut h,from,request(from,to)).is_err());
+            let marker=format!("Ordinary probe direction {i}");
+            let q=json!({"op":"message","to":to,"body":marker,"key":"same-local-key"});
+            let row=call(&mut h,from,q.clone())?;
+            let until=Instant::now()+Duration::from_secs(18);
+            loop {
+                h.pump()?;
+                let result=call(&mut h,from,json!({"op":"lookup","key":"same-local-key"}))?;
+                assert_eq!(result["id"],row["id"]);
+                let history=std::fs::read_to_string(log)?;
+                if result["status"]=="delivered" && history.contains("Offline fixture reply") {break}
+                ensure!(Instant::now()<until,"Direction {i}: {} {}",result["status"],result["reason"]);
+                thread::sleep(Duration::from_millis(80));
+            }
+            assert_eq!(call(&mut h,from,q)?["id"],row["id"]);
+            deliveries.push(row["id"].clone());
+        }
+        assert_ne!(deliveries[0],deliveries[1]);
+        for id in ids { h.op(3,json!({"op":"acquire","id":id}))?; }
+        for i in 0..2 {
+            let held=call(&mut h,&peers[i].0,json!({"op":"message","key":"withdraw",
+                "body":"Withdrawn probe","to":peers[1-i].0}))?;
+            assert_eq!(held["reason"],"input_held");
+        }
+        std::fs::write(&acl,"[]")?;
+        for id in ids { h.op(3,json!({"op":"release","id":id}))?; }
+        h.pump()?;
+        for (i,(peer,log)) in peers.iter().enumerate() {
+            assert_eq!(call(&mut h,peer,contacts.clone())?,json!([]));
+            let prior=call(&mut h,peer,json!({"op":"lookup","key":"same-local-key"}))?;
+            assert_eq!(prior["id"],deliveries[i]);
+            assert_eq!(prior["status"],"delivered");
+            assert_eq!(call(&mut h,peer,json!({"op":"lookup","key":"withdraw"}))?["reason"],"binding_changed");
+            let history=std::fs::read_to_string(log)?;
+            assert!(!history.contains("Withdrawn probe"));
+            let messages=history.lines().filter_map(|line|serde_json::from_str::<Value>(line).ok())
+                .filter(|e|e["type"]=="event_msg" && e["payload"]["type"]=="user_message")
+                .map(|e|e["payload"]["message"].as_str().unwrap_or_default().to_owned())
+                .filter(|s|s.contains("Ordinary probe")).collect::<Vec<_>>();
+            assert_eq!(messages.len(),1);
+            assert_eq!(messages[0].matches("Ordinary probe").count(),1);
+            assert!(messages[0].contains(&format!("Ordinary probe direction {}",1-i)));
+        }
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,4);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn secretary_rounds(rounds:i64, gap:Duration)->Result<()> {
+        let (mut h,a,b)=fixture("secretary-resume")?;
+        let src=a["session_id"].as_str().unwrap();
+        let dst=b["session_id"].as_str().unwrap();
+        let budget=Duration::from_secs(18);
+        let lifetime=(budget+gap)*rounds as u32+Duration::from_secs(5);
+        let (home,key)=resume_peer(&mut h,dst,"isolated",lifetime)?;
+        let deadline=Instant::now()+budget;
         let contacts=json!({"op":"contacts"});
         assert_eq!(call(&mut h,&a,contacts.clone())?,json!([]));
         let acl=Path::new(&h.state).join("message-contacts.json");
