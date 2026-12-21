@@ -10,6 +10,9 @@ def initialize(db):
         confirmation TEXT PRIMARY KEY REFERENCES previews(confirmation),
         dispatch_key TEXT UNIQUE NOT NULL,
         delivery TEXT UNIQUE)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS terminal_attempts (
+        delivery TEXT PRIMARY KEY REFERENCES direct_attempts(delivery),
+        outcome TEXT NOT NULL CHECK(outcome IN ('cancelled','failed','done')))""")
     db.execute("""CREATE TABLE IF NOT EXISTS receipt_events (
         delivery TEXT PRIMARY KEY REFERENCES direct_attempts(delivery),
         seq INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0)""")
@@ -81,7 +84,14 @@ def reconcile(db, peer, binding, current, confirmation, *, queue):
                           (identifier,)).fetchone() != (seq,):
                 raise ValueError("Receipt sequence changed")
             result["receipt"] = seq
+        if status["status"] in ("cancelled", "failed"):
+            _settle(db, identifier, status["status"])
         return result
+
+
+def _settle(db, delivery, outcome):
+    db.execute("INSERT INTO terminal_attempts VALUES(?,?) ON CONFLICT(delivery) DO NOTHING",
+               (delivery, outcome))
 
 
 def pending_receipts(db, peer, binding, current, *, now=0):
@@ -151,7 +161,9 @@ def revoked_keys(db, *, binding=None):
         JOIN previews p USING(confirmation)
         JOIN draft_targets t ON p.target=t.id
         JOIN bindings b USING(binding)
-        WHERE (b.active=0 OR t.active=0) AND (? IS NULL OR b.binding=?)""", (binding, binding))]
+        WHERE (b.active=0 OR t.active=0)
+          AND NOT EXISTS (SELECT 1 FROM terminal_attempts z WHERE z.delivery=a.delivery)
+          AND (? IS NULL OR b.binding=?)""", (binding, binding))]
 
 
 def cancellation_intent(db, key, *, queue):
@@ -175,6 +187,8 @@ def cancellation_intent(db, key, *, queue):
             (identifier, key, identifier)).rowcount
         if changed != 1:
             raise ValueError("Delivery changed during lookup")
+        if status["status"] in ("cancelled", "failed", "done"):
+            _settle(db, identifier, status["status"])
     if status["status"] != "queued":
         return dict(status=status["status"])
     return dict(status="cancel_requested", task=identifier, window=row[1])

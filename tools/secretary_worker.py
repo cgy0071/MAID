@@ -1,5 +1,6 @@
-"""Single-pass offline worker. Queue, clock, live identities and transport are local fixtures."""
+"""Offline worker. Queue, clock, live identities and transport are local fixtures."""
 import sqlite3
+import time
 from collections import Counter
 
 import secretary_channel as channel
@@ -27,6 +28,7 @@ def tick(db, chat, *, queue, resolve, submit, now):
         LEFT JOIN receipt_routes x ON x.confirmation=a.confirmation
         LEFT JOIN replies y ON y.reply=x.reply
         WHERE b.active=1 AND t.active=1 AND b.binding=? AND q.action='tasks'
+          AND NOT EXISTS (SELECT 1 FROM terminal_attempts z WHERE z.delivery=a.delivery)
           AND (r.seq IS NULL OR r.claimed=0 OR (y.state='pending' AND y.retry_at<=?))
         ORDER BY a.rowid""", (binding, now)).fetchall()
     for *identity, confirmation, seq in rows:
@@ -53,3 +55,19 @@ def tick(db, chat, *, queue, resolve, submit, now):
         except OSError:
             counts["unknown"] += 1
     return dict(counts)
+
+
+def serve(db, chat, *, queue, resolve, submit, stop, clock=time.time):
+    """One local binding per loop. The caller owns the connection and stop event."""
+    totals = Counter()
+    delay = 1
+    while not stop.is_set():
+        counts = tick(db, chat, queue=queue, resolve=resolve, submit=submit, now=int(clock()))
+        totals.update(counts)
+        # Keep receipt checks responsive; back off on empty or unavailable queues.
+        if counts.keys() - {"unknown", "revoked_unknown", "identity_changed", "waiting"}:
+            delay = 1
+        if stop.wait(delay):
+            break
+        delay = min(15, delay * 2)
+    return dict(totals)

@@ -16,10 +16,61 @@ from secretary_adapters import QQ, WorkChat
 
 import secretary_drafts as drafts
 import secretary_dispatch as dispatch
-from secretary_worker import tick
+from secretary_worker import serve, tick
 
 
 class DraftContract(unittest.TestCase):
+    def test_worker_loop_recovers_and_retires_terminal_attempts(self):
+        class Stop:
+            def __init__(self):
+                self.delays = []
+
+            def is_set(self):
+                return len(self.delays) >= 6
+
+            def wait(self, delay):
+                self.delays.append(delay)
+                return self.is_set()
+
+        class Queue:
+            reads = 0
+
+            def enqueue(self, **packet):
+                raise TimeoutError
+
+            def lookup(self, key):
+                self.reads += 1
+                if self.reads <= 2:
+                    raise ConnectionError
+                return dict(key=key, target=current, delivery="id", status="failed")
+
+        peer = sc.Peer("qq", "work", "owner", "owner", True)
+        current = ("p", "w", "draw", "original")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "loop.db"
+            with closing(sc.open_store(path)) as db:
+                drafts.initialize(db)
+                dispatch.initialize(db)
+                binding = sc.bind(db, peer, {"p": ["w"]}, queries={"p": ["tasks"]})
+                chat = WorkChat(peer, binding)
+                target = drafts.allow_local(db, binding, *current)
+                preview = drafts.record(db, peer, target, "1", current=current, now=0,
+                                        body="draw", output="new.svg")
+                cid = drafts.record(db, peer, target, "2", current=current, now=1,
+                                    confirm=preview["preview"])["confirmation"]
+                queue = Queue()
+                with self.assertRaises(TimeoutError):
+                    dispatch.approve_local(db, peer, binding, current, cid, now=2, queue=queue)
+                args = dict(queue=queue, resolve=lambda *args: current, submit=self.fail)
+                stop = Stop()
+                self.assertEqual(serve(db, chat, **args, stop=stop), {"unknown": 2, "failed": 1})
+                self.assertEqual(stop.delays, [1, 2, 1, 2, 4, 8])
+            with closing(sc.open_store(path)) as db:
+                self.assertEqual(serve(db, chat, **args, stop=Stop()), {})
+                sc.revoke(db, binding)
+                self.assertEqual(serve(db, chat, **args, stop=Stop()), {})
+                self.assertEqual(queue.reads, 3)
+
     def test_worker_scopes_revocations_and_rechecks_live_identity(self):
         current = ("p", "w", "draw", "original")
         peer = sc.Peer("qq", "work", "owner", "owner", True)
