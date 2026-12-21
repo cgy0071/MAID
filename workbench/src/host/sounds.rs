@@ -82,6 +82,12 @@ impl Monitor {
     }
 }
 
+pub(super) fn dispatch(cue: Option<Cue>, mute: &std::path::Path, play: impl FnOnce(Cue)) {
+    if let Some(cue) = cue {
+        if matches!(mute.try_exists(), Ok(false)) { play(cue); }
+    }
+}
+
 #[cfg(windows)]
 pub(super) fn play(cue: Cue) {
     #[link(name = "user32")]
@@ -96,6 +102,57 @@ pub(super) fn play(_: Cue) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn host_tracks_launch_and_consumes_muted_transitions() -> anyhow::Result<()> {
+        use super::super::{Hub, init_task_ledger};
+        let db = rusqlite::Connection::open_in_memory()?;
+        init_task_ledger(&db)?;
+        let mut hub = Hub { db: Some(db), ..Default::default() };
+        let cwd = std::env::temp_dir();
+        let mute = cwd.join(format!("maid-mute-{}", crate::test_run_id()));
+        let target = hub.op(1, serde_json::json!({"op":"create","kind":"shell",
+            "cwd":cwd,"rows":20,"cols":100}))?;
+        let id = target["id"].as_str().unwrap();
+        let e = hub.entries.get_mut(id).unwrap();
+        e.info.kind = "codex".into();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while e.session.generation.load(Ordering::Acquire) == 0 {
+            anyhow::ensure!(std::time::Instant::now() < deadline, "shell startup timeout");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let mut monitor = Monitor::default();
+        let mut tick = |hub: &Hub, frame: &str, ticks: usize| {
+            let s = &hub.entries[id].session;
+            let mut parser = s.parser.lock().unwrap();
+            parser.process(b"\x1b[2J\x1b[H");
+            parser.process(frame.as_bytes());
+            s.generation.fetch_add(1, Ordering::Release);
+            drop(parser);
+            let mut played = Vec::new();
+            for _ in 0..ticks {
+                dispatch(monitor.poll(&hub.entries), &mute, |cue| played.push(cue));
+            }
+            played
+        };
+        let busy = "Working (esc to interrupt)";
+        let idle = "\u{203a} Ask Codex to do anything";
+        let approval = "Allow the maid_receipts MCP server to run tool \"reply\"?\r\n2. Allow for this session";
+        assert!(tick(&hub, busy, 3).is_empty());
+        hub.entries.get_mut(id).unwrap().launch_id.push('x');
+        assert!(tick(&hub, idle, 8).is_empty());
+        assert_eq!(tick(&hub, approval, 6), [Cue::Approval]);
+        assert!(tick(&hub, approval, 5).is_empty());
+        std::fs::write(&mute, "")?;
+        assert!(tick(&hub, busy, 3).is_empty());
+        let muted = tick(&hub, idle, 6);
+        std::fs::remove_file(&mute)?;
+        assert!(muted.is_empty());
+        assert!(tick(&hub, idle, 6).is_empty());
+        assert!(tick(&hub, busy, 3).is_empty());
+        assert_eq!(tick(&hub, idle, 8), [Cue::Finished]);
+        Ok(())
+    }
     fn run(labels: &[&'static str]) -> Vec<Cue> {
         let mut watch = Watch::default();
         labels.iter().filter_map(|s| watch.observe(s)).collect()

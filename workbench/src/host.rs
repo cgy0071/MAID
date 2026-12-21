@@ -2027,9 +2027,7 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}h.recover_interrupts();
  let cue=sounds.poll(&h.entries);
  drop(h);
- if let Some(cue)=cue {
-    if !mute.exists(){sounds::play(cue);}
- }
+ sounds::dispatch(cue, &mute, sounds::play);
  }}});let next=AtomicU64::new(1);
  loop{let connected=pipe::accept(&listener)?;let mut f=listener;if connected{clients.lock().unwrap().0+=1;}listener=pipe::listener(&name,false)?;if !connected{continue}
  let active=clients.clone();

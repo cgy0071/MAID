@@ -64,7 +64,9 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 ## 2026-12-21 · rc.20 Windows 隔离复核
 
-- ZIP SHA-256：`3d5e28a94129ac3b72c58c3f63109007e0397d406d7eb1d4c7378de539eb268c`。解包冒烟 5 项通过；rc.19 → rc.20 两个 Codex 窗口恢复，绑定 2/2，无额外窗口。
+- ZIP SHA-256：`b4c858c1c4ca3c17f2d92ad03bbd8f3eab012d44051683e6a755bf1af6d757f5`。解包冒烟 5 项通过；rc.19 → rc.20 两个 Codex 窗口恢复，绑定 2/2，无额外窗口。
 - 源码专项：真实 Codex + 本地模拟服务，新建与恢复会话迁移、打断后重启原对话均通过。真实 Pi 离线验证退出回 Shell、拒绝错误 ID、按原 ID 恢复、/new 未保存时拒绝继承旧 ID。首次身份测试失败：宿主测试进程未使用子进程的临时历史目录；隔离修正后两项通过。
 - 复现 Pi：将 MAID_PI_TEST_ROOT 设为系统临时目录下尚不存在的绝对路径（每次换新），在仓库根目录运行 `cargo test --locked --manifest-path workbench/Cargo.toml live_pi_ -- --ignored --test-threads=1`。
 - 64×24 模拟终端三秒差分输出：空闲 0、常规活动 21196、低流量 3441 字节。未测 UU 真机网络流量。提示音实际听感、已登录 Grok 迁移仍待验证。
+
+- Rust: 289 passed, 26 ignored by default. Host sound test: synthetic Codex frames, launch change, approval deduplication and mute/unmute with a recording callback; no speaker playback.
