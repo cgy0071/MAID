@@ -416,6 +416,80 @@ fn wait_for_replacement(mut connect:impl FnMut()->Result<Host>)->Result<Host>{
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    #[ignore="requires compatible MAID_TEST_OLD_EXE and MAID_TEST_NEW_EXE packages"]
+    fn compatible_packages_keep_writer_and_draft()->Result<()> {
+        use std::{fs,process::{Child,Command}};
+        struct Guard(Child);
+        impl Drop for Guard {
+            fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}
+        }
+        let root=std::env::temp_dir().join(format!("compatible-{}",crate::test_run_id()));
+        fs::create_dir(&root)?;
+        let index=root.join("projects.json");
+        fs::write(&index,r#"{"projects":{}}"#)?;
+        let state=crate::startup::installed_host_state(&index)?;
+        fs::create_dir_all(&state)?;
+        let install=|name:&str|->Result<Command>{
+            let dir=root.join(name);
+            fs::create_dir(&dir)?;
+            let exe=dir.join("maid.exe");
+            fs::copy(std::env::var(name)?,&exe)?;
+            fs::write(dir.join("maid-install.json"),serde_json::json!({"index":index}).to_string())?;
+            ensure!(crate::startup::installed_index(&exe)?==index,"Wrong isolated index");
+            let mut cmd=Command::new(exe);
+            for (key,_) in std::env::vars_os(){
+                if key.to_string_lossy().to_ascii_uppercase().starts_with("MAID_"){cmd.env_remove(key);}
+            }
+            cmd.current_dir(&root).env("MAID_NO_UPDATE_CHECK","1");
+            Ok(cmd)
+        };
+        let mut next=install("MAID_TEST_NEW_EXE")?;
+        let mut guard=Guard(install("MAID_TEST_OLD_EXE")?.arg("--native-host").arg(&state).spawn()?);
+        let deadline=Instant::now()+Duration::from_secs(10);
+        let host=loop {
+            if let Ok(h)=Host::negotiated_existing(&state){break h}
+            ensure!(Instant::now()<deadline,"Isolated host startup timeout");
+            sleep(Duration::from_millis(40));
+        };
+        ensure!(!host.skew,"Old host differs from test build");
+        let id=host.create(&root,"shell",false,24,120)?.id;
+        host.acquire(&id)?;
+        let wait=|text:&str|->Result<()> {
+            let deadline=Instant::now()+Duration::from_secs(6);
+            loop {
+                if let Ok(s)=host.snapshot(&id,0){
+                    let mut p=vt100::Parser::new(s.rows,s.cols,0);
+                    p.process(&s.data);
+                    if p.screen().contents().contains(text){return Ok(())}
+                }
+                ensure!(Instant::now()<deadline,"Missing shell text: {text}");
+                sleep(Duration::from_millis(50));
+            }
+        };
+        wait("MAID local shell ready")?;
+        host.input(&id,b"draft-before")?;
+        wait("draft-before")?;
+        let out=next.arg("--upgrade-host").output()?;
+        let report=String::from_utf8_lossy(&out.stdout);
+        println!("{report}");
+        ensure!(out.status.success() && report.contains("Host compatible.") &&
+            report.contains(&format!("Running host: {}",host.version)) &&
+            !report.starts_with(&format!("Upgrade client: {} |",host.version)),
+            "Expected distinct compatible packages");
+        assert!(guard.0.try_wait()?.is_none());
+        let other=Host::negotiated_existing(&state)?;
+        assert!(other.acquire(&id).is_err());
+        host.input(&id,b"-after")?;
+        wait("draft-before-after")?;
+        host.release(&id)?;
+        other.acquire(&id)?;
+        other.release(&id)?;
+        host.close(&id)?;
+        host.stop_if_idle()?;
+        Ok(())
+    }
     #[test]
     fn even_an_empty_ready_plan_cannot_override_target_conflict(){
         let error=checked_plan(Err(anyhow::anyhow!("Finish rc.11 first.")),Ok(vec![])).unwrap_err();
