@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 
 import secretary_channel as channel
+import secretary_drafts as drafts
 
 
 def event_id(value):
@@ -71,12 +72,30 @@ class WorkChat:
     binding: str
     _context: tuple[str, str] | None = field(default=None, init=False, repr=False, compare=False)
 
-    def ingest(self, db, raw, snapshot):
-        """Caller advances the inbound cursor only after this returns."""
+    def _parse(self, raw):
         channel.check_peer(self.peer)
         if not isinstance(raw, dict):
             raise ValueError("Expected a platform event")
-        message, text, context = _CODECS[self.peer.channel].parse(self.peer, raw)
+        return _CODECS[self.peer.channel].parse(self.peer, raw)
+
+    def preview(self, db, raw, *, target, current, now):
+        """Local preview only. Target and current instance come from the owner adapter."""
+        message, text, _ = self._parse(raw)
+        if not isinstance(text, str):
+            raise ValueError("Expected a plain text request")
+        parts = text.split("\n", 2)
+        if len(parts) == 3 and parts[0] == "draft":
+            fields = dict(output=parts[1], body=parts[2])
+        elif text.startswith("confirm ") and len(text.split()) == 2:
+            fields = dict(confirm=text[8:])
+        else:
+            raise ValueError("Expected draft, output and task on separate lines or confirm ID")
+        return drafts.record(db, self.peer, target, message, current=current, now=now,
+                             expected_binding=self.binding, **fields)
+
+    def ingest(self, db, raw, snapshot):
+        """Caller advances the inbound cursor only after this returns."""
+        message, text, context = self._parse(raw)
         event = dict(channel=self.peer.channel, bindingId=self.binding, chatId=self.peer.chat,
                      eventId=message, text=text)
         request, fresh = channel.receive_event(db, self.peer, event, snapshot)

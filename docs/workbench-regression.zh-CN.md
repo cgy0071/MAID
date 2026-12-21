@@ -24,7 +24,7 @@ Windows 打包后执行 `python -B tools/verify_windows_package.py dist/MAID-<�
 - QQ 和微信分别解析私聊事件、组装回复，共用 WorkChat 的授权及投递流程。模拟 QQ 在调用发送端前组装失败，重新打开账本后按退避时间恢复，仍使用原消息编号；一旦进入发送端后发生超时则等待核对。
 - tools/secretary_adapters.py 以本机绑定的工作账号和已核验事件为输入，每个绑定按入站顺序处理。QQ 仅接受 c2c，按原消息编号回复；微信仅接受单条直接文本，长编号无损保存。微信上下文仅驻留内存，重启或过期后等待同绑定的新查询，重放不刷新上下文。只有 ingest 成功后才能推进渠道游标；重启时用 pending 找回待回复项。
 - 设置 MAID_TEST_PYTHON 为解释器绝对路径，运行 `cargo test --locked --manifest-path workbench/Cargo.toml secretary_channel_snapshot_contract -- --ignored`：通过。两个渠道分别查询 Rust 测试宿主生成的 workspace_status 快照。
-- 2026-12-22，双包验收后新增 tools/secretary_drafts.py 离线原型，未接入聊天命令或生产队列。仅本机显式指定的目标实例可生成预览，确认期限 600 秒；客户端更换、重新授权或私聊身份不符时拒绝，重启后重复确认返回原确认号。确认号不表示已派发。运行 python -B -m unittest discover -s tools -p test_secretary_channel.py，Windows D:/anaconda/python.exe 3.12.4 与隔离 Python 3.10.11 各 17/17 通过。
+- 2026-12-22，tools/secretary_drafts.py 离线原型已接入 QQ、微信 WorkChat.preview。私聊文本依次为 draft、预期交付、任务正文，按换行分隔，正文允许多行；confirm ID 只登记确认。目标实例由本机显式指定，确认期限 600 秒；客户端更换、重新授权或私聊身份不符时拒绝，重启后重复确认返回原确认号。查询与草稿共用平台事件编号去重，微信新草稿使旧回复上下文失效。结果仅返回本机调用方，不外发、不接入生产队列。运行 python -B -m unittest discover -s tools -p test_secretary_channel.py，Windows D:/anaconda/python.exe 3.12.4 与隔离 Python 3.10.11 各 18/18 通过，Rust 快照对接两者均通过。
 - tools/secretary_channel.py 是离线模块。可信适配器负责验证工作账号、私聊发送者及回复上下文，本机配置绑定与项目窗口白名单。`status PROJECT_ID` 分列在线数、排队数、已发送数及在线客户端活动。例如 `p: live=1/1 queued=1 sent=2 approval=1` 表示一个窗口在线并等待审批；sent 不代表正在执行或审核通过。只显示非零活动计数，未知文本归入 unknown，离线窗口不沿用退出前的活动。平台登录、真实收发、文件外发、任务派发均未启用。
 - `tasks PROJECT_ID` 从各授权窗口最近 5 条收到的记录中统计 legacy 和 AWO 任务。普通消息与提醒占用记录名额但不计入任务数，不能用此结果推断全部历史或审核通过数。仅返回状态计数，未知状态归入 other，不返回任务 ID、失败详情或正文。重复事件返回首次快照。QQ 和微信均用 Rust 测试宿主中的一条完成任务及一条提醒验证，完成数应为 1。
 

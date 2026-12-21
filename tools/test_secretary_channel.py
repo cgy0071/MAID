@@ -79,6 +79,45 @@ class Contract(unittest.TestCase):
         peer = replace(self.peer, channel=channel, chat="owner")
         return WorkChat(peer, sc.bind(self.db, peer, {"p": ["w1"]}, queries={"p": ["status", "tasks"]}))
 
+    def test_private_task_previews_use_platform_event_identity(self):
+        drafts.initialize(self.db)
+        for channel in ("qq", "weixin"):
+            with self.subTest(channel=channel):
+                chat = self.adapter(channel)
+                current = ("p", "w1", "draw", "launch-1")
+                target = drafts.allow_local(self.db, chat.binding, *current)
+                args = dict(target=target, current=current, now=10)
+
+                def raw(event, text):
+                    if channel == "qq":
+                        return dict(scope="c2c", senderId="owner", peerId="owner", messageId=event, text=text)
+                    return dict(message_type=1, from_user_id="owner", message_id=event,
+                                context_token="local-only", item_list=[dict(type=1, text_item=dict(text=text))])
+
+                task = "draft\nfigure.svg\n标注 10 ms\n保持颜色"
+                query = chat.ingest(self.db, raw(1, "status p"), self.snapshot)
+                with self.assertRaises(ValueError):
+                    chat.preview(self.db, raw(1, task), **args)
+                with self.assertRaises(PermissionError):
+                    chat.preview(self.db, raw(2, task) | dict(group_id="g", groupId="g"), **args)
+                preview = chat.preview(self.db, raw(2, task), **args)
+                self.assertEqual(preview["body"], "标注 10 ms\n保持颜色")
+                self.assertEqual(preview["role"], "draw")
+                with self.assertRaises(ValueError):
+                    chat.ingest(self.db, raw(2, "status p"), self.snapshot)
+                confirm = raw(3, "confirm " + preview["preview"])
+                with self.assertRaises(PermissionError):
+                    replace(chat, binding="old").preview(self.db, confirm, **args)
+                result = chat.preview(self.db, confirm, **args)
+                self.assertTrue(result["confirmation"])
+                self.assertEqual(chat.preview(self.db, confirm, **args), result)
+                self.assertEqual(chat.pending(self.db, 11), [query])
+                if channel == "weixin":
+                    self.assertIsNone(chat.deliver(self.db, query, self.fail, now=11))
+                sc.revoke(self.db, chat.binding)
+                with self.assertRaises(PermissionError):
+                    chat.preview(self.db, confirm, **args)
+
     def test_encoding_failure_before_submission_survives_restart(self):
         chat = self.adapter("qq")
         raw = dict(scope="c2c", senderId="owner", peerId="owner", messageId="42", text="tasks p")

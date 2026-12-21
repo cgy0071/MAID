@@ -40,7 +40,8 @@ def allow_local(db, binding, project, window, role, generation):
     return target
 
 
-def record(db, peer, target, event, *, current, now, body=None, output=None, confirm=None):
+def record(db, peer, target, event, *, current, now, body=None, output=None, confirm=None,
+           expected_binding=None):
     """current is the trusted (project, window, role, generation), never chat input."""
     check_peer(peer)
     validate(target, event)
@@ -63,6 +64,8 @@ def record(db, peer, target, event, *, current, now, body=None, output=None, con
         if not row or row[1:] != current:
             raise PermissionError("Unverified target or private chat")
         binding = row[0]
+        if expected_binding is not None and binding != expected_binding:
+            raise PermissionError("Work chat binding changed")
         prior = db.execute("""SELECT kind,id,target,body,output FROM preview_events
             JOIN previews ON preview=id WHERE binding=? AND event=?""", (binding, event)).fetchone()
         if prior:
@@ -85,6 +88,14 @@ def record(db, peer, target, event, *, current, now, body=None, output=None, con
             receipt = uuid4().hex
             db.execute("UPDATE previews SET confirmation=? WHERE id=?", (receipt, preview))
         if not prior:
+            # Reserve the platform event in the same namespace as queries.
+            # No body or reply is placed in the outbound queue.
+            if db.execute("SELECT 1 FROM inbox WHERE binding=? AND event=?", (binding, event)).fetchone():
+                raise ValueError("Event already used for a query")
+            db.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,?)",
+                       (peer.channel, binding, peer.chat, event, kind, uuid4().hex, row[1]))
+            if peer.channel == "weixin":
+                db.execute("DELETE FROM context_heads WHERE binding=?", (binding,))
             db.execute("INSERT INTO preview_events VALUES(?,?,?,?)", (binding, event, kind, preview))
         return dict(preview=preview, project=row[1], window=row[2], role=row[3],
                     body=saved[0], output=saved[1], expires=saved[2], confirmation=receipt)
