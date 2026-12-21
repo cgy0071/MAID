@@ -2,7 +2,7 @@
 import sqlite3
 from uuid import uuid4
 
-from secretary_channel import authorize, check_peer
+from secretary_channel import authorize, check_peer, context_ready
 
 
 def initialize(db):
@@ -150,9 +150,7 @@ def claim_outbound(db, peer, binding, current, confirmation, *, now, context_req
         _, _, _, _, delivery = _verified(db, peer, binding, current, confirmation)
         if current[1] not in authorize(db, peer, binding, current[0], "tasks"):
             raise PermissionError("Task updates not authorized")
-        if peer.channel == "weixin" and not db.execute(
-                "SELECT 1 FROM context_heads WHERE binding=? AND request=?",
-                (binding, context_request)).fetchone():
+        if not context_ready(db, peer, binding, context_request):
             return None
         event = db.execute("""SELECT e.event FROM preview_events e JOIN previews p ON e.preview=p.id
             WHERE e.binding=? AND p.confirmation=? AND e.kind='confirm' ORDER BY e.rowid LIMIT 1""",

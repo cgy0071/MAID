@@ -6,6 +6,8 @@ from pathlib import Path, PureWindowsPath
 from dataclasses import dataclass
 from uuid import uuid4
 
+from secretary_codecs import CODECS
+
 
 @dataclass(frozen=True)
 class Peer:
@@ -73,7 +75,7 @@ def open_store(path):
 
 
 def check_peer(peer):
-    if (peer.channel not in ("qq", "weixin") or peer.private is not True
+    if (type(peer.channel) is not str or peer.channel not in CODECS or peer.private is not True
             or not all(type(v) is str and v.strip() for v in (peer.account, peer.sender, peer.chat))):
         raise PermissionError("Expected verified private work chat")
 
@@ -293,12 +295,23 @@ def receive_event(db, peer, event, snapshot):
             body = status_summary(project, rows)
         request = uuid4().hex
         db.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,?)", (*key, text, request, project))
-        if channel == "weixin":
-            db.execute("""INSERT INTO context_heads VALUES(?,?)
-                ON CONFLICT(binding) DO UPDATE SET request=excluded.request""", (binding, request))
+        record_context(db, channel, binding, request)
         db.execute("INSERT INTO replies(reply,request,body) VALUES(?,?,?)",
                    (uuid4().hex, request, body))
         return request, True
+
+
+def record_context(db, channel, binding, request):
+    """Keep only the newest request ID; platform context stays in memory."""
+    if CODECS[channel].requires_context:
+        db.execute("""INSERT INTO context_heads VALUES(?,?)
+            ON CONFLICT(binding) DO UPDATE SET request=excluded.request""", (binding, request))
+
+
+def context_ready(db, peer, binding, context_request):
+    return not CODECS[peer.channel].requires_context or db.execute(
+        "SELECT 1 FROM context_heads WHERE binding=? AND request=?",
+        (binding, context_request)).fetchone() is not None
 
 
 def claim(db, peer, request, *, now, context_valid, context_request=None):
@@ -310,9 +323,7 @@ def claim(db, peer, request, *, now, context_valid, context_request=None):
         authorize(db, peer, binding, project, body.partition(" ")[0])
         if context_valid is not True:
             return None
-        if peer.channel == "weixin" and not db.execute(
-                "SELECT 1 FROM context_heads WHERE binding=? AND request=?",
-                (binding, context_request)).fetchone():
+        if not context_ready(db, peer, binding, context_request):
             return None
         row = db.execute("""UPDATE replies SET state='sending',attempt=attempt+1
             WHERE request=? AND state='pending' AND retry_at<=?
@@ -332,7 +343,7 @@ def finish(db, reply, attempt, result, *, now):
 
 def recover_after_worker_exit(db, *, channel, account):
     """Call only after this platform account's sole outbound worker has stopped."""
-    if channel not in ("qq", "weixin") or type(account) is not str or not account.strip():
+    if type(channel) is not str or channel not in CODECS or type(account) is not str or not account.strip():
         raise ValueError("Expected a work channel and account")
     with db:
         # Include revoked bindings: an in-flight submission can still be uncertain.

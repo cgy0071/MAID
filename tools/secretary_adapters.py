@@ -5,67 +5,7 @@ import sqlite3
 import secretary_channel as channel
 import secretary_drafts as drafts
 import secretary_dispatch as dispatch
-
-
-def event_id(value):
-    if type(value) is int and value > 0:
-        return str(value)
-    if type(value) is str and value.strip():
-        return value
-    raise ValueError("Missing or lossy event ID")
-
-
-class QQ:
-    requires_context = False
-
-    @staticmethod
-    def parse(peer, raw):
-        if (raw.get("scope") != "c2c" or raw.get("senderId") != peer.sender
-                or raw.get("peerId") != peer.chat or peer.chat != peer.sender
-                or raw.get("groupId") or raw.get("forward") or raw.get("quote")):
-            raise PermissionError("Expected bound QQ peer")
-        message, text = event_id(raw.get("messageId")), raw.get("text")
-        return message, text, None
-
-    @staticmethod
-    def encode(peer, event, reply, context):
-        return dict(target=dict(scope="c2c", targetId=peer.sender, msgId=event),
-                    text=reply["text"])
-
-
-class Weixin:
-    requires_context = True
-
-    @staticmethod
-    def parse(peer, raw):
-        if (type(raw.get("message_type")) is not int or raw["message_type"] != 1
-                or raw.get("group_id") or raw.get("from_user_id") != peer.sender
-                or peer.chat != peer.sender
-                or raw.get("to_user_id", peer.account) != peer.account):
-            raise PermissionError("Expected bound Weixin peer")
-        items = raw.get("item_list")
-        if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
-            raise ValueError("Expected one plain text item")
-        item = items[0]
-        if (type(item.get("type")) is not int or item["type"] != 1
-                or item.get("ref_msg") or not isinstance(item.get("text_item"), dict)):
-            raise ValueError("Expected direct text")
-        context = raw.get("context_token")
-        if not isinstance(context, str) or not context.strip():
-            raise ValueError("No reply context")
-        message, text = event_id(raw.get("message_id")), item["text_item"].get("text")
-        return message, text, context
-
-    @staticmethod
-    def encode(peer, event, reply, context):
-        return dict(msg=dict(from_user_id="", to_user_id=peer.sender,
-                             client_id=reply["replyId"], message_type=2, message_state=2,
-                             context_token=context,
-                             item_list=[dict(type=1, text_item=dict(text=reply["text"]))]))
-
-
-# Only built-in codecs may interpret platform fields. No event-selected imports.
-_CODECS = {"qq": QQ, "weixin": Weixin}
+from secretary_codecs import CODECS, QQ, Weixin, event_id
 
 
 @dataclass(frozen=True)
@@ -89,7 +29,7 @@ class WorkChat:
         channel.check_peer(self.peer)
         if not isinstance(raw, dict):
             raise ValueError("Expected a platform event")
-        return _CODECS[self.peer.channel].parse(self.peer, raw)
+        return CODECS[self.peer.channel].parse(self.peer, raw)
 
     def preview(self, db, raw, *, target, current, now):
         """Local preview only. Target and current instance come from the owner adapter."""
@@ -160,7 +100,7 @@ class WorkChat:
         if not target:
             raise PermissionError("Request belongs to another binding")
         channel.check_peer(self.peer)
-        codec = _CODECS[self.peer.channel]
+        codec = CODECS[self.peer.channel]
         if current is not None:
             context_request, context = self._preview_context or (None, None)
             reply = drafts.claim(db, self.peer, self.binding, request, current, now, context_request)
@@ -182,7 +122,7 @@ class WorkChat:
             return self._submit(db, submit, reply["event"], reply, context, now)
 
     def _submit(self, db, submit, event, reply, context, now):
-        codec = _CODECS[self.peer.channel]
+        codec = CODECS[self.peer.channel]
         result = "not_submitted"
         try:
             payload = codec.encode(self.peer, event, reply, context)

@@ -1,7 +1,7 @@
 """Offline work-chat task previews. Confirmation never queues or executes work."""
 from uuid import uuid4
 
-from secretary_channel import check_peer
+from secretary_channel import check_peer, context_ready, record_context
 
 
 def initialize(db):
@@ -107,8 +107,7 @@ def record_event(db, peer, target, event, *, current, now, body=None, output=Non
                 raise ValueError("Event already used for a query")
             db.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,?)",
                        (peer.channel, binding, peer.chat, event, kind, request, row[1]))
-            if peer.channel == "weixin":
-                db.execute("INSERT OR REPLACE INTO context_heads VALUES(?,?)", (binding, request))
+            record_context(db, peer.channel, binding, request)
             db.execute("INSERT INTO preview_events VALUES(?,?,?,?)", (binding, event, kind, preview))
             if new_reply:
                 # Render from the immutable preview only after the final grant check.
@@ -160,9 +159,7 @@ def claim(db, peer, binding, request, current, now, context_request):
         validate(request)
         if not pending(db, peer, binding, current, now, request=request).fetchone():
             return None
-        if peer.channel == "weixin" and not db.execute(
-                "SELECT 1 FROM context_heads WHERE binding=? AND request=?",
-                (binding, context_request)).fetchone():
+        if not context_ready(db, peer, binding, context_request):
             return None
         kind, preview, body, output, confirmation = db.execute("""
             SELECT e.kind,p.id,p.body,p.output,p.confirmation FROM inbox i

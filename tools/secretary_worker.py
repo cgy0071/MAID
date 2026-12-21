@@ -4,6 +4,7 @@ import time
 from collections import Counter
 
 import secretary_channel as channel
+from secretary_codecs import CODECS
 import secretary_dispatch as dispatch
 import secretary_drafts as drafts
 
@@ -81,7 +82,7 @@ def reply_pending(db, chat, *, resolve, submit, now):
                     counts["identity_changed"] += 1
                     continue
             outcome = chat.deliver(db, request, submit, now=now, current=current)
-            if outcome is None and chat.peer.channel == "weixin":
+            if outcome is None and CODECS[chat.peer.channel].requires_context:
                 pending = db.execute("SELECT 1 FROM replies WHERE request=? AND state='pending' "
                                      "AND retry_at<=?", (request, now)).fetchone()
                 if pending:
