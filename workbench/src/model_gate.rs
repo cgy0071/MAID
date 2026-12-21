@@ -22,6 +22,11 @@ pub(crate) fn matches_after_paste(kind:&str,screen:&vt100::Screen,expected:&Valu
                 let Some(n)=rows[i].strip_prefix("› [Pasted Content ").and_then(|r|r.strip_suffix(" chars]")) else{return false};
                 if n.parse::<usize>().ok().is_none_or(|v|v==0){return false}
                 let mut footer=&rows[i+1..];
+                // Wide Codex composers draw a full-width bottom rule before the model.
+                if footer.first().is_some_and(|row|row.chars().count()==usize::from(screen.size().1)
+                    && row.chars().all(|c|c=='─')){
+                    footer=&footer[1..];
+                }
                 if footer.last().is_some_and(|s|codex_hint(s)){
                     footer=&footer[..footer.len()-1];
                 }
@@ -61,6 +66,25 @@ fn codex_hint(row:&str)->bool {
     if text.is_empty(){return true}
     text.strip_prefix('⚠').is_some_and(|s|s.trim().split_once(' ').is_some_and(|(count,label)|
         count.parse::<u32>().is_ok() && matches!(label,"warning · f2 to view"|"warnings · f2 to view")))
+}
+
+#[test]
+fn codex_paste_with_composer_border(){
+    let model="gpt-5.4 medium · ~/project";
+    let expected=parse_footer("codex",&[model.into()]);
+    assert_eq!(expected["model"],"gpt-5.4");
+    let rule="─".repeat(84);
+    for (border,status,ok) in [
+        (rule.as_str(),model,true),
+        (rule.as_str(),"gpt-5.4 high · ~/project",false),
+        (rule.as_str(),"gpt-other medium · ~/project",false),
+        ("── Confirm ──",model,false),
+        ("────",model,false),
+    ]{
+        let mut p=vt100::Parser::new(12,84,0);
+        p.process(format!("› [Pasted Content 1049 chars]\r\n{border}\r\n{status}\r\n⚠ 1 warning · f2 to view").as_bytes());
+        assert_eq!(matches_after_paste("codex",p.screen(),&expected),ok,"{border} {status}");
+    }
 }
 
 #[test]
