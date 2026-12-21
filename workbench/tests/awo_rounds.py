@@ -34,6 +34,8 @@ class TestPipe(MaidRPC):
         self.packets = {}
         self.enqueues = 0
         self.lookups = []
+        self.notices = {}
+        self.dismissed = set()
 
     def call(self, op, **fields):
         print(json.dumps(dict(op=op, **fields)), flush=True)
@@ -42,6 +44,12 @@ class TestPipe(MaidRPC):
             self.lookups.append((fields["key"], result["id"]))
         if op == "notify":
             assert fields["constraint"] == reviewer_rule
+            task = fields["task"]
+            assert task not in self.dismissed, "Retired notice was requested again"
+            assert self.notices.setdefault(task, fields["event"]) == fields["event"]
+        if op == "dismiss_notice" and result["status"] == "cancelled":
+            assert self.notices[fields["task"]] == fields["event"]
+            self.dismissed.add(fields["task"])
         if op == "queue_checked":
             self.enqueues += 1
             assert fields["constraint"] == {"models": [worker_model], "reasoning": "high"}
@@ -110,15 +118,19 @@ def advance():
     return cli("plan-step", name)
 
 
-def restart_before_report(node, task, delivery, count):
-    # The resumed CLI has persisted this packet, but has not reported it.
+def restart_scheduler():
     global snapshots
     snapshots.close()
-    original_key = host.last_key
-    host.lookups.clear()
     snapshots = live_snapshots()
     atexit.register(snapshots.close)
-    recovered = advance()["nodes"]
+    return advance()["nodes"]
+
+
+def restart_before_report(node, task, delivery, count):
+    # The resumed CLI has persisted this packet, but has not reported it.
+    original_key = host.last_key
+    host.lookups.clear()
+    recovered = restart_scheduler()
     assert recovered[node]["task"] == task
     assert (original_key, delivery) in host.lookups
     assert host.enqueues == len(host.packets) == count
@@ -239,6 +251,16 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
         assert advance()["nodes"]["caption"]["phase"] == "waiting"
         status = cli("status", task)
     assert status["notification"] == ("sent" if seq == 1 else "queued"), status["notification"]
+    if restart_codex:
+        # Resume with the first reminder already sent and the second still queued.
+        notices = host.notices.copy()
+        assert task in notices
+        recovered = restart_scheduler()
+        assert recovered["figure"]["task"] == task
+        assert recovered["caption"]["phase"] == "waiting"
+        assert host.notices == notices and host.enqueues == seq
+        assert cli("status", task)["notification"] == status["notification"]
+        assert summary(task) == {"review": "pending_review", "rounds": seq}
     review = root / (task + ".md")
     review.write_text(f"{tag}\nVerdict: {verdict}\nEvidence: {svg}" +
                       ("\nFeedback: add ms" if seq == 1 else ""), encoding="utf-8")
@@ -336,3 +358,6 @@ if plan:
     assert len(host.packets) == 3
     if restart_codex:
         assert host.enqueues == 3
+        assert host.dismissed == {task}
+        assert len(host.notices) == len(set(host.notices.values())) == 3
+        assert cli("status", task)["notification"] == "cancelled"
