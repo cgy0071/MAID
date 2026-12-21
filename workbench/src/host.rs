@@ -3464,14 +3464,14 @@ mod tests {
  fn installed_codex_interrupt_restarts_same_chat() -> Result<()> {
     run_upgrade_fixture(true,true,true,true)
  }
- fn offline_codex_provider()->Result<u16>{
+ fn offline_codex_provider(lifetime:Duration)->Result<u16>{
 
         use std::io::{Read,Write};
         let listener=std::net::TcpListener::bind("127.0.0.1:0")?;
         let port=listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
         thread::spawn(move||{
-            let until=Instant::now()+Duration::from_secs(20);
+            let until=Instant::now()+lifetime;
             while Instant::now()<until {
                 let Ok((mut stream,_))=listener.accept() else {thread::sleep(Duration::from_millis(10));continue};
                 let _=stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -3512,7 +3512,7 @@ mod tests {
     let project=base.join("project");
     std::fs::create_dir_all(&home)?;
     std::fs::create_dir(&project)?;
-    let port=offline_codex_provider()?;
+    let port=offline_codex_provider(Duration::from_secs(20))?;
     std::fs::write(home.join("config.toml"),format!(r#"check_for_update_on_startup = false
 model = "gpt-5.4"
 model_reasoning_effort = "medium"
@@ -3644,13 +3644,20 @@ wire_api = "responses"
     struct ChildGuard(std::process::Child);
     impl Drop for ChildGuard { fn drop(&mut self) { let _=self.0.kill(); let _=self.0.wait(); } }
  pub(super) fn upgrade_history(base:&Path,real:bool,fresh:bool)->Result<(std::path::PathBuf,std::path::PathBuf,crate::history::Key)>{
+    timed_upgrade_history(base,real,fresh,Duration::from_secs(20))
+ }
+ pub(super) fn timed_upgrade_history(base:&Path,real:bool,fresh:bool,lifetime:Duration)->Result<(std::path::PathBuf,std::path::PathBuf,crate::history::Key)>{
     let state=base.join("state");
     let home=base.join("codex");
     let project=base.join("project");
     std::fs::create_dir_all(state)?;
     std::fs::create_dir_all(&project)?;
-    let key=write_upgrade_log(&home,&project,"10000000-0000-0000-0000-000000000001","Synthetic history marker")?;
-    let port=if fresh {offline_codex_provider()?} else {1};
+    // Separate CODEX_HOME directories can still share a client conversation lock.
+    static SERIAL:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(1);
+    let serial=SERIAL.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+    let id=format!("{:08x}-0000-4000-8000-{serial:012x}",std::process::id());
+    let key=write_upgrade_log(&home,&project,&id,"Synthetic history marker")?;
+    let port=if fresh {offline_codex_provider(lifetime)?} else {1};
     if real {
         let dir = serde_json::to_string(&project.to_string_lossy())?;
         std::fs::write(home.join("config.toml"), format!(concat!(

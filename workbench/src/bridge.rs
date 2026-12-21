@@ -923,11 +923,23 @@ mod tests{
     #[test]
     #[ignore="requires installed Codex; synthetic resume and loopback-only provider"]
     fn secretary_resumed_codex_offline()->Result<()> {
+        secretary_rounds(3,Duration::ZERO)
+    }
+    #[cfg(windows)]
+    #[test]
+    #[ignore="20 spaced deliveries to isolated Codex with loopback-only provider"]
+    fn secretary_codex_soak_offline()->Result<()> {
+        secretary_rounds(20,Duration::from_secs(3))
+    }
+    #[cfg(windows)]
+    fn secretary_rounds(rounds:i64, gap:Duration)->Result<()> {
         let (mut h,a,b)=fixture("secretary-resume")?;
         let src=a["session_id"].as_str().unwrap();
         let dst=b["session_id"].as_str().unwrap();
         let base=Path::new(&h.state).join("isolated");
-        let (home,project,key)=super::super::tests::upgrade_history(&base,true,true)?;
+        let budget=Duration::from_secs(18);
+        let lifetime=(budget+gap)*rounds as u32+Duration::from_secs(5);
+        let (home,project,key)=super::super::tests::timed_upgrade_history(&base,true,true,lifetime)?;
         let session=crate::session::Session::spawn_with_args(&project,"codex",36,160,Some(true),
             &[("CODEX_HOME",&home.to_string_lossy()),("CODEX_CI","1"),
               ("MAID_FIXTURE_API_KEY","test-fixture")],&["resume",&key.id])?;
@@ -936,12 +948,16 @@ mod tests{
         entry.info.cwd=project.to_string_lossy().into_owned();
         entry.history=Some(key.clone());
         entry.info.policy=Policy::Automatic;
-        let deadline=Instant::now()+Duration::from_secs(18);
+        let deadline=Instant::now()+budget;
         loop {
             let parser=entry.session.parser.lock().unwrap();
             if parser.screen().contents().contains("Synthetic history marker")
                 && empty_dispatch_prompt("codex",parser.screen()){break}
-            ensure!(Instant::now()<deadline,"Isolated Codex did not resume to an idle prompt");
+            ensure!(entry.session.alive(),"Isolated Codex exited before resume; check fixture storage and CLI setup");
+            ensure!(Instant::now()<deadline,"Isolated Codex resume timeout: alive={} activity={} marker={} hint={:?}",
+                entry.session.alive(),activity_label("codex",parser.screen()),
+                parser.screen().contents().contains("Synthetic history marker"),
+                prompt_hint("codex",&visible_prompt_lines(parser.screen(),20)));
             drop(parser);
             thread::sleep(Duration::from_millis(60));
         }
@@ -988,10 +1004,18 @@ mod tests{
         let mut expected=Vec::new();
         let mut delivery=row["id"].clone();
         let mut external="resume-probe".to_owned();
-        for round in 1..=3 {
+        for round in 1..=rounds {
+            let until=Instant::now()+gap;
+            if round>1 {
+                while Instant::now()<until {
+                    h.pump()?;
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+            let deadline=Instant::now()+budget;
             let marker=if round==1 {"Offline secretary check".to_owned()} else {
                 external=format!("followup-{round}");
-                let body=format!("Secretary followup {round}");
+                let body=format!("Secretary followup {round:03}");
                 let request=json!({"op":"message","key":external,"to":to,"body":body});
                 delivery=call(&mut h,&a,request.clone())?["id"].clone();
                 assert_eq!(call(&mut h,&a,request)?["id"],delivery);
@@ -1025,7 +1049,10 @@ mod tests{
                     }
                 }
                 assert!(expected.starts_with(&actual),"Unexpected event sequence: {actual:?}");
-                if actual==expected && state["status"]=="delivered" {break}
+                if actual==expected && state["status"]=="delivered" {
+                    eprintln!("Verified round {round}/{rounds}");
+                    break
+                }
                 ensure!(Instant::now()<deadline,"Round {round}: {} {} events={actual:?}",state["status"],state["reason"]);
                 thread::sleep(Duration::from_millis(80));
             }
@@ -1033,8 +1060,8 @@ mod tests{
         let revoked=call(&mut h,&a,lookup)?;
         assert_eq!(revoked["id"],held["id"]);
         assert_eq!(revoked["reason"],"binding_changed");
-        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE status='delivered'",[],|r|r.get::<_,i64>(0))?,3);
-        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,4);
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE status='delivered'",[],|r|r.get::<_,i64>(0))?,rounds);
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,rounds+1);
         Ok(())
     }
     fn check_message_delivery(name:&str,fresh_target:bool,secretary:bool)->Result<()>{
