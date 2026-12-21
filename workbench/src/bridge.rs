@@ -984,31 +984,57 @@ mod tests{
             thread::sleep(Duration::from_millis(60));
         }
         assert_eq!(call(&mut h,&a,q)?["id"],row["id"]);
+        let log=home.join("sessions").join(key.log.context("Missing synthetic log")?);
+        let mut expected=Vec::new();
+        let mut delivery=row["id"].clone();
+        let mut external="resume-probe".to_owned();
+        for round in 1..=3 {
+            let marker=if round==1 {"Offline secretary check".to_owned()} else {
+                external=format!("followup-{round}");
+                let body=format!("Secretary followup {round}");
+                let request=json!({"op":"message","key":external,"to":to,"body":body});
+                delivery=call(&mut h,&a,request.clone())?["id"].clone();
+                assert_eq!(call(&mut h,&a,request)?["id"],delivery);
+                body
+            };
+            expected.push(marker);
+            expected.push("Offline fixture reply".to_owned());
+            loop {
+                h.pump()?;
+                let state=call(&mut h,&a,json!({"op":"lookup","key":external}))?;
+                assert_eq!(state["id"],delivery);
+                let events=std::fs::read_to_string(&log)?;
+                assert!(!events.contains("Revoked ordinary probe"));
+                let mut actual=Vec::new();
+                for line in events.lines() {
+                    let Ok(event)=serde_json::from_str::<Value>(line) else {continue};
+                    if event["type"]!="event_msg" {continue}
+                    let payload=&event["payload"];
+                    if payload["type"]=="user_message" {
+                        let text=payload["message"].as_str().unwrap_or_default();
+                        if text.contains("Offline secretary check") || text.contains("Secretary followup") {
+                            assert_eq!(actual.len()%2,0,"Duplicate input before reply");
+                            let marker=expected.get(actual.len()).context("Unexpected extra input")?;
+                            assert_eq!(text.matches("Offline secretary check").count()
+                                + text.matches("Secretary followup").count(),1,"Merged inputs");
+                            assert_eq!(text.matches(marker).count(),1);
+                            actual.push(marker.clone());
+                        }
+                    } else if payload["type"]=="agent_message" && line.contains("Offline fixture reply"){
+                        actual.push("Offline fixture reply".to_owned());
+                    }
+                }
+                assert!(expected.starts_with(&actual),"Unexpected event sequence: {actual:?}");
+                if actual==expected && state["status"]=="delivered" {break}
+                ensure!(Instant::now()<deadline,"Round {round}: {} {} events={actual:?}",state["status"],state["reason"]);
+                thread::sleep(Duration::from_millis(80));
+            }
+        }
         let revoked=call(&mut h,&a,lookup)?;
         assert_eq!(revoked["id"],held["id"]);
         assert_eq!(revoked["reason"],"binding_changed");
-        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,2);
-        let log=home.join("sessions").join(key.log.context("Missing synthetic log")?);
-        loop {
-            let events=std::fs::read_to_string(&log)?;
-            assert!(!events.contains("Revoked ordinary probe"));
-            let mut submitted=0;
-            let mut answered=false;
-            for line in events.lines() {
-                let Ok(event)=serde_json::from_str::<Value>(line) else {continue};
-                if event["type"]!="event_msg" {continue}
-                let payload=&event["payload"];
-                if payload["type"]=="user_message" && line.contains("Offline secretary check"){
-                    submitted+=1;
-                }
-                if submitted>0 && payload["type"]=="agent_message" && line.contains("Offline fixture reply"){
-                    answered=true;
-                }
-            }
-            if answered {assert_eq!(submitted,1);break}
-            ensure!(Instant::now()<deadline,"No persisted response after the secretary message");
-            thread::sleep(Duration::from_millis(80));
-        }
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE status='delivered'",[],|r|r.get::<_,i64>(0))?,3);
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,4);
         Ok(())
     }
     fn check_message_delivery(name:&str,fresh_target:bool,secretary:bool)->Result<()>{

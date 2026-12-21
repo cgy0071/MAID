@@ -74,6 +74,8 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 ## 恢复后撤权与秘书投递
 
+2026-12-22，基于 baffe94 将下述单轮验证扩展为连续三轮。运行 `cargo test --locked --manifest-path workbench/Cargo.toml secretary_resumed_codex_offline -- --ignored --nocapture`，Windows 真实 Codex 客户端恢复合成历史，本机模拟模型、测试秘书和宿主，6.95 秒通过。首轮等待输入权释放，随后按历史中持久化的回复自动推进；每轮重复请求使用原键、原投递编号。逐轮解析历史，核对三组输入与回复顺序，无混入其他轮次的标记。账本四条，三条 delivered，撤销的一条仍为 binding_changed，未进入历史。该短时验证不覆盖真实 AGY 或长时间在线服务。
+
 2026-12-22，基于 0e94bee 扩展 `secretary_resumed_codex_offline`，单独运行通过。真实 Codex 恢复合成历史，使用本机模拟服务。普通测试身份跨项目默认不可见，授权后工作流仍拒绝；输入占用时普通消息排队，撤权并释放输入后原键为 binding_changed。随后将发送端设为测试秘书，新消息投递后旧键及原因不变。账本共两条，Codex 历史无撤销消息，新输入仅一次且出现回复。未运行真实 AGY。
 
 ## Windows 提示音
