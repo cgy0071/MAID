@@ -634,7 +634,10 @@
             let parser=entry.session.parser.lock().unwrap();
             if parser.screen().contents().contains("Synthetic history marker")
                 && empty_dispatch_prompt("codex",parser.screen()){break}
-            ensure!(entry.session.alive(),"Isolated Codex exited before resume; check fixture storage and CLI setup");
+            ensure!(entry.session.alive(),
+                "Isolated Codex exited before resume: reason={} home_chars={} state_db={} marker={}",
+                fixture_exit_reason(parser.screen()),home.as_os_str().len(),
+                home.join("state_5.sqlite").is_file(),parser.screen().contents().contains("Synthetic history marker"));
             ensure!(Instant::now()<deadline,"Isolated Codex resume timeout: alive={} activity={} marker={} hint={:?}",
                 entry.session.alive(),activity_label("codex",parser.screen()),
                 parser.screen().contents().contains("Synthetic history marker"),
@@ -645,6 +648,31 @@
         Ok((home,key))
     }
 
+    // Report only a fixed category, never terminal contents, paths or account data.
+    fn fixture_exit_reason(screen:&vt100::Screen)->&'static str {
+        if let Some(reason)=codex_startup_exit_reason(screen){return reason}
+        let text=screen.contents().to_ascii_lowercase();
+        if ["os error 112","disk is full","not enough space on the disk","no space left on device"]
+            .iter().any(|needle|text.contains(needle)) {"disk_full"}
+        else if text.contains("os error 206") {"path_length"}
+        else if text.contains("database is locked") {"database_locked"}
+        else if text.trim().is_empty() {"empty_frame"}
+        else {"unclassified"}
+    }
+    #[test]
+    fn isolated_exit_diagnostics_do_not_echo_terminal_contents(){
+        for (message,expected) in [
+            ("Private example (os error 112)","disk_full"),
+            ("database is locked","database_locked"),
+            ("unrelated private example","unclassified"),
+            ("","empty_frame"),
+            ("app-server-control.sock path must be shorter than SUN_LEN","codex_socket_path")
+        ] {
+            let mut parser=vt100::Parser::new(24,120,0);
+            parser.process(message.as_bytes());
+            assert_eq!(fixture_exit_reason(parser.screen()),expected);
+        }
+    }
     #[cfg(windows)]
     #[test]
     #[ignore = "requires installed Codex and MAID_TEST_NEW_EXE for isolated MCP"]

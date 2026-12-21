@@ -294,6 +294,12 @@ awo_codex_continuous_contract 的三轮首次回执均由真实 Codex CLI 调用
 - rc.20 与 0.12.0 试包各通过 Rust 默认测试 298 项，默认跳过 35 项；各通过解包冒烟 5 项。从 rc.19 分别升级，均恢复 2 个 Codex 绑定，无额外窗口。隔离渠道切换、损坏包拒绝、自定义索引保留、预览版阅读器分屏模拟退出与鼠标恢复通过。
 - 本地试包 SHA-256：rc.20 为 `72da6f412b06a79f58702dbe18783daf8e5efd83d33adc15be80ad11186c1612`；0.12.0 为 `96143860d1e7d7dfbbd41830bd0e335ee04f1121cd39763f33419c08d4fbe4dc`。未发布。
 
+## 2026-12-22 隔离客户端空间预检
+
+Windows 安装 Codex、AGY 和 Cargo 后执行 `D:/anaconda/python.exe -B tools/verify_clients_offline.py D:/MAID-tests`。传入已存在的临时目录；加 `--check` 只检查空间。每轮新建独立目录，保留测试记录，不复用旧身份。4 GiB 为本组四个 Codex 实例的预留策略，不包含其他并发构建。不能由此推算正式安装所需空间。
+
+原失败现场三个未完成恢复的配置均无状态库，只有第一个成功实例生成了约 406 MB 的 codex.exe。D 盘与原路径等长的临时目录通过四项短测；原盘 179 MiB 时预检拒绝运行。存储不足是推断，旧记录没有直接错误码。后续提前退出只输出固定错误分类、路径长度、数据库和历史标记是否存在。Python 3.12.4 在 D 盘通过四项完整测试（87.64 秒，含 20 轮），Rust 默认 305 通过，41 默认忽略。
+
 ## 2026-12-22 开发分支：通知声音筛选
 
 live_preferences_filter_before_priority 覆盖同时审批与结束、单独静音、全局静音及恢复。Rust 默认 303 通过、41 默认忽略；另跑 secretary_channel_snapshot_contract 与 codex_approval_notification_offline 均通过。cue-policy-1222 内部 ZIP SHA-256 568ec41cc961e37f474196675dc50a336a3170d10e97e3fad18e48c59692bbc1，解包冒烟与三轮分屏恢复通过。声音验证使用事件回调，未验证扬声器听感。
