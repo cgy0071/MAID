@@ -98,6 +98,11 @@
         run_awo_contract(true,Some("--lost-ack"))
     }
     #[test]
+    #[ignore = "requires offline AWO scheduler; interrupts three notice acknowledgements"]
+    fn awo_lost_notice_ack_contract() -> Result<()> {
+        run_awo_contract(true,Some("--lost-notice"))
+    }
+    #[test]
     #[ignore = "requires AWO_ROOT and AWO_PYTHON with serve-plans support"]
     fn awo_restart_before_receipt_contract() -> Result<()> {
         run_awo_contract(true,Some("--before-receipt"))
@@ -403,6 +408,10 @@
             return Ok(())
         }
         for notice in [false,true] {
+            if service==Some("--lost-notice"){
+                assert_eq!(h.db()?.query_row("SELECT count(*) FROM bridge WHERE notice=?",
+                    [notice],|r|r.get::<_,i64>(0))?,3);
+            }
             let n:i64=h.db()?.query_row("SELECT count(*) FROM bridge JOIN tasks ON delivery=task_id WHERE notice=? AND status='done'",[notice],|r|r.get(0))?;
             assert_eq!(n,(if plan {3} else {2}) - i64::from(notice));
         }

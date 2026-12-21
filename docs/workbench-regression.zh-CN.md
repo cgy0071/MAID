@@ -1,5 +1,11 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 无人值守：审核提醒确认丢失
+
+开发分支新增 `awo_lost_notice_ack_contract`。首图、返工及图注各首次 notify 完成宿主处理后，丢弃确认并终止当前 serve-plans 子进程。重开同一隔离账本，逐轮核对原任务和事件，确认无重复派发。最终宿主仅有三笔任务、三笔提醒，两笔提醒完成，另一笔在审核后以 already_reviewed 撤回。原图保留，图注依赖已验收的修正版。真实 AWO 调度进程、Rust 测试宿主、模拟终端确认；未向真实项目发消息。
+
+Python 3.12.4、AWO 快照 333f6dc7aff4981be0f70e4b332adafb1f5748dfd2374c2301c5bbbdabe8b6c3，verify_awo_offline.py 十项通过（46.60 秒）。此前的九项记录不包含该用例。
+
 ## Claude 普通消息与工作流分离
 
 2026-12-22 Windows Claude Code 2.1.348.0：运行 `cargo test --locked --manifest-path workbench/Cargo.toml claude_trust_offline -- --ignored`。隔离空项目、临时配置、无效回环端点，不批准信任、不提交输入。首测识别信任页但查询返回 awaiting_grant；修正优先级后 120×36、84×24、160×48 均拒绝接收授权，原消息保持 queued，查询返回 project_trust。未验证登录后模型回复。
@@ -344,7 +350,7 @@ Python 3.12.4 和 3.10.11 各通过 test_secretary_channel.py 40 项，Rust 的 
 
 ## 2026-12-22 AWO 离线快照复测
 
-在带 Cargo 和本地 Codex 的 Windows 环境运行 `D:/anaconda/python.exe -B tools/verify_awo_offline.py E:/github/agent-workflow-orchestrator`。使用可信 AWO 源目录。脚本复制 scripts 顶层 Python 文件、两份示例计划和 docs/maid-isolated-svg.json 到临时目录，逐名核对九项契约。独立运行记录保留在打印的临时路径，不提交。指纹包含本地未提交脚本，不等同于 Git 提交号。
+在带 Cargo 和本地 Codex 的 Windows 环境运行 `D:/anaconda/python.exe -B tools/verify_awo_offline.py E:/github/agent-workflow-orchestrator`。使用可信 AWO 源目录。脚本复制 scripts 顶层 Python 文件、两份示例计划和 docs/maid-isolated-svg.json 到临时目录，逐名核对 CONTRACTS 中的契约。独立运行记录保留在打印的临时路径，不提交。指纹包含本地未提交脚本，不等同于 Git 提交号。
 
 Python 3.12.4，快照 SHA-256 333f6dc7aff4981be0f70e4b332adafb1f5748dfd2374c2301c5bbbdabe8b6c3，9/9 通过（46.47 秒）。本地 CI 固定版本副本 f05e953 缺少计划和桥接文件，预检拒绝启动。此项不证明线上模型或远端 CI 通过。
 

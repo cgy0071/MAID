@@ -12,7 +12,9 @@ plan = Path(sys.argv[3]) if len(sys.argv) >= 4 else None
 restart_codex = sys.argv[4:] == ["--codex-restart"]
 real_draw = restart_codex or sys.argv[4:] in (["--codex"], ["--worker-codex"])
 worker_model = "gpt-5.4" if real_draw else "gpt-test"
-continuous = restart_codex or sys.argv[4:] in (["--continuous"], ["--codex"])
+lost_notice = sys.argv[4:] == ["--lost-notice"]
+interrupted = set()
+continuous = lost_notice or restart_codex or sys.argv[4:] in (["--continuous"], ["--codex"])
 scheduler = continuous or sys.argv[4:] == ["--scheduler"]
 lost_ack = sys.argv[4:] == ["--lost-ack"]
 before_receipt = sys.argv[4:] == ["--before-receipt"]
@@ -83,6 +85,10 @@ def summary(task):
                           events=host.events, lookup=host.lookup)
 
 
+class NoticeAckLost(Exception):
+    pass
+
+
 def live_snapshots():
     # Closing this generator terminates and waits for this scheduler only.
     mode = "--worker-codex" if real_draw else "--worker"
@@ -98,7 +104,14 @@ def live_snapshots():
                 if "op" not in request:
                     yield request
                     continue
-                result = host.call(request.pop("op"), **request)
+                op = request.pop("op")
+                result = host.call(op, **request)
+                if lost_notice and op == "notify" and request["event"] not in interrupted:
+                    # The host committed this reminder, but serve-plans has not
+                    # seen the response. The finally block kills only this worker.
+                    assert result["status"] == "queued" and len(interrupted) < 3
+                    interrupted.add(request["event"])
+                    raise NoticeAckLost
                 print(json.dumps(result), file=child.stdin, flush=True)
             raise AssertionError("scheduler stopped before the plan drained")
         finally:
@@ -112,8 +125,18 @@ if continuous:
 
 
 def advance():
+    global snapshots
     if continuous:
-        return next(snapshots)[name]
+        try:
+            return next(snapshots)[name]
+        except NoticeAckLost:
+            before = host.notices.copy()
+            snapshots = live_snapshots()
+            atexit.register(snapshots.close)
+            recovered = next(snapshots)[name]
+            assert host.notices == before
+            assert host.enqueues == len(interrupted)
+            return recovered
     if scheduler:
         return cli("serve-plans", "--once")[name]
     return cli("plan-step", name)
@@ -366,7 +389,9 @@ if plan:
     assert final["manifest"]["nodes"]["figure"]["task"] == task
     assert final["manifest"]["nodes"]["caption"]["task"] == caption["task"]
     assert len(host.packets) == 3
-    if restart_codex:
+    if lost_notice:
+        assert interrupted == set(host.notices.values())
+    if restart_codex or lost_notice:
         assert host.enqueues == 3
         assert host.dismissed == {task}
         assert len(host.notices) == len(set(host.notices.values())) == 3
