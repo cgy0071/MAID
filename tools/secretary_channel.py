@@ -1,5 +1,8 @@
 """Offline work-account inbox. No platform login, model, shell or outbound transport."""
 import sqlite3
+import stat
+from datetime import datetime, timezone
+from pathlib import Path, PureWindowsPath
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -37,6 +40,9 @@ def open_store(path):
         CREATE TABLE IF NOT EXISTS context_heads (
             binding TEXT PRIMARY KEY REFERENCES bindings,
             request TEXT NOT NULL REFERENCES inbox(request));
+        CREATE TABLE IF NOT EXISTS file_catalog (
+            binding TEXT REFERENCES bindings, project TEXT, name TEXT, size INTEGER, modified TEXT,
+            PRIMARY KEY(binding,project,name));
     """)
     return db
 
@@ -47,13 +53,46 @@ def check_peer(peer):
         raise PermissionError("Expected verified private work chat")
 
 
-def bind(db, peer, projects):
+def file_metadata(root, name):
+    """Snapshot only explicitly designated deliverables during local setup."""
+    base = Path(root)
+    if (not base.is_absolute() or base.as_posix().startswith("//")
+            or type(name) is not str or not name.isprintable()):
+        raise ValueError("Expected a local root and printable relative name")
+    parts = name.split("/")
+    if (len(name) > 180 or "\\" in name or ":" in name or PureWindowsPath(name).drive
+            or any(not p or p.startswith(".") or p != p.strip(" .") or PureWindowsPath(p).is_reserved()
+                   or p.casefold().split(".")[0] in {"runtime", "maid-data", "native-workbench-state",
+                                                     "credentials", "secrets", "private", "passwords",
+                                                     "id_rsa", "id_ed25519", "tokens"} for p in parts)
+            or Path(name).suffix.lower() not in {".pdf", ".md", ".png", ".svg", ".docx"}):
+        raise ValueError("Expected a public deliverable name")
+    path = base
+    for part in ["", *parts]:
+        path = path / part
+        info = path.lstat()
+        if (stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0)
+                & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError("Linked deliverables are not allowed")
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or not path.resolve(strict=True).is_relative_to(base.resolve(strict=True))):
+        raise ValueError("Expected a regular file under the approved root")
+    return name, info.st_size, datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(timespec="seconds")
+
+
+def bind(db, peer, projects, *, catalogs=None):
     """Local owner operation. Changing the project allowlist requires a new binding."""
     check_peer(peer)
     binding = uuid4().hex
+    entries = []
+    for project, (root, names) in (catalogs or {}).items():
+        if project not in projects or not isinstance(names, (tuple, list)) or not 1 <= len(names) <= 5:
+            raise ValueError("Expected up to five explicit project files")
+        entries.extend((binding, project, *file_metadata(root, name)) for name in names)
     with db:
         db.execute("INSERT INTO bindings VALUES(?,?,?,?,?,1)",
                    (binding, peer.channel, peer.account, peer.sender, peer.chat))
+        db.executemany("INSERT INTO file_catalog VALUES(?,?,?,?,?)", entries)
         for project, windows in projects.items():
             if not isinstance(windows, (list, tuple)) or not windows or not project:
                 raise ValueError("Expected explicit project and window IDs")
@@ -125,8 +164,8 @@ def receive_event(db, peer, event, snapshot):
     if (channel, chat) != (peer.channel, peer.chat):
         raise PermissionError("Channel mismatch")
     command, _, project = text.partition(" ")
-    if command not in ("status", "tasks") or not project or any(c.isspace() for c in project):
-        raise ValueError("Expected status PROJECT_ID or tasks PROJECT_ID")
+    if command not in ("status", "tasks", "files") or not project or any(c.isspace() for c in project):
+        raise ValueError("Expected status, tasks or files followed by PROJECT_ID")
     key = channel, binding, chat, event_id
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -142,7 +181,14 @@ def receive_event(db, peer, event, snapshot):
         if len(rows) != len(windows) or {w["progress"]["window"] for w in rows} != windows:
             raise ValueError("Window identity missing or ambiguous")
         # Never include prompts, handoffs, paths, model output or arbitrary status text.
-        if command == "tasks":
+        if command == "files":
+            files = db.execute("""SELECT name,size,modified FROM file_catalog
+                WHERE binding=? AND project=? ORDER BY modified DESC,name""", (binding, project)).fetchall()
+            if not files:
+                raise PermissionError("No approved file catalog")
+            body = f"{project}: registered snapshot (mtime UTC, review unknown)\n" + "\n".join(
+                f"{name} | {size} B | {modified}" for name, size, modified in files)
+        elif command == "tasks":
             body = recent_tasks(project, rows)
         else:
             body = status_summary(project, rows)

@@ -145,6 +145,42 @@ class Contract(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.receive()
 
+    def test_catalog_requires_separate_local_registration(self):
+        self.event["text"] = "files p"
+        with self.assertRaises(PermissionError):
+            self.receive()
+        root = self.path.parent / "output"
+        root.mkdir()
+        doc = root / "Fig 5.svg"
+        doc.write_bytes(b"private")
+        for bad in ("../outside.md", "D:/x.md", "runtime/foo.md", ".env",
+                    "foo.md:stream.md", "x\\y.md", "result.sqlite", "bad\nfile.md",
+                    "CON.md", "Credentials.md", "tokens.backup.md"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                sc.file_metadata(root, bad)
+        linked = root / "linked.md"
+        linked.hardlink_to(doc)
+        with self.assertRaises(ValueError):
+            sc.file_metadata(root, linked.name)
+        linked.unlink()
+        for platform in ("qq", "weixin"):
+            peer = replace(self.peer, channel=platform, chat="owner")
+            binding = sc.bind(self.db, peer, {"p": ["w1"]}, catalogs={"p": (root, [doc.name])})
+            chat = WorkChat(peer, binding)
+            raw = (dict(scope="c2c", senderId="owner", peerId="owner", messageId="1", text="files p")
+                   if platform == "qq" else dict(message_type=1, from_user_id="owner", message_id="1",
+                   context_token="mock", item_list=[dict(type=1, text_item=dict(text="files p"))]))
+            request = chat.ingest(self.db, raw, self.snapshot)
+            sent = []
+            chat.deliver(self.db, request, lambda p: sent.append(p) or "not_submitted", now=0)
+            payload = json.dumps(sent)
+            self.assertIn("Fig 5.svg | 7 B", payload)
+            self.assertNotIn("private", payload)
+            self.assertNotIn(root.parent.name, payload)
+            sc.revoke(self.db, binding)
+            with self.assertRaises(PermissionError):
+                chat.deliver(self.db, request, self.fail, now=4)
+
     def test_activity_is_filtered_and_independent_of_delivery(self):
         rows = [dict(secretary=False, alive=i != 4, activity=label, queued=0, sent=int(i == 1),
                      progress=dict(window=str(i))) for i, label in enumerate(
