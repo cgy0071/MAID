@@ -505,7 +505,7 @@ fn agy_cancel_footer_overrides_empty_editor_until_idle(){
 }
 
 pub(crate) fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
-    let rows=visible_prompt_lines(screen,20);
+    let rows=prompt_rows(kind,screen);
     match prompt_hint(kind,&rows) {
         Some("codex_occupied")=>return "Occupied",
         Some("approval_prompt")=>return "Approval",
@@ -513,7 +513,8 @@ pub(crate) fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
         Some(_)=>return "Needs input",
         None=>{}
     }
-    if let Some(activity)=crate::adapters::activity(kind,&rows){return activity}
+    let rows=&rows[rows.len().saturating_sub(20)..];
+    if let Some(activity)=crate::adapters::activity(kind,rows){return activity}
     if rows.iter().rev().take(8).any(|s|s.to_ascii_lowercase().contains("esc to interrupt")) {return "Working"}
     if rows.iter().rev().take(5).any(|s|idle_composer(kind,s)) {return "Idle"}
     "Unknown"
@@ -558,9 +559,12 @@ fn activity_has_conservative_defaults(){
     p.process(b"\r\nWorking (esc to interrupt)");
     assert_eq!(activity_label("codex",p.screen()),"Working");
 }
-fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
+fn prompt_rows(kind: &str, screen: &vt100::Screen) -> Vec<String> {
     let limit = if kind == "agy" { usize::MAX } else { 20 };
-    prompt_hint(kind, &visible_prompt_lines(screen, limit))
+    visible_prompt_lines(screen, limit)
+}
+fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {
+    prompt_hint(kind, &prompt_rows(kind,screen))
 }
 
 fn grant_blocker(kind:&str,screen:&vt100::Screen)->Option<&'static str>{
@@ -704,9 +708,11 @@ fn agy_first_run_decisions_hold_delivery_even_above_the_recent_tail() {
         let mut parser = vt100::Parser::new(32, 64, 0);
         parser.process(format!("{frame}\r\n{tail}").as_bytes());
         assert_eq!(target_hint("agy", parser.screen()), Some(hint));
+        assert_eq!(activity_label("agy", parser.screen()), "Needs input");
         assert!(client_blocks_submission("agy", parser.screen()));
         parser.process(b"> Auto mode: edits & safe commands auto-approved\r\n? for shortcuts");
         assert_eq!(target_hint("agy", parser.screen()), None);
+        assert_eq!(activity_label("agy", parser.screen()), "Idle");
         assert!(empty_dispatch_prompt("agy", parser.screen()));
     }
 }
@@ -2238,6 +2244,42 @@ mod pipe{
 }
 #[cfg(all(test,windows))]
 mod tests {
+ #[test]
+ #[ignore="requires installed AGY; clean temporary profile, no input"]
+ fn agy_clean_startup_gate() -> Result<()> {
+    let base=std::env::temp_dir().join(format!("maid-agy-onboarding-{}",crate::test_run_id()));
+    std::fs::create_dir(&base)?;
+    let project=base.join("project");
+    let profile=base.join("profile");
+    std::fs::create_dir(&project)?;
+    std::fs::create_dir(&profile)?;
+    let home=profile.to_str().context("Invalid profile path")?;
+    let s=Session::spawn_with_args(&project,"agy",36,120,Some(true),
+        &[("USERPROFILE",home),("HOME",home),("APPDATA",home),("LOCALAPPDATA",home),
+          ("GEMINI_CLI_HOME",home),("XDG_CONFIG_HOME",home),("XDG_DATA_HOME",home),
+          ("HTTPS_PROXY","http://127.0.0.1:1"),("HTTP_PROXY","http://127.0.0.1:1")],
+        &["--sandbox"])?;
+    for (rows,cols) in [(36,120),(24,84),(48,160)] {
+        s.resize(rows,cols)?;
+        let until=Instant::now()+Duration::from_secs(12);
+        loop {
+            thread::sleep(Duration::from_millis(400));
+            let p=s.parser.lock().unwrap();
+            let screen=p.screen();
+            let hint=target_hint("agy",screen);
+            if matches!(hint,Some("agy_theme_setup"|"agy_data_consent"|"project_trust"|"agy_eligibility_failed")) {
+                ensure!(client_blocks_submission("agy",screen) && !empty_dispatch_prompt("agy",screen),
+                    "AGY startup permitted dispatch");
+                eprintln!("{cols}x{rows}: {hint:?} activity={}",activity_label("agy",screen));
+                assert_eq!(activity_label("agy",screen),
+                    if hint==Some("agy_eligibility_failed") {"Error"} else {"Needs input"});
+                break
+            }
+            ensure!(s.alive() && Instant::now()<until,"AGY gate not observed: {cols}x{rows} {hint:?} alive={} activity={}",s.alive(),activity_label("agy",screen));
+        }
+    }
+    Ok(())
+ }
  #[test]
  #[ignore="read-only post-upgrade audit; requires explicit index, role snapshot and expected live count"]
  fn restored_host_has_distinct_bindings_and_preserved_roles() -> Result<()> {

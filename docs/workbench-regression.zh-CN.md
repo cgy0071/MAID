@@ -74,6 +74,10 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 ## 恢复后撤权与秘书投递
 
+### AGY 首次启动的状态和投递拦截
+
+2026-12-22，基于 8fbfd6d。在独立测试进程中清除 MAID、AWO、AGY、Google、Gemini、Antigravity、Cloud SDK 相关环境变量，TEMP 和 TMP 指向 E 盘新建隔离目录，运行 `cargo test --locked --manifest-path workbench/Cargo.toml agy_clean_startup_gate -- --ignored --nocapture`。真实 agy.exe 使用临时用户目录和空项目，未输入任何按键。主题选择页原来仅 84×24 显示 Needs input，120×36 和 160×48 均为 Unknown。统一提示识别后，三种尺寸均为 Needs input 且不能投递。默认回归 291 通过，32 默认跳过；合成主题及同意页消失后均恢复 Idle。未实测同意条款、登录后中文输入或工作流投递。前述 rc.20 试包不含此修复。
+
 2026-12-22 新增 `cargo test --locked --manifest-path workbench/Cargo.toml secretary_codex_soak_offline -- --ignored --nocapture`。每轮间隔三秒，期间继续处理队列。首次 20/20 用时 87.43 秒，但并发三轮测试未进入空闲，调整合成会话编号后仍发生启动退出。C 盘当时仅剩约 454 MiB，未确认因果。将 TEMP 和 TMP 指向 E 盘独立目录后，使用按进程和序号分配的合成 ID，并发执行三轮和二十轮分别用时 7.32 和 87.83 秒，均通过。二十轮核对 20 条 delivered、1 条撤权未投递及有序输入和回复。Rust 默认 291 通过、31 默认跳过；另测 rc.19 至 rc.20 绑定 2/2。真实 Codex、模拟秘书及本机模型服务，不代表跨小时或 AGY 联调结果。
 
 2026-12-22，基于 baffe94 将下述单轮验证扩展为连续三轮。运行 `cargo test --locked --manifest-path workbench/Cargo.toml secretary_resumed_codex_offline -- --ignored --nocapture`，Windows 真实 Codex 客户端恢复合成历史，本机模拟模型、测试秘书和宿主，6.95 秒通过。首轮等待输入权释放，随后按历史中持久化的回复自动推进；每轮重复请求使用原键、原投递编号。逐轮解析历史，核对三组输入与回复顺序，无混入其他轮次的标记。账本四条，三条 delivered，撤销的一条仍为 binding_changed，未进入历史。该短时验证不覆盖真实 AGY 或长时间在线服务。
