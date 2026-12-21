@@ -1692,20 +1692,30 @@ wire_api = "responses"
         wait_screen(codex_checkpoint_prompt).context("after interrupt")?;
         let live=old_writer.list()?;
         ensure!(live.len()==1 && live[0].alive && live[0].kind=="codex","Unexpected shell");
-        old_writer.input(&row.id,&[3])?;
-        wait_screen(|s|s.contents().to_lowercase().contains("again to exit") || s.contents().contains("MAID local shell ready")).context("after exit")?;
-        if old_writer.list()?[0].kind=="codex" {old_writer.input(&row.id,&[3])?;}
-        let deadline=Instant::now()+Duration::from_secs(10);
-        loop {
+        // Repeat after resume: the restored client must retain its binding too.
+        for cycle in 0..2 {
+            if cycle>0 {old_writer.acquire(&row.id)?;}
+            old_writer.input(&row.id,&[3])?;
+            wait_screen(|s|s.contents().to_lowercase().contains("again to exit") || s.contents().contains("MAID local shell ready")).context("after exit")?;
+            if old_writer.list()?[0].kind=="codex" {old_writer.input(&row.id,&[3])?;}
+            let deadline=Instant::now()+Duration::from_secs(10);
+            loop {
+                let windows=old_writer.list()?;
+                if windows[0].kind=="recovery-resume-codex" {
+                    assert!(!windows[0].starts_new);
+                    break
+                }
+                ensure!(Instant::now()<deadline,"No recovery shell: {}",windows[0].kind);
+                thread::sleep(Duration::from_millis(50));
+            }
+            old_writer.restart_client(&row.id)?;
+            wait_screen(|s|codex_checkpoint_prompt(s) && s.contents().contains("Offline fixture reply"))?;
+            assert_eq!(old_writer.resume(&project,&key,30,100)?.id,row.id);
+            assert_eq!(crate::ledger::snapshot(&roles,&row.id)?,fields);
             let windows=old_writer.list()?;
-            if windows[0].kind=="recovery-resume-codex" {break}
-            ensure!(Instant::now()<deadline,"No recovery shell: {}",windows[0].kind);
-            thread::sleep(Duration::from_millis(50));
+            ensure!(windows.len()==1 && windows[0].id==row.id && windows[0].alive
+                && windows[0].kind=="codex","Unexpected client after recovery {cycle}");
         }
-        old_writer.restart_client(&row.id)?;
-        wait_screen(|s|codex_checkpoint_prompt(s) && s.contents().contains("Offline fixture reply"))?;
-        assert_eq!(old_writer.resume(&project,&key,30,100)?.id,row.id);
-        assert_eq!(crate::ledger::snapshot(&roles,&row.id)?,fields);
         old_writer.close(&row.id)?;
         let blank=old_writer.create(&project,"codex",false,30,100)?;
         crate::ledger::edit_fields(&roles,&blank.id,&Default::default(),&fields)?;

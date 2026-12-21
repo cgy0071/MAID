@@ -1,5 +1,9 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 Codex 连续两次退出恢复
+
+Windows 隔离测试宿主，使用已安装 Codex 和本机回环模型。运行 `cargo test --locked --manifest-path workbench/Cargo.toml installed_codex_interrupt_restarts_same_chat -- --ignored --nocapture` 通过。工作中 Ctrl+C 中断请求，仍在原客户端；空闲退出并恢复，再从恢复后的客户端退出并恢复。两轮均核对历史绑定、原回复、唯一活动窗口 ID、角色、任务与交接。另测空白客户端不继承上个对话，启动阶段中断本次返回恢复 Shell。此项走宿主接口，鼠标点击另见 ConPTY 测试。
+
 ## 2026-12-22 退出恢复双包复验（345de0c）
 
 Windows x64，Python 3.12.4（D:/anaconda/python.exe）。两包均通过路径扫描、SHA-256 校验、解包冒烟 5/5 和 ConPTY 分屏刷新、自行退出、Ctrl+C、鼠标 New chat。rc.19 分别升级到两包，各恢复两个 Codex 原绑定，额外窗口为零，MCP 上下文检查通过。双向切换保留输入权和草稿；隔离安装拒绝损坏包并保留自定义索引。Codex 离线完成和审批提醒专项通过，未验证扬声器。仅本地候选。
