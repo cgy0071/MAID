@@ -7,6 +7,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Check installer guidance for pending host upgrades
         shell: powershell
         run: .\tools\test_installer_host.ps1
@@ -30,12 +33,14 @@ jobs:
             }
           }
       - run: python tools/package_windows.py
+      - name: Install Windows console test dependencies
+        run: python -m pip install --only-binary=:all: pywinpty==2.0.15 psutil==6.1.1
       - name: Verify the extracted portable executable
         shell: pwsh
         run: |
           $archives = @(Get-ChildItem dist/*.zip)
           if ($archives.Count -ne 1) { throw 'Expected one portable archive' }
-          python -B tools/verify_windows_package.py $archives[0].FullName
+          python -B tools/verify_windows_package.py --reader-exit $archives[0].FullName
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64

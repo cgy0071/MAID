@@ -1,5 +1,11 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 Windows ZIP 上传前的分屏回归
+
+Windows CI 使用 Python 3.12、pywinpty 2.0.15、psutil 6.1.1 和 rustc。执行 `python -B tools/verify_windows_package.py --reader-exit dist/MAID-<版本>-windows-x64.zip`，常规五项冒烟通过后，再用解包程序与临时编译的模拟客户端验证文档行号、分屏自动刷新、退出及鼠标新建对话。任一失败则停止上传。未指定参数时仍可只用标准库执行原有验证。
+
+本机 D:/anaconda/python.exe 3.12.4 通过独立目录加载上述两项二进制依赖，rc.20 和 0.12.0 候选均通过。未运行 GitHub 托管作业。
+
 ## 2026-12-22 AWO 三轮回执前分别重启
 
 Windows、D:/anaconda/python.exe 3.12.4、本地 AWO 工作树与 examples/maid-m03-1217.json，`awo_codex_scheduler_restart_contract` 通过（45.66 秒）。隔离恢复的 Codex 使用回环模型。首图、返工和图注分别等 Codex 历史写入完整任务包后、提供回执前终止并重建 serve-plans。每次重新查询原键和原投递 ID，累计入队严格为 1、2、3 次。两轮图稿审核前图注保持等待；图注依赖已验收的返工任务，原图不变，最终计划 complete。产物与审核由测试脚本模拟，未重启生产宿主，未验证在线 AGY。

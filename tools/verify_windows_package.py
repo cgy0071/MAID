@@ -6,6 +6,7 @@ import posixpath
 import re
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import zipfile
 from urllib.parse import unquote, urlsplit
@@ -33,7 +34,7 @@ def verify_documents(package):
                 raise ValueError(f"Broken portable link in {name}: {link}")
 
 
-def verify(archive):
+def verify(archive, *, reader_exit=False):
     archive = archive.resolve()
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     if archive.with_suffix(".sha256").read_text("ascii").strip() != f"{digest}  {archive.name}":
@@ -64,10 +65,17 @@ def verify(archive):
             except subprocess.CalledProcessError as error:
                 detail = error.stderr.decode("utf-8", "replace").strip()
                 raise SystemExit(f"{probe} smoke failed ({error.returncode}): {detail}") from None
+        if reader_exit:
+            probe = Path(__file__).resolve().with_name("check_reader_exit.py")
+            subprocess.run([sys.executable, "-B", "-X", "utf8", probe, exe],
+                           cwd=root, env=env, check=True, timeout=180)
     print(f"Verified {archive.name} {digest}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("archive", type=Path)
-    verify(parser.parse_args().archive)
+    parser.add_argument("--reader-exit", action="store_true",
+                        help="Exercise ConPTY reader and exit recovery (rustc, pywinpty, psutil)")
+    args = parser.parse_args()
+    verify(args.archive, reader_exit=args.reader_exit)
