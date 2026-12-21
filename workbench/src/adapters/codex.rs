@@ -42,3 +42,11 @@ fn approval(rows: &[String]) -> bool {
                 .all(|prefix| choices.any(|row| row.starts_with(prefix)))
         })
 }
+
+pub(super) fn ready(lines: &[String]) -> bool {
+    super::latest_composer_empty("codex", lines)
+        && !lines.iter().any(|line| {
+            let line = line.to_ascii_lowercase();
+            line.contains("esc to interrupt") || line.contains("working (")
+        })
+}

@@ -105,3 +105,18 @@ fn agy_quotes_keep_paste_boundaries() {
         "\x1b[200~\x1b[0;0;8220;1;0;1_\u{4e2d}\x1b[0;0;8221;1;0;1_\x1b[201~".as_bytes());
     assert_eq!(&*windows_input(b"\x1b[A"), b"\x1b[A");
 }
+
+pub(super) fn ready(lines: &[String]) -> bool {
+    let recent = &lines[lines.len().saturating_sub(20)..];
+    let Some(index) = recent.iter().rposition(|row| row.trim_start().starts_with('>')) else { return false; };
+    activity(recent)!=Some("Working") && idle(&recent[index])
+        && recent[index + 1..].iter().all(|row| {
+            let row = row.trim();
+            row.starts_with("? for shortcuts") || row.starts_with("auto \u{00b7}")
+                || row.starts_with("plan \u{00b7}") || row.starts_with("accept edits \u{00b7}")
+        })
+        && !recent.iter().any(|line| {
+            let line = line.trim().to_ascii_lowercase();
+            line.starts_with("working (") || line.contains("esc to interrupt")
+        })
+}

@@ -164,7 +164,25 @@ pub fn launch(kind: &str) -> Launch {
     find(kind).map(|a|a.launch).unwrap_or_default()
 }
 
+#[derive(Clone, Copy)]
+pub enum DispatchEditor {
+    Shell,
+    Text(fn(&str) -> bool),
+    Rows(fn(&[String]) -> bool),
+}
+
+pub fn dispatch_editor(kind: &str) -> Option<DispatchEditor> {
+    if kind == "shell" && !cfg!(windows) { return None; }
+    find(kind)?.editor
+}
+
+pub fn automatic_delivery(kind: &str) -> bool {
+    find(kind).is_some_and(|a| a.automatic && a.editor.is_some())
+}
+
 pub struct Adapter {
+    editor: Option<DispatchEditor>,
+    automatic: bool,
     idle: Option<(char, fn(&str) -> bool)>,
     windows_input: Option<InputEncoder>,
     prompt_limit: Option<usize>,
@@ -180,9 +198,11 @@ pub struct Adapter {
 }
 
 macro_rules! adapters {
-    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)?)),+ $(,)?) => {
+    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
         pub const CLIENTS: &[&str] = &[$($kind),+];
         const ALL: &[Adapter] = &[$(Adapter {
+            editor: adapters!(@probe $($editor)?),
+            automatic: adapters!(@auto $($auto)?),
             idle: adapters!(@probe $($idle)?),
             windows_input: adapters!(@probe $($input)?),
             prompt_limit: adapters!(@probe $($limit)?),
@@ -192,6 +212,8 @@ macro_rules! adapters {
             blocker: adapters!(@probe $($probe)?), kind: $kind, package: $package, resume: $resume, followup: $followup,
         }),+];
     };
+    (@auto) => { false };
+    (@auto $value:literal) => { $value };
     (@launch) => { Launch::Plain };
     (@launch $launch:ident) => { Launch::$launch };
     (@probe) => { None };
@@ -199,11 +221,11 @@ macro_rules! adapters {
 }
 
 adapters! {
-    ("shell", None, None, cfg!(windows), None),
-    ("codex", None, Some(Resume::Id("resume")), true, Managed, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle)),
+    ("shell", None, None, cfg!(windows), None, editor=DispatchEditor::Shell),
+    ("codex", None, Some(Resume::Id("resume")), true, Managed, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle), editor=DispatchEditor::Rows(codex::ready), automatic=true),
     ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, launch=ClaudeConfig, blocker=claude::blocker),
-    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=('>',agy::idle), windows_input=agy::windows_input, prompt_limit=usize::MAX),
-    ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, launch=DshPatch, blocker=dsh::blocker),
+    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=('>',agy::idle), windows_input=agy::windows_input, prompt_limit=usize::MAX, editor=DispatchEditor::Rows(agy::ready), automatic=true),
+    ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, launch=DshPatch, blocker=dsh::blocker, editor=DispatchEditor::Text(dsh::dsh_editor_visible)),
     ("grok", None, Some(Resume::Id("--resume")), false, Managed, exit=exit::GROK, blocker=grok::blocker, activity=grok::activity),
     ("opencode", None, None, false, None),
     ("pi", None, Some(Resume::PiLog("--session")), false, ManualResume, launch=PiExtension, blocker=pi::blocker),
@@ -225,6 +247,12 @@ pub fn find(kind: &str) -> Option<&'static Adapter> {
 fn input_and_prompt_capabilities_are_opt_in() {
     let paste = "\x1b[200~\u{2018}text\u{2019}\x1b[201~".as_bytes();
     for kind in CLIENTS.iter().copied().chain(["unknown"]) {
+        assert_eq!(automatic_delivery(kind), matches!(kind, "codex" | "agy"));
+        assert_eq!(dispatch_editor(kind).is_some(),
+            matches!(kind, "codex" | "agy" | "dsh") || (cfg!(windows) && kind == "shell"));
+        if find(kind).is_some_and(|a| a.followup) {
+            assert!(dispatch_editor(kind).is_some(), "Unverified follow-up editor: {kind}");
+        }
         assert_eq!(input_encoder(kind, false)(paste).as_ref(), paste);
         let encode = input_encoder(kind, true);
         assert_eq!(encode(b"\xff\x1b[A").as_ref(), b"\xff\x1b[A");

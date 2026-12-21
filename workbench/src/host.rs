@@ -31,7 +31,7 @@ pub enum Policy { #[default] Automatic, Idle, Manual, Disabled }
 
 impl Policy {
     pub fn automatic(self, kind:&str)->bool {
-        matches!(self,Self::Automatic|Self::Idle) && matches!(kind,"codex"|"agy")
+        matches!(self,Self::Automatic|Self::Idle) && crate::adapters::automatic_delivery(kind)
     }
 }
 
@@ -320,34 +320,14 @@ impl ReceiveGrant {
 
 // A receipt or a released input lease does not prove the editor is ready.
 fn empty_dispatch_prompt(kind: &str, screen: &vt100::Screen) -> bool {
-    match kind {
-        "dsh" => dsh_editor_visible(&screen.contents()),
-        "codex" => {
-            let lines = visible_prompt_lines(screen, 20);
-            crate::adapters::latest_composer_empty(kind, &lines)
-                && !lines.iter().any(|line| {
-                    let line = line.to_ascii_lowercase();
-                    line.contains("esc to interrupt") || line.contains("working (")
-                })
-                && prompt_hint(kind, &lines).is_none()
+    use crate::adapters::{dispatch_editor, DispatchEditor};
+    match dispatch_editor(kind) {
+        Some(DispatchEditor::Rows(ready)) => {
+            let lines = prompt_rows(kind, screen);
+            ready(&lines) && prompt_hint(kind, &lines).is_none()
         }
-        "agy" => {
-            let lines = visible_prompt_lines(screen, usize::MAX);
-            let recent = &lines[lines.len().saturating_sub(20)..];
-            let Some(index) = recent.iter().rposition(|row| row.trim_start().starts_with('>')) else { return false; };
-            crate::adapters::activity(kind,recent)!=Some("Working") && idle_composer(kind, &recent[index])
-                && recent[index + 1..].iter().all(|row| {
-                    let row = row.trim();
-                    row.starts_with("? for shortcuts") || row.starts_with("auto \u{00b7}")
-                        || row.starts_with("plan \u{00b7}") || row.starts_with("accept edits \u{00b7}")
-                })
-                && !recent.iter().any(|line| {
-                    let line = line.trim().to_ascii_lowercase();
-                    line.starts_with("working (") || line.contains("esc to interrupt")
-                })
-                && prompt_hint(kind, &lines).is_none()
-        }
-        "shell" if cfg!(windows) => {
+        Some(DispatchEditor::Text(ready)) => ready(&screen.contents()),
+        Some(DispatchEditor::Shell) if cfg!(windows) => {
             let (row, col) = screen.cursor_position();
             let (_, cols) = screen.size();
             let Some(last) = screen.rows(0, cols).nth(usize::from(row)) else { return false; };
@@ -370,31 +350,7 @@ pub fn supports_followup(kind: &str) -> bool {
 }
 
 fn needs_empty_dispatch_prompt(kind: &str) -> bool {
-    kind == "agy" || supports_followup(kind)
-}
-
-// DSH can print a launcher notice well before its interactive editor exists.
-// An explicit Ready is still required; this predicate can only delay delivery.
-fn dsh_editor_visible(screen:&str)->bool{
-    // Inspect the last editor, including continuation rows. A transcript can
-    // still contain an earlier empty prompt above the current draft.
-    let mut below=Vec::new();
-    for line in screen.lines().rev(){
-        let row=line.trim();
-        for (edge,end) in [('│','│'),('┃','┃'),('⌸','⛶')] {
-            let Some(value)=row.strip_prefix(edge).and_then(|s|s.strip_suffix(end))
-                .and_then(|s|s.trim().strip_prefix('❯')) else{continue};
-            if !matches!(value.trim(),""|"说点什么，或输入 / 看命令…"|"Say something, or type / for commands…"){return false}
-            for &next in below.iter().rev(){
-                let next:&str=next;
-                if next.starts_with(['╰','└','┗']){return true}
-                if !next.strip_prefix(edge).and_then(|s|s.strip_suffix(end)).is_some_and(|s|s.trim().is_empty()){return false}
-            }
-            return false
-        }
-        below.push(row);
-    }
-    false
+    crate::adapters::dispatch_editor(kind).is_some()
 }
 
 #[test]
@@ -418,25 +374,6 @@ fn automatic_quit_requires_an_empty_current_composer() {
     }
 }
 
-#[test]
-fn dsh_launcher_is_not_a_task_destination_until_the_editor_is_visible(){
-    assert!(!dsh_editor_visible(""));
-    assert!(dsh_editor_visible("╭────────╮\n⌸ ❯     ⛶\n╰────────╯"));
-    assert!(!dsh_editor_visible("╭────────╮\n⌸ ❯ draft ⛶\n╰────────╯"));
-    assert!(!dsh_editor_visible("╭────────╮\n⌸ ❯     ⛶\n│ draft │\n╰────────╯"));
-    assert!(!dsh_editor_visible("[dsh-tui] note: the profile is already v0.19.0"));
-    assert!(!dsh_editor_visible("❯ shell prompt"));
-    assert!(dsh_editor_visible("╭────────╮\n│ ❯ 说点什么，或输入 / 看命令… │\n╰────────╯"));
-}
-
-#[test]
-fn dsh_does_not_append_to_existing_or_multiline_drafts(){
-    let idle="│ ❯ Say something, or type / for commands… │\n╰────╯";
-    assert!(dsh_editor_visible(idle));
-    for draft in ["│ ❯ unfinished │\n╰────╯","│ ❯   │\n│ continuation │\n╰────╯","│ ❯   │"]{
-        assert!(!dsh_editor_visible(&format!("{idle}\n{draft}")));
-    }
-}
 #[derive(Default)]
 struct Hub{notifications:notifications::Monitor,upgrade_version:Option<String>,staged:std::collections::BTreeSet<String>,last_dispatch:BTreeMap<String,(Instant,u64)>,db:Option<rusqlite::Connection>,state:String,entries:BTreeMap<String,Entry>,next:u64,upgrading:Option<(String,std::collections::BTreeSet<String>)>}
 const MAX:usize=4*1024*1024;
@@ -477,7 +414,6 @@ fn visible_prompt_lines(screen: &vt100::Screen, limit: usize) -> Vec<String> {
     lines
 }
 
-use crate::adapters::idle_composer;
 
 fn codex_startup_exit_reason(screen: &vt100::Screen) -> Option<&'static str> {
     let text = visible_prompt_lines(screen, 20).join(" ").to_ascii_lowercase();

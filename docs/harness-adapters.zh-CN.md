@@ -4,6 +4,8 @@ MAID 将适配器编译进程序，用户无需安装插件。用 `maid --client
 
 ## 新增客户端
 
+启用连续接收前先注册 `editor` 探测器。Codex、AGY 检查可见行中的草稿、工作状态和阻塞提示；DSH 检查完整输入框及续行；Windows Shell 由宿主核对光标和路径。仅 Codex、AGY 声明 `automatic=true`，且必须具备输入区探测能力，仍受宿主策略和输入权限制。
+
 在客户端注册行声明可选能力。`idle` 识别空输入框，未声明时探测返回 false。`prompt_limit` 默认检查最近 20 个可见行，AGY 的启动菜单需要检查整个屏幕。`windows_input` 仅在 Windows 上转换手动输入和排队任务的字节，须保留粘贴边界及非文本字节。提交前检查和最终回车由宿主负责。
 
 1. 在 [adapters.rs](../workbench/src/adapters.rs) 注册程序名和可选包名。默认普通启动、单次接收，不开放历史恢复和升级交接。检测安装状态时不能启动客户端。

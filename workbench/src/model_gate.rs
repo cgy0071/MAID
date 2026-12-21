@@ -1,4 +1,5 @@
 use super::*;
+use crate::adapters::idle_composer;
 
 pub(crate) fn observe(kind:&str,screen:&vt100::Screen)->Value {
     let unknown=json!({"model":null,"reasoning":null,"model_source":"unverified"});

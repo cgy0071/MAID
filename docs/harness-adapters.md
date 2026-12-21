@@ -4,6 +4,12 @@ MAID compiles client support into the executable. Users do not install plugins. 
 
 ## Adding a client
 
+Register an `editor` probe before enabling follow-up delivery. Codex and AGY
+inspect visible rows for drafts, active work and blocking prompts. DSH checks
+the complete editor frame, including continuation lines. Windows Shell relies
+on host cursor and path checks. Only Codex and AGY declare `automatic=true`;
+this requires an editor probe and never overrides host policy or input leases.
+
 Register optional capabilities on the client row. `idle` recognizes an empty composer; without it the probe returns false. `prompt_limit` defaults to 20 visible lines; AGY needs the entire screen for startup menus. `windows_input` transforms bytes for manual and queued input on Windows only. Preserve paste boundaries and non-text bytes. The host owns submission checks and the final Enter key.
 
 1. Register the executable and optional package in [adapters.rs](../workbench/src/adapters.rs). Start with plain launch, one task at a time, no resume and no handoff. Discovery must not start a client.
