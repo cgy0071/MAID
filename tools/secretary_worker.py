@@ -62,10 +62,20 @@ def serve(db, chat, *, queue, resolve, submit, stop, clock=time.time):
     totals = Counter()
     delay = 1
     while not stop.is_set():
-        counts = tick(db, chat, queue=queue, resolve=resolve, submit=submit, now=int(clock()))
+        try:
+            counts = tick(db, chat, queue=queue, resolve=resolve, submit=submit, now=int(clock()))
+        except sqlite3.OperationalError as exc:
+            # Retry the scan only after transaction cleanup. Never reset a claimed
+            # reply: submission may have succeeded before the ledger was locked.
+            code = getattr(exc, "sqlite_errorcode", None)
+            busy = (code & 255 == sqlite3.SQLITE_BUSY if code is not None
+                    else str(exc) == "database is locked")  # Python 3.10
+            if not busy or db.in_transaction:
+                raise
+            counts = {"store_busy": 1}
         totals.update(counts)
         # Keep receipt checks responsive; back off on empty or unavailable queues.
-        if counts.keys() - {"unknown", "revoked_unknown", "identity_changed", "waiting"}:
+        if counts.keys() - {"unknown", "revoked_unknown", "identity_changed", "waiting", "store_busy"}:
             delay = 1
         if stop.wait(delay):
             break

@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -62,14 +63,28 @@ class DraftContract(unittest.TestCase):
                 with self.assertRaises(TimeoutError):
                     dispatch.approve_local(db, peer, binding, current, cid, now=2, queue=queue)
                 args = dict(queue=queue, resolve=lambda *args: current, submit=self.fail)
-                stop = Stop()
-                self.assertEqual(serve(db, chat, **args, stop=stop), {"unknown": 2, "failed": 1})
-                self.assertEqual(stop.delays, [1, 2, 1, 2, 4, 8])
+                db.execute("PRAGMA busy_timeout=0")
+                with closing(sc.open_store(path)) as writer:
+                    writer.execute("BEGIN IMMEDIATE")
+
+                    class ReleaseWriter(Stop):
+                        def wait(self, delay):
+                            if queue.reads == 3:
+                                writer.rollback()
+                            return super().wait(delay)
+
+                    stop = ReleaseWriter()
+                    self.assertEqual(serve(db, chat, **args, stop=stop),
+                                     {"unknown": 2, "store_busy": 1, "failed": 1})
+                    self.assertEqual(stop.delays, [1, 2, 4, 1, 2, 4])
             with closing(sc.open_store(path)) as db:
                 self.assertEqual(serve(db, chat, **args, stop=Stop()), {})
                 sc.revoke(db, binding)
                 self.assertEqual(serve(db, chat, **args, stop=Stop()), {})
-                self.assertEqual(queue.reads, 3)
+                self.assertEqual(queue.reads, 4)
+            with closing(sqlite3.connect(":memory:")) as empty:
+                with self.assertRaisesRegex(sqlite3.OperationalError, "no such table"):
+                    serve(empty, chat, **args, stop=Stop())
 
     def test_worker_scopes_revocations_and_rechecks_live_identity(self):
         current = ("p", "w", "draw", "original")
