@@ -294,6 +294,12 @@ awo_codex_continuous_contract 的三轮首次回执均由真实 Codex CLI 调用
 - rc.20 与 0.12.0 试包各通过 Rust 默认测试 298 项，默认跳过 35 项；各通过解包冒烟 5 项。从 rc.19 分别升级，均恢复 2 个 Codex 绑定，无额外窗口。隔离渠道切换、损坏包拒绝、自定义索引保留、预览版阅读器分屏模拟退出与鼠标恢复通过。
 - 本地试包 SHA-256：rc.20 为 `72da6f412b06a79f58702dbe18783daf8e5efd83d33adc15be80ad11186c1612`；0.12.0 为 `96143860d1e7d7dfbbd41830bd0e335ee04f1121cd39763f33419c08d4fbe4dc`。未发布。
 
+## 2026-12-22 独立工作账号与纯查询账本
+
+每个本地连接器固定一个 WorkEndpoint(chat, submit)，receive 的 source 必须来自连接器已核实的私聊身份，不能从消息正文推断。纯查询使用 poll(queue=None, ...)，无需初始化草稿和派发模块。测试以 QQ、微信各两个工作号共用账本、同一发送人及编号 001，拒绝 12 次错路由；四条请求按各自窗口返回，重开账本重放不重复回复。微信另核对原回复上下文。仅测试离线回调。
+
+Python 3.12.4 和 3.10.11 各通过 test_secretary_channel.py 40 项，Rust 的 secretary_channel_snapshot_contract、secretary_private_queue_contract 均通过。
+
 ## 2026-12-22 AWO 离线快照复测
 
 在带 Cargo 和本地 Codex 的 Windows 环境运行 `D:/anaconda/python.exe -B tools/verify_awo_offline.py E:/github/agent-workflow-orchestrator`。使用可信 AWO 源目录。脚本复制 scripts 顶层 Python 文件、两份示例计划和 docs/maid-isolated-svg.json 到临时目录，逐名核对九项契约。独立运行记录保留在打印的临时路径，不提交。指纹包含本地未提交脚本，不等同于 Git 提交号。

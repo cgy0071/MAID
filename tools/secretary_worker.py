@@ -2,11 +2,36 @@
 import sqlite3
 import time
 from collections import Counter
+from dataclasses import dataclass, field
+from typing import Callable
 
 import secretary_channel as channel
+from secretary_adapters import WorkChat
 from secretary_codecs import CODECS
 import secretary_dispatch as dispatch
 import secretary_drafts as drafts
+
+
+@dataclass(frozen=True)
+class WorkEndpoint:
+    """Local transport for one verified private binding. No platform login."""
+    chat: WorkChat
+    submit: Callable = field(repr=False)
+
+    def receive(self, db, source, event, *, resolve, now, snapshot=None, target=None):
+        # Source is supplied by the local connector, never inferred from text.
+        if source != self.chat.peer:
+            raise PermissionError("Wrong work account or private peer")
+        return receive_and_reply(db, self.chat, event, resolve=resolve, submit=self.submit,
+                                 now=now, snapshot=snapshot, target=target)
+
+    def poll(self, db, *, queue, resolve, clock=time.time):
+        counts = Counter()
+        if queue is not None:
+            counts.update(tick(db, self.chat, queue=queue, resolve=resolve,
+                               submit=self.submit, now=int(clock())))
+        counts.update(reply_pending(db, self.chat, resolve=resolve, submit=self.submit, now=int(clock())))
+        return dict(counts)
 
 
 def tick(db, chat, *, queue, resolve, submit, now):
@@ -72,7 +97,9 @@ def reply_pending(db, chat, *, resolve, submit, now):
     if recorded:
         counts[recorded] += 1
     queries = chat.pending(db, now)
-    previews = drafts.candidates(db, chat.peer, chat.binding, now)
+    # A query-only account can run against the basic channel schema.
+    has_drafts = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='preview_events'").fetchone()
+    previews = drafts.candidates(db, chat.peer, chat.binding, now) if has_drafts else []
     for request, *identity in [(q,) for q in queries] + previews:
         try:
             current = None
@@ -124,11 +151,11 @@ def receive_and_reply(db, chat, event, *, resolve, submit, now, snapshot=None, t
 def serve(db, chat, *, queue, resolve, submit, stop, clock=time.time):
     """One local binding per loop. The caller owns the connection and stop event."""
     totals = Counter()
+    endpoint = WorkEndpoint(chat, submit)
     delay = 1
     while not stop.is_set():
         try:
-            counts = Counter(tick(db, chat, queue=queue, resolve=resolve, submit=submit, now=int(clock())))
-            counts.update(reply_pending(db, chat, resolve=resolve, submit=submit, now=int(clock())))
+            counts = endpoint.poll(db, queue=queue, resolve=resolve, clock=clock)
         except sqlite3.OperationalError as exc:
             # Retry the scan only after transaction cleanup. Never reset a claimed
             # reply: submission may have succeeded before the ledger was locked.

@@ -17,7 +17,7 @@ from secretary_adapters import QQ, WorkChat
 
 import secretary_drafts as drafts
 import secretary_dispatch as dispatch
-from secretary_worker import receive_and_reply, reply_pending, serve, tick
+from secretary_worker import WorkEndpoint, receive_and_reply, reply_pending, serve, tick
 from secretary_review import review_snapshot, review_summary
 
 
@@ -878,6 +878,48 @@ chat.deliver(db, sys.argv[3], submit, now=1)
             resumed.deliver(db, request, lambda p: sent.append(p) or "accepted", now=2)
             self.assertEqual(sent[0]["target"]["msgId"], "42")
             self.assertIsNone(resumed.deliver(db, request, self.fail, now=3))
+
+    def test_four_work_accounts_share_event_number_without_sharing_routes(self):
+        from secretary_demo import event
+        routes = []
+        for platform in ("qq", "weixin"):
+            for account, window in (("first", "w1"), ("second", "w2")):
+                peer = sc.Peer(platform, account, "owner", "owner", True)
+                binding = sc.bind(self.db, peer, {"p": [window]}, queries={"p": ["status"]})
+                sent = []
+                endpoint = WorkEndpoint(WorkChat(peer, binding),
+                                        lambda payload, out=sent: out.append(payload) or "accepted")
+                raw = event(platform, "001", "status p")
+                if platform == "weixin":
+                    raw["context_token"] = "context-" + account
+                routes.append((endpoint, raw, sent))
+        requests = set()
+        for endpoint, raw, sent in routes:
+            peer = endpoint.chat.peer
+            for other, _, _ in routes:
+                if other is not endpoint:
+                    with self.assertRaises(PermissionError):
+                        other.receive(self.db, peer, raw, resolve=self.fail, now=1, snapshot=self.snapshot)
+            request, counts = endpoint.receive(self.db, peer, raw, resolve=self.fail,
+                                               now=1, snapshot=self.snapshot)
+            self.assertEqual(counts, {"accepted": 1})
+            requests.add(request)
+        self.assertEqual(len(requests), 4)
+        with closing(sc.open_store(self.path)) as db:
+            for endpoint, raw, sent in reversed(routes):
+                peer = endpoint.chat.peer
+                reopened = WorkEndpoint(WorkChat(peer, endpoint.chat.binding), endpoint.submit)
+                self.assertEqual(reopened.poll(db, queue=None, resolve=self.fail, clock=lambda: 2), {})
+                reopened.receive(db, peer, raw, resolve=self.fail, now=2, snapshot=self.snapshot)
+                self.assertEqual(len(sent), 1)
+                if peer.channel == "qq":
+                    text = sent[0]["text"]
+                    self.assertEqual(sent[0]["target"]["msgId"], "001")
+                else:
+                    msg = sent[0]["msg"]
+                    self.assertEqual(msg["context_token"], "context-" + peer.account)
+                    text = msg["item_list"][0]["text_item"]["text"]
+                self.assertIn("queued=1 " if peer.account == "first" else "queued=55 ", text)
 
     def test_qq_original_private_route(self):
         chat = self.adapter("qq")
