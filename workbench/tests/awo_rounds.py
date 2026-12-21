@@ -308,7 +308,10 @@ for entry in chain:
     projected = local[entry["delivery"]]
     assert projected["window"] == window and projected["status"] == "replied"
     assert projected["review"] == entry["phase"]
-    assert projected["next_step"] == ("none" if entry["phase"] == "accepted" else "check_linked_repair")
+    assert projected["next_step"] == "none"
+    if entry["phase"] == "repair":
+        assert projected["successor_window"] == window
+        assert projected["successor_delivery"] == chain[1]["delivery"]
 with closing(channel.open_store(":memory:")) as db:
     for platform in ("qq", "weixin"):
         peer = channel.Peer(platform, "work", "owner", "owner", True)

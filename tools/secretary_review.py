@@ -4,6 +4,7 @@
 def review_snapshot(snapshot, assignments, *, evidence, events, lookup):
     """Enrich a host snapshot with controller-local (window, delivery) -> task links."""
     reviews = {}
+    successors = {}
     for row in snapshot["windows"]:
         if row["secretary"]:
             continue
@@ -13,12 +14,27 @@ def review_snapshot(snapshot, assignments, *, evidence, events, lookup):
                 continue
             pair = progress["window"], item["id"]
             if pair in assignments and pair not in reviews:
-                reviews[pair] = review_summary(assignments[pair], evidence=evidence,
-                                               events=events, lookup=lookup, expected=pair)
+                links = []
+                reviews[pair] = _review_summary(assignments[pair], evidence=evidence,
+                                                events=events, lookup=lookup, expected=pair, links=links)
+                if len(links) >= 2:
+                    parent, child = links[-2:]
+                    if assignments.get(parent[0]) == parent[1]:
+                        successors.setdefault(parent[0], set()).add(child[0])
+    # Keep the historical verdict. Only retire its reminder when the next
+    # round is independently visible, verified and unambiguous.
+    for parent, children in successors.items():
+        if reviews.get(parent, {}).get("review") == "repair" and len(children) == 1:
+            reviews[parent]["successor"] = next(iter(children))
     return dict(snapshot, reviews=reviews)
 
 
 def review_summary(task, *, evidence, events, lookup, expected=None):
+    return _review_summary(task, evidence=evidence, events=events, lookup=lookup,
+                           expected=expected, links=[])
+
+
+def _review_summary(task, *, evidence, events, lookup, expected, links):
     """Use the authorized controller's verified evidence and same-owner host callbacks.
 
     Return only the latest disposition and round count. A partial event page,
@@ -32,6 +48,7 @@ def review_summary(task, *, evidence, events, lookup, expected=None):
         parent = None
         seen = set()
         previous_seq = 0
+        verified = []
         for generation, row in enumerate(chain, 1):
             seq = row["seq"]
             # The host assigns a global increasing receipt sequence. Unrelated
@@ -57,6 +74,11 @@ def review_summary(task, *, evidence, events, lookup, expected=None):
             if expected is not None and generation == len(chain):
                 if (record["to"]["session_id"], row["delivery"]) != expected:
                     return unknown
+            if expected is not None:
+                window = record["to"]["session_id"]
+                if not isinstance(window, str) or not window.strip():
+                    return unknown
+                verified.append(((window, row["delivery"]), row["task"]))
             if (not record or record["key"] != key or record["id"] != row["delivery"]
                     or record["status"] != "done" or type(record["seq"]) is not int
                     or record["seq"] != seq or not isinstance(row["report"], dict)
@@ -72,6 +94,7 @@ def review_summary(task, *, evidence, events, lookup, expected=None):
                     "accept" if phase == "accepted" else "repair"):
                 return unknown
             parent = row["task"]
+        links.extend(verified)
         return {"review": phase, "rounds": len(chain)}
     except (KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError):
         return unknown

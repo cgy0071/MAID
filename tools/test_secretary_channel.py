@@ -52,7 +52,7 @@ class ReviewContract(unittest.TestCase):
     def test_repair_chain_to_private_channels_without_awo_checkout(self):
         from secretary_demo import event
 
-        def run(seq=9, key="second", target="w", parent="a"):
+        def run(seq=9, key="second", target="w", parent="a", pending=False, fork=False):
             chain = []
             pages = {}
             records = {}
@@ -66,18 +66,37 @@ class ReviewContract(unittest.TestCase):
                 pages[number - 1] = [dict(seq=number, id=delivery, key=original)]
                 records[original] = dict(pages[number - 1][0], to=dict(session_id=target),
                                          status="done", report=report)
+            if pending:
+                chain[-1].update(phase="pending_review", review=None)
+            if fork:
+                chain.append(dict(chain[-1], task="c", delivery="delivery-c", event="event-c", seq=10))
+                pages[9] = [dict(seq=10, id="delivery-c", key="third")]
+                records["third"] = dict(records[key], **pages[9][0])
             incoming = [dict(mode="awo", status="done", id=r["delivery"]) for r in chain]
             snapshot = dict(windows=[dict(secretary=False, progress=dict(window="w", recent_incoming=incoming))])
             return review_snapshot(snapshot, {("w", r["delivery"]): r["task"] for r in chain},
-                                   evidence=lambda t: chain[:1] if t == "a" else chain,
+                                   evidence=lambda t: [r for r in chain if r["task"] in ("a", t)],
                                    events=pages.get, lookup=records.get)
 
         for changes in (dict(seq=3), dict(seq=5), dict(seq=2**63), dict(parent="other"),
                         dict(target="replacement"), dict(key="first")):
             self.assertEqual(run(**changes)["reviews"]["w", "delivery-b"], {"review": "unknown"})
         snapshot = run()
-        self.assertEqual([r["next_step"] for r in progress_report(snapshot)],
-                         ["check_linked_repair", "none"])
+        original, repaired = progress_report(snapshot)
+        self.assertEqual(original["review"], "repair")
+        self.assertEqual(original["successor_delivery"], repaired["delivery"])
+        self.assertEqual(original["successor_window"], "w")
+        self.assertEqual([original["next_step"], repaired["next_step"]], ["none", "none"])
+        unresolved, unverified = progress_report(run(parent="other"))
+        self.assertEqual(unresolved["next_step"], "check_linked_repair")
+        self.assertNotIn("successor_delivery", unresolved)
+        self.assertEqual(unverified["next_step"], "verify_review")
+        original, pending = progress_report(run(pending=True))
+        self.assertEqual(original["next_step"], "none")
+        self.assertEqual(pending["next_step"], "await_reviewer")
+        ambiguous = progress_report(run(fork=True))[0]
+        self.assertEqual(ambiguous["next_step"], "check_linked_repair")
+        self.assertNotIn("successor_delivery", ambiguous)
         for platform in ("qq", "weixin"):
             with closing(sc.open_store(":memory:")) as db:
                 peer = sc.Peer(platform, "work", "owner", "owner", True)
