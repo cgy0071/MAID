@@ -64,6 +64,10 @@ def tick(db, chat, *, queue, resolve, submit, now):
 def reply_pending(db, chat, *, resolve, submit, now):
     """Drain authorized private queries and draft replies without a dispatch handle."""
     counts = Counter()
+    # A submitted reply awaiting bookkeeping is still 'sending', not pending.
+    recorded = chat.flush_result(db)
+    if recorded:
+        counts[recorded] += 1
     queries = chat.pending(db, now)
     previews = drafts.candidates(db, chat.peer, chat.binding, now)
     for request, *identity in [(q,) for q in queries] + previews:

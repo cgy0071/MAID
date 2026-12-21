@@ -17,7 +17,7 @@ from secretary_adapters import QQ, WorkChat
 
 import secretary_drafts as drafts
 import secretary_dispatch as dispatch
-from secretary_worker import receive_and_reply, serve, tick
+from secretary_worker import receive_and_reply, reply_pending, serve, tick
 
 
 class DraftContract(unittest.TestCase):
@@ -423,6 +423,66 @@ class Contract(unittest.TestCase):
     def adapter(self, channel):
         peer = replace(self.peer, channel=channel, chat="owner")
         return WorkChat(peer, sc.bind(self.db, peer, {"p": ["w1"]}, queries={"p": ["status", "tasks"]}))
+
+    def test_private_query_replay_finishes_locked_result_without_dispatch_worker(self):
+        drafts.initialize(self.db)
+        self.db.execute("PRAGMA busy_timeout=0")
+        for platform, event in [
+            ("qq", dict(scope="c2c", senderId="owner", peerId="owner",
+                        messageId="q1", text="status p")),
+            ("weixin", dict(message_type=1, from_user_id="owner", message_id=12,
+                            context_token="local", item_list=[dict(type=1, text_item=dict(text="status p"))])),
+        ]:
+            chat = self.adapter(platform)
+            sent = []
+            with closing(sc.open_store(self.path)) as writer:
+                def accept(payload):
+                    sent.append(payload)
+                    writer.execute("BEGIN IMMEDIATE")
+                    return "accepted"
+
+                with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                    receive_and_reply(self.db, chat, event, resolve=self.fail, submit=accept,
+                                      snapshot=self.snapshot, now=1)
+                writer.rollback()
+            args = dict(resolve=self.fail, submit=self.fail, now=2)
+            self.assertEqual(reply_pending(self.db, chat, **args), {"accepted": 1})
+            request, counts = receive_and_reply(self.db, chat, event, snapshot=self.snapshot, **args)
+            with closing(sqlite3.connect(self.path)) as reader:
+                row = reader.execute("SELECT state,attempt FROM replies WHERE request=?", (request,)).fetchone()
+                self.assertEqual(row, ("accepted", 1))
+            self.assertEqual(counts, {})
+            self.assertEqual(len(sent), 1)
+
+    def test_process_exit_during_private_submission_never_replays(self):
+        child = """
+import os, sys
+import secretary_channel as sc
+from secretary_adapters import WorkChat
+
+db = sc.open_store(sys.argv[1])
+chat = WorkChat(sc.Peer('qq', 'work', 'owner', 'owner', True), sys.argv[2])
+def submit(payload):
+    print(payload['target']['msgId'], flush=True)
+    os._exit(23)
+chat.deliver(db, sys.argv[3], submit, now=1)
+"""
+        drafts.initialize(self.db)
+        chat = self.adapter("qq")
+        event = dict(scope="c2c", senderId="owner", peerId="owner", messageId="q2", text="status p")
+        request = chat.ingest(self.db, event, self.snapshot)
+        proc = subprocess.run([sys.executable, "-B", "-c", child, str(self.path), chat.binding, request],
+                              cwd=Path(__file__).resolve().parent, capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 23, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "q2")
+        with closing(sc.open_store(self.path)) as db:
+            self.assertEqual(sc.recover_after_worker_exit(db, channel="qq", account="work"), 1)
+            fresh = WorkChat(chat.peer, chat.binding)
+            replay, counts = receive_and_reply(db, fresh, event, snapshot=self.snapshot,
+                                               resolve=self.fail, submit=self.fail, now=100)
+            self.assertEqual((replay, counts), (request, {}))
+            self.assertEqual(db.execute("SELECT state,attempt FROM replies WHERE request=?",
+                                        (request,)).fetchone(), ("unknown", 1))
 
     def test_worker_replies_without_dispatching(self):
         class Once:

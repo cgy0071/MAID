@@ -1,5 +1,11 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 私聊查询结果恢复
+
+- 独立查询循环：QQ、微信离线传输返回 accepted 后，第二个 SQLite 连接占用写锁。修复前空轮询漏记；修复后原连接下次扫描先补记，独立连接读回 accepted、尝试一次，重放原事件没有重发。
+- QQ 离线传输中子进程直接退出，父进程确认退出后恢复该账号。新连接重放原事件，仍为 unknown、尝试一次，不推断送达。
+- D:/anaconda/python.exe 3.12.4 和隔离 Python 3.10.11 各通过 29 项 test_secretary_channel.py 测试。未连接真实账号。
+
 ## 2026-12-22 阅读器行号链接专项
 
 - 追加验收：正式试包 SHA-256 9abfd3a21918971622e68a285c87f3432909466a0e8f777b42d406acacafb91d，Rust 299 通过、36 忽略。两个试包均通过路径检查及 5 项解包冒烟。D:/anaconda/python.exe 3.12.4 运行扩展后的 check_reader_exit.py，两包均在 Windows ConPTY 模拟客户端点击 notes.md#L42 和 demo.html:42:8，核对第 42 行源码、270→200→270 列缩放、原进程保留、退出及鼠标重启。未覆盖 UU 远程设备。
