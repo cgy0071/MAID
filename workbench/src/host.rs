@@ -6,6 +6,7 @@
 //! host.snapshot(id:&str,scroll:usize) -> Result<Snapshot>;
 //! Snapshot {data:Vec<u8> (formatted VT bytes), rows:u16, cols:u16, scroll:usize, generation:u64}.
 //! main internal command: --native-host STATE => host::serve(&state).
+mod sounds;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use crate::session::{Session,Submission};
 use serde::{Deserialize,Serialize};
@@ -1981,7 +1982,9 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  let hub=Arc::new(Mutex::new(hub));
  let clients=Arc::new(Mutex::new((0usize,std::time::Instant::now())));
  let observers=clients.clone();
+ let mute=state.join("mute-sounds");
  let worker=hub.clone();thread::spawn(move||{
+ let mut sounds=sounds::Monitor::default();
  #[cfg(windows)]
  let mut probes=std::collections::HashMap::<String,Instant>::new();
  #[cfg(windows)]
@@ -2021,7 +2024,13 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  }
  if let Err(e)=h.stage_clean_exits(){eprintln!("Saving exited windows: {e}");}
  if let Err(e)=h.advance_upgrade(){eprintln!("Upgrade shutdown: {e}");}
- if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}h.recover_interrupts();}}});let next=AtomicU64::new(1);
+ if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}h.recover_interrupts();
+ let cue=sounds.poll(&h.entries);
+ drop(h);
+ if let Some(cue)=cue {
+    if !mute.exists(){sounds::play(cue);}
+ }
+ }}});let next=AtomicU64::new(1);
  loop{let connected=pipe::accept(&listener)?;let mut f=listener;if connected{clients.lock().unwrap().0+=1;}listener=pipe::listener(&name,false)?;if !connected{continue}
  let active=clients.clone();
  let data=hub.clone();let id=next.fetch_add(1,Ordering::Relaxed);thread::spawn(move ||{

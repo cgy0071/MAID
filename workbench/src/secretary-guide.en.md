@@ -115,3 +115,8 @@ already_reviewed means the host withdrew the reminder before delivery started. W
 ## Assigning a role in a new chat
 
 Inside the MAID conversation, send one UTF-8 JSON line to maid bridge on stdin. Use {"op":"help"} for capabilities and {"op":"role"} for the current role. When requested, use {"op":"set_role","role":"Documentation lead"} to initialize this window. For an existing role, a previous transfer or an older host returning unauthorized, use Alt+E without closing the chat.
+
+
+## Windows sounds
+
+The host plays the system information sound when work settles to idle and the warning sound for an approval prompt. These reflect visible client activity, not verified success. All frontends share alerts. To mute, create an empty mute-sounds file in the matching native-workbench-state/host-* folder beside the project index. Remove it to unmute without restarting.

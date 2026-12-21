@@ -230,3 +230,8 @@ flowchart LR
 - [Python CLI 完整安装与排错手册](docs/setup.zh-CN.md) · [常见排错](docs/setup.zh-CN.md#常见问题排查)
 - [独立知识库学习指南](docs/study.md) · [秘书汇报规范](SECRETARY.md)
 - [AWO 后台工作流与独立审核引擎](https://github.com/cgy0071/agent-workflow-orchestrator/blob/main/README.zh-CN.md)
+
+
+## Windows 提示音
+
+宿主默认在工作转为稳定空闲时播放系统信息音，明确需要审批时播放警告音。依据客户端画面判断，停止工作不代表任务验收成功。多个前端共享提醒。在项目索引旁的 native-workbench-state/host-*/ 下对应宿主目录创建空文件 mute-sounds 即可静音，移除后恢复，无需重启。
