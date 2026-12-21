@@ -96,6 +96,14 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 2026-12-22，基于 0e94bee 扩展 `secretary_resumed_codex_offline`，单独运行通过。真实 Codex 恢复合成历史，使用本机模拟服务。普通测试身份跨项目默认不可见，授权后工作流仍拒绝；输入占用时普通消息排队，撤权并释放输入后原键为 binding_changed。随后将发送端设为测试秘书，新消息投递后旧键及原因不变。账本共两条，Codex 历史无撤销消息，新输入仅一次且出现回复。未运行真实 AGY。
 
+## 2026-12-22 双包与 MCP 复验
+
+保持宿主指纹检查开启。bridge.rs 即使仅改内联测试也会改变宿主指纹；遇到 Old host differs from test build 时，先核对源码并重新构建、解包两个目标，再运行下文双向切换专项。
+
+- 隔离 Shell 从自身环境启动解包程序的 --receipt-tool，通过 JSONL 调用 set_role 和 window_context，回读中文角色“审核员”、项目及非秘书身份；workspace_status 和不存在的投递 awo_report 均返回错误。双向切换均保留原输入权与草稿。此项由测试驱动，不代表模型自主调用。
+- rc.20 与 0.12.0 试包各通过 Rust 默认测试 298 项，默认跳过 35 项；各通过解包冒烟 5 项。从 rc.19 分别升级，均恢复 2 个 Codex 绑定，无额外窗口。隔离渠道切换、损坏包拒绝、自定义索引保留、预览版阅读器分屏模拟退出与鼠标恢复通过。
+- 本地试包 SHA-256：rc.20 为 `72da6f412b06a79f58702dbe18783daf8e5efd83d33adc15be80ad11186c1612`；0.12.0 为 `96143860d1e7d7dfbbd41830bd0e335ee04f1121cd39763f33419c08d4fbe4dc`。未发布。
+
 ## Windows 提示音
 
 验收时用两个前端连接同一隔离宿主。首次空闲无声，Working 后稳定 Idle 只响一次；重复刷新审批框只响一次，继续工作后再次审批应再响。登录错误、退出、恢复 Shell 不触发完成音。静音期间触发事件，取消静音后不补播。

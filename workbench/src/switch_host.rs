@@ -469,6 +469,43 @@ mod tests {
             }
         };
         wait("MAID local shell ready")?;
+        // Drive the packaged MCP process from a newly created isolated shell. Its
+        // window credential stays in the environment, never in the JSON stream.
+        use serde_json::{json,Value};
+        let role="\u{5ba1}\u{6838}\u{5458}";
+        let mut requests=String::new();
+        for (id,(name,args)) in [
+            ("set_role",json!({"role":role})),
+            ("window_context",json!({})),
+            ("workspace_status",json!({"progress":true})),
+            ("awo_report",json!({"delivery":"unknown","summary":"test","checks":"ok",
+                "paths":["test.svg"],"issues":[]})),
+        ].into_iter().enumerate(){
+            let request=json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":name,"arguments":args}});
+            requests.push_str(&format!("{request}\n"));
+        }
+        fs::write(root.join("fixture.jsonl"),requests)?;
+        host.input(&id,b"\"%MAID_REPLY_EXE%\" --receipt-tool < fixture.jsonl > result.jsonl\r")?;
+        let deadline=Instant::now()+Duration::from_secs(10);
+        let responses=loop {
+            let bytes=fs::read(root.join("result.jsonl")).unwrap_or_default();
+            if bytes.iter().filter(|&&b|b==b'\n').count()>=4 {break bytes}
+            ensure!(Instant::now()<deadline,"Packaged MCP response timeout");
+            sleep(Duration::from_millis(50));
+        };
+        let rows=std::str::from_utf8(&responses)?.lines().map(serde_json::from_str::<Value>)
+            .collect::<Result<Vec<_>,_>>()?;
+        assert_eq!(rows.len(),4);
+        for (i,row) in rows.iter().enumerate(){
+            assert_eq!(row["id"],i);
+            assert_eq!(row["result"]["isError"],i>=2);
+        }
+        let ctx:Value=serde_json::from_str(rows[1]["result"]["content"][0]["text"].as_str().unwrap())?;
+        assert_eq!(ctx["client"],"shell");
+        assert_eq!(ctx["role"],role);
+        assert_eq!(ctx["secretary"],false);
+        assert_eq!(ctx["project"],root.file_name().unwrap().to_str().unwrap());
         host.input(&id,b"draft-before")?;
         wait("draft-before")?;
         let out=next.arg("--upgrade-host").output()?;
