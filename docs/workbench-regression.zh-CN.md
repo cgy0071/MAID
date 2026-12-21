@@ -1,5 +1,18 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 阅读器更新后双包升级复验
+
+本节对应下方阅读器专项的 ZIP（预览 c57b24ec、正式试包 9abfd3a2），不沿用同版本旧包的验收结果。解包程序与 ZIP 内 maid.exe 逐字节相同，双方 START-HERE 中英文均包含行号说明。
+
+| 目标 | maid.exe SHA-256 | rc.19 升级 |
+|---|---|---|
+| 0.12.0-rc.20 | 129d2f297c4622873b6ca4fd7683052826fa95d34f156a64fdb697e7f20fc8b0 | 2 个绑定恢复，额外 0 |
+| 0.12.0 | a1d3c4f869da393f84f4133ae93d9f5b096f548faaa98d4fe2a5aabc5249de4b | 2 个绑定恢复，额外 0 |
+
+- packaged_codex_context_offline 两个目标各通过一次。预检不发输入，升级后真实 Codex 在回环模型下通过 MCP 读回 Reviewer、Inspect、Verify 和已核验的恢复身份。
+- compatible_packages_keep_writer_and_draft 两个方向均通过；隔离安装脚本通过渠道切换、原渠道更新、自定义索引保留和损坏包拒绝。
+- MAID a17a0b9 干净检出，AWO 依赖固定 f05e95394cdb1eb1e6bcf847801abe3621894ef9。D:/anaconda/python.exe 3.12.4、隔离 Python 3.10.11 各通过 33 项主测试及 29 项秘书离线测试。私聊 worker 未随 Windows ZIP 分发，测试通过不代表已开放 QQ 或微信在线入口。
+
 ## 2026-12-22 持续调度器中断与 Codex 回执
 
 - 以 AWO_ROOT 指向本地 AWO 工作树，AWO_PYTHON 指向 D:/anaconda/python.exe（3.12.4），AWO_TEST_PLAN 指向 examples/maid-m03-1217.json。执行 `cargo test --locked --manifest-path workbench/Cargo.toml host::bridge::tests::awo_codex_scheduler_restart_contract -- --ignored` 通过（42.70 秒）；其余 8 项 awo_ 专项通过（41.64 秒）。
