@@ -42,6 +42,17 @@ host = TestPipe()
 state = root / "controller"
 
 
+def received_packet(delivery):
+    expected = host.packets[delivery]
+    if not real_draw:
+        return expected
+    # Only generate simulated artifacts after the resumed CLI persisted the entire task.
+    actual = host.call("fixture_wait_turn", delivery=delivery)
+    if actual != expected:
+        raise AssertionError("Recorded task differs from the scheduler packet")
+    return actual
+
+
 def cli(*args):
     return run(state, host, list(args))
 
@@ -160,7 +171,7 @@ else:
     row = cli(*args)
 for seq, verdict in enumerate(("repair", "accept"), 1):
     delivery = next(reversed(host.packets))
-    packet = host.packets[delivery]
+    packet = received_packet(delivery)
     task = packet["task_id"]
     assert task == row["task"]
     spec = packet["completion"]
@@ -177,8 +188,6 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
     output.write_text(svg, encoding="utf-8")
     Path(spec["binding_artifact"]).write_text(tag, encoding="utf-8")
     report = dict(summary=label, checks=["value preserved"], issues=[], paths=spec["artifacts"])
-    if real_draw:
-        assert host.call("fixture_wait_turn", delivery=delivery)
     for _ in range(2):
         assert host.report(delivery, report)["seq"] == seq
     # The continuous service emits only changed snapshots.
@@ -229,7 +238,7 @@ assert not host.events(2)
 if plan:
     caption = advance()["nodes"]["caption"]
     delivery = next(reversed(host.packets))
-    packet = host.packets[delivery]
+    packet = received_packet(delivery)
     assert packet["task_id"] == caption["task"]
     assert packet["dependencies"]["figure"]["task"] == task
     assert original.read_bytes() == saved and "10 ms" in output.read_text(encoding="utf-8")
@@ -240,8 +249,6 @@ if plan:
     tag = caption["task"] + " " + packet["nonce"]
     Path(spec["binding_artifact"]).write_text(tag, encoding="utf-8")
     report = dict(summary=text, checks=["unit matches"], issues=[], paths=spec["artifacts"])
-    if real_draw:
-        assert host.call("fixture_wait_turn", delivery=delivery)
     assert host.report(delivery, report)["seq"] == 3
     for _ in range(1 if continuous else 2):
         advance() if scheduler else cli("resume")

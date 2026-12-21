@@ -738,7 +738,7 @@ mod tests{
                 h.op(2,json!({"op":"release","id":lead_id}))?;
             }
             let wait_turn=real_draw && q["op"]=="fixture_wait_turn";
-            let reply = if wait_turn {json!(true)} else {call(&mut h, who, q.clone())?};
+            let mut reply = if wait_turn {Value::Null} else {call(&mut h, who, q.clone())?};
             // Simulate terminal acknowledgement only, never send to real clients.
             let notices:i64=h.db()?.query_row("SELECT count(*) FROM bridge WHERE notice=1",[],|r|r.get(0))?;
             // Leave the second reminder queued until the controller records the verdict.
@@ -769,6 +769,13 @@ mod tests{
                     if state["status"]=="sent" && replies==deliveries.len() && inputs.len()==replies {
                         for (msg,(id,_)) in inputs.iter().zip(&deliveries) {
                             ensure!(msg.matches(&format!("delivery={id}")).count()==1,"Wrong Codex delivery");
+                            let expected:String=h.db()?.query_row("SELECT body FROM tasks WHERE task_id=?",
+                                [id],|r|r.get(0))?;
+                            ensure!(msg==&expected,"Codex task text changed in transit");
+                            let raw=msg.strip_prefix("AWO task ")
+                                .and_then(|s|s.rsplit_once(" [Submit via maid_receipts awo_report tool."))
+                                .context("Missing packet in Codex history")?.0;
+                            reply=serde_json::from_str(raw)?;
                         }
                         break
                     }
