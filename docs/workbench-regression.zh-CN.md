@@ -12,13 +12,13 @@ Windows 打包后执行 `python -B tools/verify_windows_package.py dist/MAID-<�
 
 独立工作账号离线查询（2026-12-21，Python 3.12.4）：
 
-- `D:/anaconda/python.exe -B -m unittest discover -s tools -p test_secretary_channel.py`：11 项通过。并发重放只领取一次；同键异文、群聊、错误账号、无权限项目及撤权后回传拒绝。微信等待有效上下文，明确未提交最多尝试三次，结果未知不自动重发。
+- `D:/anaconda/python.exe -B -m unittest discover -s tools -p test_secretary_channel.py`：12 项通过。并发重放只领取一次；同键异文、群聊、错误账号、无权限项目及撤权后回传拒绝。微信等待有效上下文，明确未提交最多尝试三次，结果未知不自动重发。
 - 微信同一绑定使用两个实例、两个数据库连接。按本地首次接收事务的提交顺序记录最新请求编号，重复事件不更新编号。领取时在同一事务校验，旧实例不能消耗重试次数；新实例可用最新上下文处理积压请求。令牌只留内存，旧库升级后等待新事件。未核验平台侧乱序时间戳或真实令牌有效期。
 - 仅在确认某平台工作账号的唯一发送进程已停止后调用 `recover_after_worker_exit(db, channel=..., account=...)`。同库两个 QQ 账号与一个微信账号共用相同事件号。首个 QQ 的 Python 子进程在离线提交回调中异常退出，确认退出后撤销绑定并恢复两次，分别影响 1、0 条；迟到确认不覆盖 unknown，另外两条仍可正常确认。
 - QQ 和微信分别解析私聊事件、组装回复，共用 WorkChat 的授权及投递流程。模拟 QQ 在调用发送端前组装失败，重新打开账本后按退避时间恢复，仍使用原消息编号；一旦进入发送端后发生超时则等待核对。
 - tools/secretary_adapters.py 以本机绑定的工作账号和已核验事件为输入，每个绑定按入站顺序处理。QQ 仅接受 c2c，按原消息编号回复；微信仅接受单条直接文本，长编号无损保存。微信上下文仅驻留内存，重启或过期后等待同绑定的新查询，重放不刷新上下文。只有 ingest 成功后才能推进渠道游标；重启时用 pending 找回待回复项。
 - 设置 MAID_TEST_PYTHON 为解释器绝对路径，运行 `cargo test --locked --manifest-path workbench/Cargo.toml secretary_channel_snapshot_contract -- --ignored`：通过。两个渠道分别查询 Rust 测试宿主生成的 workspace_status 快照。
-- tools/secretary_channel.py 是离线模块。可信适配器负责验证工作账号、私聊发送者及回复上下文，本机配置绑定与项目窗口白名单。`status PROJECT_ID` 返回在线数、排队数和已发送数。平台登录、真实收发、文件外发、任务派发均未启用。
+- tools/secretary_channel.py 是离线模块。可信适配器负责验证工作账号、私聊发送者及回复上下文，本机配置绑定与项目窗口白名单。`status PROJECT_ID` 分列在线数、排队数、已发送数及在线客户端活动。例如 `p: live=1/1 queued=1 sent=2 approval=1` 表示一个窗口在线并等待审批；sent 不代表正在执行或审核通过。只显示非零活动计数，未知文本归入 unknown，离线窗口不沿用退出前的活动。平台登录、真实收发、文件外发、任务派发均未启用。
 - `tasks PROJECT_ID` 从各授权窗口最近 5 条收到的记录中统计 legacy 和 AWO 任务。普通消息与提醒占用记录名额但不计入任务数，不能用此结果推断全部历史或审核通过数。仅返回状态计数，未知状态归入 other，不返回任务 ID、失败详情或正文。重复事件返回首次快照。QQ 和微信均用 Rust 测试宿主中的一条完成任务及一条提醒验证，完成数应为 1。
 
 秘书与 AWO 隔离回归（2026-12-21，AWO ee68122，D:/anaconda/python.exe 3.12.4）：

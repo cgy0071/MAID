@@ -98,6 +98,24 @@ def recent_tasks(project, rows):
         f"{key}={value}" for key, value in counts.items())
 
 
+def status_summary(project, rows):
+    counts = [w[k] for w in rows for k in ("queued", "sent")]
+    if any(type(n) is not int or n < 0 for n in counts):
+        raise ValueError("Invalid status counts")
+    activity = dict.fromkeys(("Working", "Approval", "Needs input", "Error", "Occupied",
+                              "Idle", "Unknown"), 0)
+    for row in rows:
+        if type(row.get("alive")) is not bool:
+            raise ValueError("Invalid live flag")
+        if row["alive"]:
+            label = row.get("activity")
+            activity[label if isinstance(label, str) and label in activity else "Unknown"] += 1
+    summary = (f"{project}: live={sum(activity.values())}/{len(rows)} "
+               f"queued={sum(counts[::2])} sent={sum(counts[1::2])}")
+    return summary + "".join(f" {key.lower().replace(' ', '_')}={n}"
+                             for key, n in activity.items() if n)
+
+
 def receive_event(db, peer, event, snapshot):
     """Atomically save one status request and its immutable, filtered response."""
     keys = ("channel", "bindingId", "chatId", "eventId", "text")
@@ -127,11 +145,7 @@ def receive_event(db, peer, event, snapshot):
         if command == "tasks":
             body = recent_tasks(project, rows)
         else:
-            counts = [w[k] for w in rows for k in ("queued", "sent")]
-            if any(type(n) is not int or n < 0 for n in counts):
-                raise ValueError("Invalid status counts")
-            body = (f"{project}: live={sum(w['alive'] is True for w in rows)}/{len(rows)} "
-                    f"queued={sum(counts[::2])} sent={sum(counts[1::2])}")
+            body = status_summary(project, rows)
         request = uuid4().hex
         db.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,?)", (*key, text, request, project))
         if channel == "weixin":

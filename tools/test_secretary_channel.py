@@ -26,7 +26,7 @@ class Contract(unittest.TestCase):
         self.event = dict(channel="qq", bindingId=self.binding, chatId="chat",
                           eventId="001", text="status p")
         self.snapshot = dict(windows=[
-            dict(folder="same", secretary=False, alive=True, queued=1, sent=2,
+            dict(folder="same", secretary=False, alive=True, queued=1, sent=2, activity="Approval",
                  progress=dict(window="w1", task="private")),
             dict(folder="same", secretary=False, alive=True, queued=55, sent=33,
                  progress=dict(window="w2", handoff="secret"))])
@@ -70,7 +70,7 @@ class Contract(unittest.TestCase):
         sent = []
         chat.deliver(self.db, request, lambda p: sent.append(p) or "accepted", now=2)
         self.assertEqual(sent, [dict(target=dict(scope="c2c", targetId="owner", msgId="001"),
-                                     text="p: live=1/1 queued=1 sent=2")])
+                                     text="p: live=1/1 queued=1 sent=2 approval=1")])
         self.assertEqual(chat.pending(self.db, 3), [])
 
     def test_weixin_context_expiry_and_unknown_delivery(self):
@@ -139,11 +139,24 @@ class Contract(unittest.TestCase):
             self.assertEqual(len(set(ids)), 1)
             replies = list(filter(None, pool.map(run, ids)))
         self.assertEqual(len(replies), 1)
-        self.assertEqual(replies[0]["text"], "p: live=1/1 queued=1 sent=2")
+        self.assertEqual(replies[0]["text"], "p: live=1/1 queued=1 sent=2 approval=1")
         self.assertEqual(self.receive(), ids[0])
         self.event["text"] = "status other"
         with self.assertRaises(ValueError):
             self.receive()
+
+    def test_activity_is_filtered_and_independent_of_delivery(self):
+        rows = [dict(secretary=False, alive=i != 4, activity=label, queued=0, sent=int(i == 1),
+                     progress=dict(window=str(i))) for i, label in enumerate(
+                         ["Working", "Idle", "Needs input", "private text", "Approval", "Error"])]
+        peer = replace(self.peer, account="team")
+        binding = sc.bind(self.db, peer, {"p": ["0", "1", "2", "3", "4"]})
+        event = dict(self.event, bindingId=binding)
+        request = sc.receive(self.db, peer, event, dict(windows=rows))
+        rows[0]["activity"] = "Error"
+        self.assertEqual(sc.receive(self.db, peer, event, dict(windows=rows)), request)
+        reply = sc.claim(self.db, peer, request, now=0, context_valid=True)
+        self.assertEqual(reply["text"], "p: live=4/5 queued=0 sent=1 working=1 needs_input=1 idle=1 unknown=1")
 
     def test_task_counts_filter_messages_and_freeze_on_replay(self):
         self.event["text"] = "tasks p"
@@ -272,7 +285,7 @@ if __name__ == "__main__":
             sent = []
             chat.deliver(db, request, lambda p: sent.append(p) or "accepted", now=0)
             text = sent[0]["text"] if channel == "qq" else sent[0]["msg"]["item_list"][0]["text_item"]["text"]
-            assert text == "p: live=1/1 queued=0 sent=0"
+            assert text == "p: live=1/1 queued=0 sent=0 unknown=1", text
             if channel == "qq":
                 raw.update(messageId="2", text="tasks p")
             else:
