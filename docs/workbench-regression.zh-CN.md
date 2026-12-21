@@ -294,6 +294,12 @@ awo_codex_continuous_contract 的三轮首次回执均由真实 Codex CLI 调用
 - rc.20 与 0.12.0 试包各通过 Rust 默认测试 298 项，默认跳过 35 项；各通过解包冒烟 5 项。从 rc.19 分别升级，均恢复 2 个 Codex 绑定，无额外窗口。隔离渠道切换、损坏包拒绝、自定义索引保留、预览版阅读器分屏模拟退出与鼠标恢复通过。
 - 本地试包 SHA-256：rc.20 为 `72da6f412b06a79f58702dbe18783daf8e5efd83d33adc15be80ad11186c1612`；0.12.0 为 `96143860d1e7d7dfbbd41830bd0e335ee04f1121cd39763f33419c08d4fbe4dc`。未发布。
 
+## 2026-12-22 AWO 离线快照复测
+
+在带 Cargo 和本地 Codex 的 Windows 环境运行 `D:/anaconda/python.exe -B tools/verify_awo_offline.py E:/github/agent-workflow-orchestrator`。使用可信 AWO 源目录。脚本复制 scripts 顶层 Python 文件、两份示例计划和 docs/maid-isolated-svg.json 到临时目录，逐名核对九项契约。独立运行记录保留在打印的临时路径，不提交。指纹包含本地未提交脚本，不等同于 Git 提交号。
+
+Python 3.12.4，快照 SHA-256 333f6dc7aff4981be0f70e4b332adafb1f5748dfd2374c2301c5bbbdabe8b6c3，9/9 通过（46.47 秒）。本地 CI 固定版本副本 f05e953 缺少计划和桥接文件，预检拒绝启动。此项不证明线上模型或远端 CI 通过。
+
 ## 2026-12-22 秘书状态与投递阻塞一致性
 
 刷新期间锁住解析器，秘书查询 workspace_status(progress=true) 应立即返回 Unknown / refreshing_screen；释放后同一 AGY 主题页应返回 Needs input / agy_theme_setup。不能用前一帧的活动状态拼接后一帧的原因。真实离线混合窗口在 120×36、84×24、160×48 下复核，保持原断言。
