@@ -3583,24 +3583,39 @@ wire_api = "responses"
     let _guard=ChildGuard(install("MAID_TEST_OLD_EXE","old")?.arg("--native-host").arg(&state).spawn()?);
     let old=ready(&state);
     ensure!(old.skew,"Expected a different previous version");
-    let row:Info=serde_json::from_value(old.rpc(json!({"op":"resume","cwd":project,"history":key,"rows":30,"cols":100,"color":true}))?)?;
-    let fields=["Reviewer","Inspect","Verify"].map(String::from);
-    crate::ledger::edit_fields(&roles,&row.id,&Default::default(),&fields)?;
+    let second=write_upgrade_log(&home,&project,"10000000-0000-0000-0000-000000000002","Planner history marker")?;
+    let mut expected=Vec::new();
+    for (history,marker,fields) in [
+        (key,"Synthetic history marker",["Reviewer","Inspect","Verify"]),
+        (second,"Planner history marker",["Planner","Plan","Delegate"]),
+    ] {
+        let row:Info=serde_json::from_value(old.rpc(json!({"op":"resume","cwd":project,"history":history,"rows":30,"cols":100,"color":true}))?)?;
+        let fields=fields.map(String::from);
+        crate::ledger::edit_fields(&roles,&row.id,&Default::default(),&fields)?;
+        expected.push((row.id,history.id,marker,fields));
+    }
+    ensure!(expected[0].0!=expected[1].0,"Duplicate window");
     let verify=|host:&Host|->Result<()>{
         let deadline=Instant::now()+Duration::from_secs(20);
-        loop {
-            let rows=host.list()?;
-            ensure!(rows.len()==1 && rows[0].alive && rows[0].id==row.id,"Expected the same live window");
-            let shot=settled_frame(host,&row.id)?;
-            let mut parser=vt100::Parser::new(shot.rows,shot.cols,0);
-            parser.process(&shot.data);
-            if parser.screen().contents().contains("Synthetic history marker") && codex_checkpoint_prompt(parser.screen()){break}
-            ensure!(Instant::now()<deadline,"Codex did not restore history and reach its prompt");
-            thread::sleep(Duration::from_millis(150));
-        }
+        let rows=host.list()?;
+        ensure!(rows.len()==expected.len(),"Unexpected window count");
         let bindings=host.upgrade_identities()?.context("Missing identities")?;
-        ensure!(bindings.len()==1 && bindings.get(&row.id)==Some(&key.id),"Unexpected binding");
-        ensure!(crate::ledger::snapshot(&roles,&row.id)?==fields,"Role changed");
+        ensure!(bindings.len()==expected.len(),"Unexpected binding count");
+        for (window,id,marker,fields) in &expected {
+            ensure!(rows.iter().any(|r|r.alive && r.id==*window),"Missing live window");
+            ensure!(bindings.get(window)==Some(id),"Unexpected binding");
+            ensure!(crate::ledger::snapshot(&roles,window)?==*fields,"Role changed");
+            loop {
+                let shot=settled_frame(host,window)?;
+                let mut parser=vt100::Parser::new(shot.rows,shot.cols,0);
+                parser.process(&shot.data);
+                let text=parser.screen().contents();
+                ensure!(!expected.iter().any(|(w,_,m,_)|w!=window && text.contains(*m)),"Mixed histories");
+                if text.contains(*marker) && codex_checkpoint_prompt(parser.screen()){break}
+                ensure!(Instant::now()<deadline,"Codex did not restore {marker} and reach its prompt");
+                thread::sleep(Duration::from_millis(150));
+            }
+        }
         Ok(())
     };
     verify(&old)?;
@@ -3609,7 +3624,7 @@ wire_api = "responses"
     ensure!(next.arg("--upgrade-host").status()?.success(),"Upgrade failed");
     let new=Host::negotiated_existing(&state)?;
     let result=verify(&new);
-    new.close(&row.id)?;
+    for (window,..) in &expected {new.close(window)?;}
     new.stop_if_idle()?;
     ensure!(new.version==env!("CARGO_PKG_VERSION"),"Wrong replacement version");
     result
@@ -3620,18 +3635,9 @@ wire_api = "responses"
     let state=base.join("state");
     let home=base.join("codex");
     let project=base.join("project");
-    let sessions=home.join("sessions/2026/12/10");
-    for dir in [&state,&sessions,&project] { std::fs::create_dir_all(dir)?; }
-    let id="10000000-0000-0000-0000-000000000001";
-    let at="2026-12-10T00:00:00.000Z";
-    let log=format!("rollout-2026-12-10T00-00-00-{id}.jsonl");
-    let meta=json!({"timestamp":at,"type":"session_meta","payload":{"id":id,"cwd":project,
-        "timestamp":at,"source":"cli","originator":"codex_cli_rs","cli_version":"0.175.0","model_provider":"offline_fixture"}});
-    let item=json!({"timestamp":at,"type":"response_item","payload":{"type":"message",
-        "role":"user","content":[{"type":"input_text","text":"Synthetic history marker"}]}});
-    let event=json!({"timestamp":at,"type":"event_msg","payload":{"type":"user_message",
-        "message":"Synthetic history marker","images":[],"local_images":[],"text_elements":[]}});
-    std::fs::write(sessions.join(&log), format!("{meta}\n{item}\n{event}\n"))?;
+    std::fs::create_dir_all(state)?;
+    std::fs::create_dir_all(&project)?;
+    let key=write_upgrade_log(&home,&project,"10000000-0000-0000-0000-000000000001","Synthetic history marker")?;
     let port=if fresh {offline_codex_provider()?} else {1};
     if real {
         let dir = serde_json::to_string(&project.to_string_lossy())?;
@@ -3643,9 +3649,23 @@ wire_api = "responses"
             "base_url = \"http://127.0.0.1:{}/v1\"\nenv_key = \"MAID_FIXTURE_API_KEY\"\nwire_api = \"responses\"\n"
         ), dir,port))?;
     }
+    Ok((home,project,key))
+ }
+ fn write_upgrade_log(home:&Path,project:&Path,id:&str,marker:&str)->Result<crate::history::Key>{
+    let sessions=home.join("sessions/2026/12/10");
+    std::fs::create_dir_all(&sessions)?;
+    let at="2026-12-10T00:00:00.000Z";
+    let log=format!("rollout-2026-12-10T00-00-00-{id}.jsonl");
+    let meta=json!({"timestamp":at,"type":"session_meta","payload":{"id":id,"cwd":project,
+        "timestamp":at,"source":"cli","originator":"codex_cli_rs","cli_version":"0.175.0","model_provider":"offline_fixture"}});
+    let item=json!({"timestamp":at,"type":"response_item","payload":{"type":"message",
+        "role":"user","content":[{"type":"input_text","text":marker}]}});
+    let event=json!({"timestamp":at,"type":"event_msg","payload":{"type":"user_message",
+        "message":marker,"images":[],"local_images":[],"text_elements":[]}});
+    std::fs::write(sessions.join(&log), format!("{meta}\n{item}\n{event}\n"))?;
     let key=crate::history::Key { client:crate::history::Client::Codex, id:id.into(),
         log:Some(Path::new("2026/12/10").join(log)) };
-    Ok((home,project,key))
+    Ok(key)
  }
  fn run_upgrade_fixture(automatic:bool,real:bool,fresh:bool,interrupt:bool)->Result<()> {
     let base=std::env::temp_dir().join(format!("maid-exit-resume-{}-{:?}", std::process::id(),

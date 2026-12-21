@@ -12,9 +12,10 @@ Windows 跨包升级专项：分别校验并解压上一版和本次候选 ZIP�
 cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_offline -- --ignored --nocapture
 ```
 
-测试复制两个程序到独立目录，使用本地合成历史，不发模型请求。预检前后和实际升级后均须存在同一活跃窗口、
-同一会话 ID、角色三字段、原消息和可输入提示符。零窗口切换不算通过。若出现 SQLite migration 23，
-记录临时目录与客户端版本，按启动失败排查，不复制生产数据库。该项不覆盖多窗口并发迁移。
+测试复制两个程序到独立目录，使用本地合成历史，不发模型请求。同项目同时恢复 Reviewer 和 Planner 两个 Codex 窗口。
+预检前后和实际升级后均须恰有两个活跃窗口，逐一核对窗口 ID、会话 ID、角色三字段、原消息和可输入提示符。
+任一窗口出现另一窗口的历史标记、额外恢复或零窗口切换均不通过。若出现 SQLite migration 23，
+记录临时目录与客户端版本，按启动失败排查，不复制生产数据库。该项不覆盖不同客户端混合迁移。
 
 在 workbench 运行 cargo test --locked；本机发版前追加 -- --include-ignored。在仓库根目录运行 Python unittest discover 和 tools/package_windows.py。解压后验证版本、帮助、客户端、诊断、PTY、多会话和队列冒烟。CI 只运行工作流中列出的子集。
 
