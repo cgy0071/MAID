@@ -2,10 +2,35 @@
 import argparse
 import hashlib
 import os
+import posixpath
+import re
 from pathlib import Path
 import subprocess
 import tempfile
 import zipfile
+from urllib.parse import unquote, urlsplit
+
+
+def verify_documents(package):
+    """Check the portable layout, where the two start guides move to the root."""
+    names = set(package.namelist())
+    required = {"START-HERE.md", "START-HERE.zh-CN.md", "secretary-guide.en.md",
+                "secretary-guide.zh-CN.md", "docs/roadmap.zh-CN.md", "docs/project-skills.zh-CN.md"}
+    for skill in ("maid-workbench", "maid-project-files"):
+        required.update({f"skills/{skill}/SKILL.md", f"skills/{skill}/agents/openai.yaml"})
+    for name in sorted(required):
+        if name not in names or not package.read(name).strip():
+            raise ValueError(f"Missing or empty portable document: {name}")
+        if not name.endswith(".md"):
+            continue
+        text = package.read(name).decode("utf-8")
+        for link in re.findall(r"\]\(([^)\s]+)\)", text):
+            url = urlsplit(link)
+            if url.scheme in ("https", "http", "mailto") or not url.path:
+                continue
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(url.path)))
+            if url.scheme or url.netloc or target not in names:
+                raise ValueError(f"Broken portable link in {name}: {link}")
 
 
 def verify(archive):
@@ -19,6 +44,7 @@ def verify(archive):
     with tempfile.TemporaryDirectory(prefix="maid package ") as tmp:
         root = Path(tmp)
         with zipfile.ZipFile(archive) as package:
+            verify_documents(package)
             package.extractall(root)
         exe = root / "maid.exe"
         options = dict(cwd=root, env=env, timeout=60, check=True)
