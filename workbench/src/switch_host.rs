@@ -1,5 +1,7 @@
 //! Explicit, bounded upgrade of saved conversations in the installed workspace.
-use crate::host::{activity_label, Host, Info, Snapshot, UpgradeBlocker};
+use crate::host::{Host, Info, UpgradeBlocker};
+use crate::adapters::exit::{protocol,empty,confirmed};
+#[cfg(test)] use crate::host::{activity_label,Snapshot};
 use anyhow::{ensure, Context, Result};
 use std::{path::Path, thread::sleep, time::{Duration, Instant}};
 
@@ -65,70 +67,27 @@ fn old_host_labels_follow_sidebar_and_disambiguate_only_duplicates() {
 // A diagnostic must never make an unrecognized prompt eligible for shutdown.
 pub(super) fn activity_reason<'a>(host:&Host, w:&'a Info)->&'a str {
     if w.activity!="Unknown" && !w.activity.is_empty() {return &w.activity}
-    if w.kind=="agy" {
+    if let Some(diagnostic)=protocol(&w.kind).and_then(|p|p.diagnostic) {
         if let Ok(shot)=host.snapshot(&w.id,0) {
-            if let Some(reason)=agy_editor_reason(&shot) {return reason}
+            if let Some(reason)=diagnostic(&shot) {return reason}
         }
     }
     "Cannot verify idle state. Open the client and check for prompts or unsaved input."
 }
 
-fn agy_editor_reason(shot:&Snapshot)->Option<&'static str>{
-    let (row,col)=shot.cursor_position?;
-    if shot.hide_cursor || shot.scroll!=0 || row==0 || row>=shot.rows || col<=2 || col>=shot.cols {return None}
-    let mut parser=vt100::Parser::new(shot.rows,shot.cols,0);
-    parser.process(&shot.data);
-    let lines:Vec<_>=parser.screen().rows(0,shot.cols).collect();
-    let i=usize::from(row);
-    let rule=|line:&str|line.trim().chars().count()>=8 && line.trim().chars().all(|c|c=='\u{2500}');
-    if !rule(&lines[i-1]) || !lines[i].trim_start().starts_with("> ") {return None}
-    if lines[..i-1].iter().rev().find(|line|!line.trim().is_empty())
-        .is_some_and(|line|line.trim_start().starts_with("Error")) {
-        return Some("Check the AGY error above the editor and save any draft before retrying.")
-    }
-    Some("AGY editor may contain a draft. Check and save it before retrying.")
-}
-
 #[test]
 fn agy_upgrade_diagnostics_preserve_unknown_editor_and_hide_content(){
+    let diagnostic=protocol("agy").unwrap().diagnostic.unwrap();
     let mut shot=Snapshot{data:"Error: private details\r\n----------------\r\n> draft".replace('-', "\u{2500}").into_bytes(),
         rows:6,cols:40,scroll:0,generation:0,cursor_position:Some((2,7)),hide_cursor:false,
         alternate_screen:false,mouse_mode:false,max_scroll:None};
-    let reason=agy_editor_reason(&shot).unwrap();
+    let reason=diagnostic(&shot).unwrap();
     assert!(reason.contains("AGY error") && !reason.contains("private"));
     assert!(!empty("agy",&shot));
     shot.data="normal reply\r\n----------------\r\n> draft".replace('-', "\u{2500}").into_bytes();
-    assert!(agy_editor_reason(&shot).unwrap().contains("may contain"));
+    assert!(diagnostic(&shot).unwrap().contains("may contain"));
     shot.cursor_position=Some((2,2));
-    assert_eq!(agy_editor_reason(&shot),None);
-}
-
-fn empty(kind: &str, shot: &Snapshot) -> bool {
-    if kind=="grok" {return grok_prompt(shot,false)}
-    let Some((row, 2)) = shot.cursor_position else { return false };
-    if shot.hide_cursor || shot.scroll != 0 || row == 0 || row >= shot.rows { return false }
-    let mut parser = vt100::Parser::new(shot.rows, shot.cols, 0);
-    parser.process(&shot.data);
-    let screen = parser.screen();
-    if activity_label(kind, screen) != "Idle" { return false }
-    let lines: Vec<_> = screen.rows(0, shot.cols).collect();
-    let i = usize::from(row);
-    let rule = |line: &str| line.trim().chars().count() >= 8 && line.trim().chars().all(|c| c == '─');
-    if !rule(&lines[i-1]) || lines.iter().rev().take(12).any(|v| {
-        let v=v.to_ascii_lowercase();
-        v.contains("esc to interrupt") || v.contains("working (") || v.contains("again to exit")
-    }) { return false }
-    match kind {
-        "codex" => lines[i].trim() == "› Ask Codex to do anything",
-        "agy" => {
-            let text = lines[i].trim();
-            (text == ">" || text.starts_with("> Auto mode:") || text.starts_with("> Plan mode:")
-                || text.starts_with("> Accept edits mode:"))
-                && lines.get(i+1).is_some_and(|v| rule(v))
-                && lines[i+2..].iter().any(|v| v.trim().starts_with("? for shortcuts"))
-        }
-        _ => false,
-    }
+    assert_eq!(diagnostic(&shot),None);
 }
 
 fn inspect(host: &Host) -> Result<Vec<(Info,u64)>> {
@@ -209,35 +168,6 @@ fn stable(host:&Host, w:&Info, generation:u64) -> Result<()> {
     anyhow::bail!("{} is still redrawing. Retry when idle.",w.name)
 }
 
-fn grok_prompt(shot:&Snapshot,confirm:bool)->bool {
-    let Some((row,6))=shot.cursor_position else{return false};
-    if shot.hide_cursor || shot.scroll!=0 || row==0 {return false}
-    let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
-    p.process(&shot.data);
-    let rows:Vec<_>=p.screen().rows(0,shot.cols).collect();
-    let i=row as usize;
-    if i+2>=rows.len() || !rows[i-1].trim().starts_with('┌')
-        || rows[i].trim().trim_matches('│').trim()!=">"
-        || !rows[i+1].trim().starts_with('└') {return false}
-    let mut footer=rows[i+2..].iter().map(|s|s.trim()).filter(|s|!s.is_empty());
-    let Some(line)=footer.next() else{return false};
-    if footer.next().is_some(){return false}
-    if confirm { line.eq_ignore_ascii_case("Ctrl+d:press again to quit") }
-    else { activity_label("grok",p.screen())=="Idle" }
-}
-
-fn confirm_agy(shot:&Snapshot)->bool {
-    let Some((row,2))=shot.cursor_position else{return false};
-    let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
-    p.process(&shot.data);
-    let lines:Vec<_>=p.screen().rows(0,shot.cols).collect();
-    let i=row as usize;
-    !shot.hide_cursor && shot.scroll==0 && i+2<lines.len()
-        && activity_label("agy",p.screen())=="Idle"
-        && lines[i+1].trim().starts_with("────────")
-        && lines[i+2].trim().to_ascii_lowercase().starts_with("press ctrl+c again to exit")
-}
-
 #[cfg(test)]
 pub(crate) fn drain_fixture(host:&Host)->Result<()> {
     let stale=inspect(host)?;
@@ -293,24 +223,24 @@ fn drain_checked(host:&Host,plan:&[(Info,u64)],partial:bool,check:impl FnOnce()-
             ensure!(!host.tasks()?.iter().any(|t|matches!(t["status"].as_str(),Some("queued"|"sent"))
                 && (!partial || t["from"]==w.id || t["to"]==w.id || t["from"].is_null() || t["to"].is_null())),"Task pending");
             stable(host,w,*g)?;
-            if matches!(w.kind.as_str(),"agy"|"grok") {
-                let grok=w.kind=="grok";
-                let key=if grok {4} else {3};
-                let mut confirmed=false;
-                host.input(&w.id,&[key])?;
+            let exit=protocol(&w.kind).context("No managed exit protocol")?;
+            let key=exit.key;
+            host.input(&w.id,&[key])?;
+            if exit.needs_confirmation() {
+                let mut acknowledged=false;
                 let until=Instant::now()+Duration::from_millis(900);
                 while Instant::now()<until {
                     sleep(Duration::from_millis(50));
                     let shot=host.snapshot(&w.id,0)?;
-                    if shot.generation!=*g && (if grok {grok_prompt(&shot,true)} else {confirm_agy(&shot)}) && Instant::now()<until {
+                    if shot.generation!=*g && confirmed(&w.kind,&shot) && Instant::now()<until {
                         host.input(&w.id,&[key])?;
-                        confirmed=true;
+                        acknowledged=true;
                         break
                     }
                 }
-                ensure!(confirmed || !host.list()?.iter().any(|v|v.id==w.id && v.alive),
+                ensure!(acknowledged || !host.list()?.iter().any(|v|v.id==w.id && v.alive),
                     "{} did not confirm exit. Inspect the client before retrying.",w.name);
-            } else {host.input(&w.id,&[4])?;}
+            }
         }
         Ok(())
     })();
@@ -529,12 +459,22 @@ mod tests {
             cursor_position:Some((1,2)),hide_cursor:false,alternate_screen:false,mouse_mode:false,
             rows:12,cols:60,scroll:0,generation:4,max_scroll:None};
         assert!(empty("agy",&shot));
-        assert!(!confirm_agy(&shot));
+        assert!(!confirmed("agy",&shot));
         shot.data="────────\r\n> draft\r\n────────\r\n? for shortcuts".as_bytes().to_vec();
         assert!(!empty("agy",&shot));
         shot.data="────────\r\n> \r\n────────\r\npress ctrl+c again to exit".as_bytes().to_vec();
-        assert!(confirm_agy(&shot));
+        assert!(confirmed("agy",&shot));
         assert!(!empty("agy",&shot));
+        assert!(!confirmed("codex",&shot));
+        assert!(!confirmed("grok",&shot));
+        shot.hide_cursor=true;
+        assert!(!confirmed("agy",&shot));
+        shot.hide_cursor=false;
+        shot.data="────────\r\n> unsaved\r\n────────\r\npress ctrl+c again to exit".as_bytes().to_vec();
+        assert!(!confirmed("agy",&shot));
+        for kind in ["unknown","shell","claude","pi","dsh"]{
+            assert!(protocol(kind).is_none());
+        }
     }
 
     #[cfg(windows)]
@@ -585,7 +525,7 @@ mod tests {
             let wait_idle=|h:&Host|->Result<()> {
                 for _ in 0..100 {
                     let shot=h.snapshot(&w.id,0)?;
-                    if grok_prompt(&shot,false){return Ok(())}
+                    if empty("grok",&shot){return Ok(())}
                     let mut parser=vt100::Parser::new(shot.rows,shot.cols,0);
                     parser.process(&shot.data);
                     if activity_label("grok",parser.screen())=="Needs input" {

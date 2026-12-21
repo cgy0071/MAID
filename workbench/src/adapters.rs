@@ -3,6 +3,7 @@ mod agy;
 mod claude;
 mod codex;
 mod dsh;
+pub(crate) mod exit;
 mod grok;
 mod pi;
 
@@ -146,6 +147,7 @@ pub fn launch(kind: &str) -> Launch {
 }
 
 pub struct Adapter {
+    exit: Option<exit::ExitProtocol>,
     launch: Launch,
     activity: Option<Activity>,
     handoff: Handoff,
@@ -157,9 +159,10 @@ pub struct Adapter {
 }
 
 macro_rules! adapters {
-    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)?)),+ $(,)?) => {
+    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)?)),+ $(,)?) => {
         pub const CLIENTS: &[&str] = &[$($kind),+];
         const ALL: &[Adapter] = &[$(Adapter {
+            exit: adapters!(@probe $($exit)?),
             launch: adapters!(@launch $($launch)?),
             handoff: Handoff::$mode, activity: adapters!(@probe $($activity)?),
             blocker: adapters!(@probe $($probe)?), kind: $kind, package: $package, resume: $resume, followup: $followup,
@@ -173,11 +176,11 @@ macro_rules! adapters {
 
 adapters! {
     ("shell", None, None, cfg!(windows), None),
-    ("codex", None, Some(Resume::Id("resume")), true, Managed, launch=CodexSettings, blocker=codex::blocker),
+    ("codex", None, Some(Resume::Id("resume")), true, Managed, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker),
     ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, launch=ClaudeConfig, blocker=claude::blocker),
-    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity),
+    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity),
     ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, launch=DshPatch, blocker=dsh::blocker),
-    ("grok", None, Some(Resume::Id("--resume")), false, Managed, blocker=grok::blocker, activity=grok::activity),
+    ("grok", None, Some(Resume::Id("--resume")), false, Managed, exit=exit::GROK, blocker=grok::blocker, activity=grok::activity),
     ("opencode", None, None, false, None),
     ("pi", None, Some(Resume::PiLog("--session")), false, ManualResume, launch=PiExtension, blocker=pi::blocker),
     ("gemini", Some("@google/gemini-cli"), None, false, None),
@@ -239,6 +242,7 @@ mod tests {
         for a in ALL {
             assert!(seen.insert(a.kind));
             assert_eq!(a.resume.is_some(), a.handoff != Handoff::None);
+            assert_eq!(a.exit.is_some(), a.handoff == Handoff::Managed);
             assert_eq!(a.handoff.tracks_exit(), matches!(a.kind,"codex"|"agy"|"grok"|"claude"));
             assert_eq!(a.handoff == Handoff::Managed, matches!(a.kind,"codex"|"agy"|"grok"));
             assert_eq!(a.resume.is_some(), matches!(a.kind, "codex" | "claude" | "agy" | "grok" | "dsh" | "pi"));
