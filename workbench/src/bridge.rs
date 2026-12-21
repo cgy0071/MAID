@@ -630,16 +630,22 @@ mod tests{
     fn awo_lost_enqueue_ack_contract() -> Result<()> {
         run_awo_contract(true,Some("--lost-ack"))
     }
+    #[test]
+    #[ignore = "requires AWO_ROOT and AWO_PYTHON with serve-plans support"]
+    fn awo_restart_before_receipt_contract() -> Result<()> {
+        run_awo_contract(true,Some("--before-receipt"))
+    }
     fn run_awo_contract(plan:bool,service:Option<&str>) -> Result<()> {
         use std::io::{BufRead, BufReader, Write};
         use std::process::{Command, Stdio};
-        let recovery=matches!(service,Some("--recovery"|"--lost-ack"));
+        let awaiting=service==Some("--before-receipt");
+        let recovery=awaiting || matches!(service,Some("--recovery"|"--lost-ack"));
         let (mut h, lead, draw) = fixture(if service==Some("--lost-ack") {"awo-lost-ack"} else if recovery {"awo-recovery"} else if service.is_some() {"awo-scheduler"} else if plan {"awo-plan"} else {"awo-rounds"})?;
         let root = Path::new(lead["launch_cwd"].as_str().unwrap());
         let ledger=root.join("host.sqlite3");
         let reopen=||->Result<Connection>{
             let db=Connection::open(&ledger)?;
-            init_task_ledger(&db)?;
+            start_task_ledger(&db)?;
             Ok(db)
         };
         if recovery {
@@ -689,7 +695,7 @@ mod tests{
             // Simulate terminal acknowledgement only, never send to real clients.
             let notices:i64=h.db()?.query_row("SELECT count(*) FROM bridge WHERE notice=1",[],|r|r.get(0))?;
             // Leave the second reminder queued until the controller records the verdict.
-            if !recovery && (q["op"]=="queue_checked" || (q["op"]=="notify" && notices!=2)) && reply["status"]=="queued" {
+            if (!recovery || awaiting) && (q["op"]=="queue_checked" || (q["op"]=="notify" && notices!=2)) && reply["status"]=="queued" {
                 let notice = q["op"]=="notify";
                 let key = if notice { &q["event"] } else { &q["key"] };
                 let id: String = h.db()?.query_row(
@@ -709,7 +715,7 @@ mod tests{
         ensure!(child.wait()?.success(), "AWO workflow failed");
         if recovery {
             assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,1);
-            assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE status='failed' AND failure_reason='binding_changed' AND delivery_started=0",[],|r|r.get::<_,i64>(0))?,1);
+            assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE status='failed' AND failure_reason='host_restarted' AND delivery_started=0 AND (sent_at>0)=?",[awaiting],|r|r.get::<_,i64>(0))?,1);
             return Ok(())
         }
         for notice in [false,true] {

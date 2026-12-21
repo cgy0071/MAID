@@ -9,7 +9,8 @@ awo, root = map(Path, sys.argv[1:3])
 plan = Path(sys.argv[3]) if len(sys.argv) >= 4 else None
 scheduler = sys.argv[4:] == ["--scheduler"]
 lost_ack = sys.argv[4:] == ["--lost-ack"]
-recovery = lost_ack or sys.argv[4:] == ["--recovery"]
+before_receipt = sys.argv[4:] == ["--before-receipt"]
+recovery = lost_ack or before_receipt or sys.argv[4:] == ["--recovery"]
 sys.path.insert(0, str(awo / "scripts"))
 from awo_agent import run
 from maid_rpc import MaidRPC
@@ -73,7 +74,7 @@ def service_cycle(first):
                 if snapshot and op == "lookup" and result:
                     assert request["key"] == result["key"] == host.last_key
                     assert result["id"] == next(iter(host.packets))
-                    assert result["status"] == "queued"
+                    assert result["status"] == ("sent" if before_receipt else "queued")
                     return snapshot["figure"]["task"]
                 print(json.dumps(result), file=child.stdin, flush=True)
             raise AssertionError("service exited before a repeated lookup")

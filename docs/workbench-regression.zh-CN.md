@@ -83,12 +83,14 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 - Rust: 290 passed, 29 ignored by default. Host sound test: synthetic Codex frames, launch change, approval deduplication and mute/unmute with a recording callback; no speaker playback.
 
-### AWO 调度中断（2026-12-21）
+### AWO 调度中断（2026-12-22）
 
 AWO ee68122，D:/anaconda/python.exe 3.12.4，独立临时目录。设置 AWO_ROOT、AWO_PYTHON 和指向 AWO examples/maid-m03-1217.json 的 AWO_TEST_PLAN 后执行
-`cargo test --locked --manifest-path workbench/Cargo.toml host::bridge::tests::awo_ -- --ignored --nocapture`，5/5 通过。
+`cargo test --locked --manifest-path workbench/Cargo.toml host::bridge::tests::awo_ -- --ignored --nocapture`，6/6 通过。同期 Rust 默认回归 290 通过，30 默认跳过（含上述六项）。
 
-除常规两轮、图与 caption、调度器和已确认入队后重启外，另在宿主写入队列但尚未向调度进程返回确认时终止该进程。重启后只查原键，投递 ID 和任务 ID 不变，未再次调用 queue_checked，caption 仍等待。重新打开宿主账本后旧控制方被拒，唯一任务未开始投递，失败原因为 binding_changed。使用真实 AWO 调度进程、测试宿主和模拟终端，未验证真实客户端长时间无人值守。
+除常规两轮、图与 caption、调度器外，分别在入队未收到确认、已确认入队、模拟终端已提交但未回执时终止调度进程。重启后只查原键，投递 ID 和任务 ID 不变，未再次调用 queue_checked，caption 仍等待。前两种状态为 queued，第三种为 sent。
+
+随后重新打开账本并调用正式宿主启动使用的 start_task_ledger，旧控制方被拒，唯一任务标记为 host_restarted，仅第三种保留非零 sent_at。旧测试只重新打开数据库，所得 binding_changed 不能代表启动清理结果。使用真实 AWO 调度进程、测试宿主和模拟终端，未验证完整宿主进程重启或真实客户端长时间无人值守。下方试包早于本次调整。
 
 ### 2026-12-22 · 正式版隔离试构建（未发布）
 

@@ -1966,10 +1966,14 @@ fn init_task_ledger(db:&rusqlite::Connection)->Result<()> {
  db.execute_batch("CREATE INDEX IF NOT EXISTS tasks_awaiting_receipt ON tasks(to_window) WHERE status='sent'")?;
  Ok(())
 }
+fn start_task_ledger(db:&rusqlite::Connection)->Result<()> {
+ init_task_ledger(db)?;
+ db.execute("UPDATE tasks SET status='failed',failure_reason='host_restarted',delivery_started=0 WHERE status IN ('queued','sent')",[])?;
+ Ok(())
+}
 pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  let name=pipe::name(state)?;let mut listener=pipe::listener(&name,true)?;let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
- init_task_ledger(&db)?;
- db.execute("UPDATE tasks SET status='failed',failure_reason='host_restarted',delivery_started=0 WHERE status IN ('queued','sent')",[])?;
+ start_task_ledger(&db)?;
  crate::upgrade::init(&db)?;
  let mut hub=Hub{db:Some(db),state:state.to_string_lossy().into_owned(),..Default::default()};
  hub.restore_upgrade(|cp| {
