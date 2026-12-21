@@ -1251,7 +1251,10 @@ chat.deliver(db, sys.argv[3], submit, now=1)
                 chat.deliver(db, request, self.fail, now=0)
             sc.revoke(db, self.binding)
             binding = sc.bind(db, self.peer, {"p": ["w1"]})
-            fresh = sc.receive(db, self.peer, dict(self.event, bindingId=binding), self.snapshot)
+            with self.assertRaisesRegex(PermissionError, "previous work chat binding"):
+                sc.receive(db, self.peer, dict(self.event, bindingId=binding), self.snapshot)
+            fresh = sc.receive(db, self.peer, dict(self.event, bindingId=binding, eventId="002"),
+                               self.snapshot)
             self.assertNotEqual(fresh, request)
             self.assertEqual(WorkChat(self.peer, binding).pending(db, 1), [fresh])
 
@@ -1344,7 +1347,39 @@ chat.deliver(open_store(sys.argv[2]), sys.argv[4], lambda payload: os._exit(42),
         self.event["bindingId"] = sc.bind(self.db, self.peer, {"p": ["w1"]})
         with self.assertRaises(PermissionError):
             sc.claim(self.db, self.peer, request, now=1, context_valid=True)
+        with self.assertRaisesRegex(PermissionError, "previous work chat binding"):
+            self.receive()
+        self.event["eventId"] = "002"
         self.assertNotEqual(request, self.receive())
+
+    def test_prior_events_cannot_use_replacement_work_account_grants(self):
+        from secretary_demo import event
+        drafts.initialize(self.db)
+        for platform in ("qq", "weixin"):
+            chat = self.adapter(platform)
+            peer = chat.peer
+            current = ("p", "w1", "Draw", "first")
+            target = drafts.allow_local(self.db, chat.binding, *current)
+            query = event(platform, "001", "status p")
+            draft = event(platform, "002", "draft\nfigure.svg\nCheck units")
+            chat.ingest(self.db, query, self.snapshot)
+            chat.preview(self.db, draft, target=target, current=current, now=1)
+            sc.revoke(self.db, chat.binding)
+            with closing(sc.open_store(self.path)) as db:
+                binding = sc.bind(db, peer, {"p": ["w2"]})
+                new = WorkChat(peer, binding)
+                current = ("p", "w2", "Draw", "second")
+                target = drafts.allow_local(db, binding, *current)
+                with self.assertRaisesRegex(PermissionError, "previous work chat binding"):
+                    new.ingest(db, query, self.snapshot)
+                with self.assertRaisesRegex(PermissionError, "previous work chat binding"):
+                    new.preview(db, draft, target=target, current=current, now=2)
+                with self.assertRaisesRegex(PermissionError, "previous work chat binding"):
+                    new.ingest(db, event(platform, "002", "status p"), self.snapshot)
+                self.assertEqual(db.execute("SELECT count(*) FROM inbox WHERE binding=?",
+                                            (binding,)).fetchone(), (0,))
+                new.ingest(db, event(platform, "003", "status p"), self.snapshot)
+                self.assertEqual(len(new.pending(db, 3)), 1)
 
     def test_retry_limit_and_final_states(self):
         for result, expected in [("not_submitted", "failed"), ("uncertain", "unknown"),

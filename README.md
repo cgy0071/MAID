@@ -151,6 +151,8 @@ If dragging is unavailable, press `Y` in a read-only chat. Use the arrow keys an
 
 **Offline private chat demo (source only)**: From the repository root, run `python -X utf8 tools/secretary_demo.py qq` with Python 3.10+. Replace `qq` with `weixin` to simulate Weixin. Use `both` to share a temporary ledger across two independent work chats. Prefix each command except `quit` with the platform, e.g. `qq draft q.md Write report` then `weixin confirm`. Weixin cannot confirm the QQ draft. Use `qq confirm` to confirm it locally.
 
+After rebinding a private chat, send a new message. The offline ledger rejects events already recorded for that work account and peer under a previous binding, even after restart. Other accounts can use the same event number independently.
+
 Single-platform examples:
 
 ```text

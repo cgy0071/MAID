@@ -252,6 +252,16 @@ def status_summary(project, rows):
                              for key, n in activity.items() if n)
 
 
+def reject_rebound_event(db, peer, binding, event):
+    """Called under BEGIN IMMEDIATE, after verifying the current binding."""
+    if db.execute("""SELECT 1 FROM bindings b JOIN inbox i
+                     ON (i.channel,i.binding,i.chat)=(b.channel,b.binding,b.chat)
+                     WHERE b.channel=? AND b.account=? AND b.sender=? AND b.chat=?
+                       AND b.binding<>? AND i.event=? LIMIT 1""",
+                  (peer.channel, peer.account, peer.sender, peer.chat, binding, event)).fetchone():
+        raise PermissionError("Event belongs to a previous work chat binding")
+
+
 def receive_event(db, peer, event, snapshot):
     """Atomically save one status request and its immutable, filtered response."""
     keys = ("channel", "bindingId", "chatId", "eventId", "text")
@@ -267,6 +277,7 @@ def receive_event(db, peer, event, snapshot):
     with db:
         db.execute("BEGIN IMMEDIATE")
         windows = authorize(db, peer, binding, project, command)
+        reject_rebound_event(db, peer, binding, event_id)
         saved = db.execute("""SELECT body,request FROM inbox
             WHERE (channel,binding,chat,event)=(?,?,?,?)""", key).fetchone()
         if saved:

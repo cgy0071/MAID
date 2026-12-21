@@ -1,7 +1,7 @@
 """Offline work-chat task previews. Confirmation never queues or executes work."""
 from uuid import uuid4
 
-from secretary_channel import check_peer, context_ready, record_context
+from secretary_channel import check_peer, context_ready, record_context, reject_rebound_event
 
 
 def initialize(db):
@@ -78,6 +78,7 @@ def record_event(db, peer, target, event, *, current, now, body=None, output=Non
         binding = row[0]
         if expected_binding is not None and binding != expected_binding:
             raise PermissionError("Work chat binding changed")
+        reject_rebound_event(db, peer, binding, event)
         prior = db.execute("""SELECT kind,id,target,body,output FROM preview_events
             JOIN previews ON preview=id WHERE binding=? AND event=?""", (binding, event)).fetchone()
         if prior:
