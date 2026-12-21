@@ -4,6 +4,13 @@
 
 ## 自动回归
 
+秘书与 AWO 隔离回归（2026-12-21，AWO ee68122，D:/anaconda/python.exe 3.12.4）：
+
+- 默认测试 `secretary_cross_project_delivers_once_after_input_release`：跨项目目标持有输入时连续查原键三次，释放后确认送达，同键重试仍只有一笔记录。
+- 设置 AWO_ROOT 为本地 AWO 源码根目录，AWO_PYTHON 为 Python 绝对路径，AWO_TEST_PLAN 为该源码的 examples/maid-m03-1217.json。运行
+  `cargo test --locked --manifest-path workbench/Cargo.toml host::bridge::tests::awo_ -- --ignored`。三项通过，各用独立临时账本。
+- 调度专项以 examples/maid-plan.json 新建计划，重复执行 serve-plans --once。首图退回，修正版验收后才生成图注，完成后再轮询为空。使用真实调度代码和 Rust 测试宿主，模拟客户端提交、交付和审核；未覆盖持续运行服务或真实客户端跨重启无人值守。
+
 Windows 跨包升级专项：分别校验并解压上一版和本次候选 ZIP。在独立 PowerShell 中设置
 `MAID_TEST_OLD_EXE`、`MAID_TEST_NEW_EXE` 为两个 maid.exe 的绝对路径，TEMP 和 TMP 指向可写的隔离目录。
 使用与候选版本一致的源码和已安装的 Codex，运行：

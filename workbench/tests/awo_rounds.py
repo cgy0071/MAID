@@ -4,7 +4,8 @@ from pathlib import Path
 import sys
 
 awo, root = map(Path, sys.argv[1:3])
-plan = Path(sys.argv[3]) if len(sys.argv) == 4 else None
+plan = Path(sys.argv[3]) if len(sys.argv) >= 4 else None
+scheduler = sys.argv[4:] == ["--scheduler"]
 sys.path.insert(0, str(awo / "scripts"))
 from awo_agent import run
 from maid_rpc import MaidRPC
@@ -35,6 +36,12 @@ def cli(*args):
     return run(state, host, list(args))
 
 
+def advance():
+    if scheduler:
+        return cli("serve-plans", "--once")[name]
+    return cli("plan-step", name)
+
+
 cli("init-isolated", "--project", str(root))
 grant_path = state / "maid-grant.json"
 grant = json.loads(grant_path.read_text(encoding="utf-8"))
@@ -52,8 +59,9 @@ if plan:
     assert check["reviewer"]["model"] == reviewer_rule["models"][0]
     name = json.loads(plan.read_text(encoding="utf-8-sig"))["id"]
     assert not cli("plan-add", str(plan))["dispatched"]
-    step = ("plan-step", name)
-    nodes = cli(*step)["nodes"]
+    if scheduler:
+        cli("plan-enable", name)
+    nodes = advance()["nodes"]
     assert nodes["caption"]["phase"] == "waiting"
     row = nodes["figure"]
 else:
@@ -69,9 +77,9 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
     if plan:
         assert output.parent == root / "awo-test-output"
         if seq == 1:
-            assert output.name == "Fig5.svg"
+            assert output.name == ("figure.svg" if scheduler else "Fig5.svg")
         else:
-            assert output.name.startswith("repair-") and output.name.endswith("-Fig5.svg")
+            assert output.name.startswith("repair-") and output.name.endswith("-" + original.name)
     label = "10" if seq == 1 else "10 ms"
     svg = f'<svg xmlns="http://www.w3.org/2000/svg"><text x="5" y="20">{label}</text></svg>'
     output.write_text(svg, encoding="utf-8")
@@ -79,8 +87,11 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
     report = dict(summary=label, checks=["value preserved"], issues=[], paths=spec["artifacts"])
     for _ in range(2):
         assert host.report(delivery, report)["seq"] == seq
-    cli("resume")
-    cli("resume")
+    for _ in range(2):
+        if scheduler:
+            assert advance()["nodes"]["caption"]["phase"] == "waiting"
+        else:
+            cli("resume")
     status = cli("status", task)
     assert status["phase"] == "pending_review"
     assert status["notification"] == ("sent" if seq == 1 else "queued")
@@ -103,7 +114,7 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
             original.write_bytes(saved)
     row = cli(*decision)
     if plan and seq == 1:
-        nodes = cli(*step)["nodes"]
+        nodes = advance()["nodes"]
         assert nodes["caption"]["phase"] == "waiting"
         row = nodes["figure"]
     if seq == 2:
@@ -117,7 +128,7 @@ assert [e["id"] for e in host.events()] == list(host.packets)
 assert not host.events(2)
 
 if plan:
-    caption = cli(*step)["nodes"]["caption"]
+    caption = advance()["nodes"]["caption"]
     delivery = next(reversed(host.packets))
     packet = host.packets[delivery]
     assert packet["task_id"] == caption["task"]
@@ -131,13 +142,17 @@ if plan:
     Path(spec["binding_artifact"]).write_text(tag, encoding="utf-8")
     report = dict(summary=text, checks=["unit matches"], issues=[], paths=spec["artifacts"])
     assert host.report(delivery, report)["seq"] == 3
-    cli("resume")
-    cli("resume")
+    for _ in range(2):
+        advance() if scheduler else cli("resume")
     review = root / "caption-review.md"
     review.write_text(tag + "\nVerdict: accept\nEvidence: " + text, encoding="utf-8")
     cli("review", caption["task"], "--file", str(review), "--verdict", "accept")
-    final = cli(*step)
-    assert final["phase"] == "complete" and cli(*step) == final
+    final = advance()
+    assert final["phase"] == "complete"
+    if scheduler:
+        assert cli("serve-plans", "--once") == {}
+    else:
+        assert advance() == final
     assert final["manifest"]["nodes"]["figure"]["task"] == task
     assert final["manifest"]["nodes"]["caption"]["task"] == caption["task"]
     assert len(host.packets) == 3

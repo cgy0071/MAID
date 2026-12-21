@@ -606,17 +606,22 @@ mod tests{
     #[test]
     #[ignore = "requires AWO_ROOT and AWO_PYTHON"]
     fn awo_two_round_contract() -> Result<()> {
-        run_awo_contract(false)
+        run_awo_contract(false,false)
     }
     #[test]
     #[ignore = "requires AWO_ROOT, AWO_PYTHON and an offline AWO_TEST_PLAN"]
     fn awo_figure_caption_contract() -> Result<()> {
-        run_awo_contract(true)
+        run_awo_contract(true,false)
     }
-    fn run_awo_contract(plan:bool) -> Result<()> {
+    #[test]
+    #[ignore = "requires AWO_ROOT and AWO_PYTHON with serve-plans support"]
+    fn awo_scheduler_contract() -> Result<()> {
+        run_awo_contract(true,true)
+    }
+    fn run_awo_contract(plan:bool,scheduler:bool) -> Result<()> {
         use std::io::{BufRead, BufReader, Write};
         use std::process::{Command, Stdio};
-        let (mut h, lead, draw) = fixture(if plan {"awo-plan"} else {"awo-rounds"})?;
+        let (mut h, lead, draw) = fixture(if scheduler {"awo-scheduler"} else if plan {"awo-plan"} else {"awo-rounds"})?;
         let root = Path::new(lead["launch_cwd"].as_str().unwrap());
         crate::ledger::edit_fields(&root.join("roles.sqlite3"), lead["session_id"].as_str().unwrap(),
             &["lead".into(), String::new(), String::new()], &["PaperLead".into(), String::new(), String::new()])?;
@@ -625,7 +630,9 @@ mod tests{
         command
             .args(["-I", "-B", "-X", "utf8", "tests/awo_rounds.py"])
             .arg(std::env::var("AWO_ROOT")?).arg(root);
-        if plan {command.arg(std::env::var("AWO_TEST_PLAN")?);}
+        if scheduler {
+            command.arg(Path::new(&std::env::var("AWO_ROOT")?).join("examples/maid-plan.json")).arg("--scheduler");
+        }else if plan {command.arg(std::env::var("AWO_TEST_PLAN")?);}
         let mut child = command
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let mut input = child.stdin.take().unwrap();
@@ -835,7 +842,7 @@ mod tests{
 
     #[test]
     fn message_delivered_without_receipt()->Result<()>{
-        check_message_delivery("msg-delivery",false)
+        check_message_delivery("msg-delivery",false,false)
     }
     #[test]
     fn fresh_recipient_relaunch_invalidates_old_contact_and_queue()->Result<()>{
@@ -865,14 +872,22 @@ mod tests{
 
     #[test]
     fn fresh_pair_delivers_once_after_input_release()->Result<()>{
-        check_message_delivery("msg-new-pair",true)
+        check_message_delivery("msg-new-pair",true,false)
     }
-    fn check_message_delivery(name:&str,fresh_target:bool)->Result<()>{
+    #[test]
+    fn secretary_cross_project_delivers_once_after_input_release()->Result<()>{
+        check_message_delivery("msg-secretary",false,true)
+    }
+    fn check_message_delivery(name:&str,fresh_target:bool,secretary:bool)->Result<()>{
         let(mut h,a,b)=fixture(name)?;
         let src=a["session_id"].as_str().unwrap();
         h.entries.get_mut(src).unwrap().history=None;
         let dst=b["session_id"].as_str().unwrap();
         if fresh_target {h.entries.get_mut(dst).unwrap().history=None;}
+        if secretary {
+            h.entries.get_mut(src).unwrap().info.secretary=true;
+            h.entries.get_mut(src).unwrap().info.cwd.push_str("-secretary");
+        }
         let to=recipient(&call(&mut h,&a,json!({"op":"contacts"}))?,"draw")?;
         if fresh_target {assert_eq!(to["scope"],"window_message");}else{assert_eq!(to,b);}
         let entry=h.entries.get_mut(dst).unwrap();
@@ -883,6 +898,13 @@ mod tests{
         let row=call(&mut h,&a,q.clone())?;
         assert_eq!(row["reason"],"input_held");
         assert!(row["checked_at"].is_number());
+        for _ in 0..3 {
+            h.pump()?;
+            let pending=call(&mut h,&a,json!({"op":"lookup","key":"update"}))?;
+            assert_eq!(pending["id"],row["id"]);
+            assert_eq!(pending["status"],"queued");
+            assert_eq!(pending["reason"],"input_held");
+        }
         parser.lock().unwrap().process("\x1b[2J\x1b[H› Ask Codex to do anything".as_bytes());
         h.op(3,json!({"op":"release","id":dst}))?;
         for _ in 0..100{
