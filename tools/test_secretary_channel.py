@@ -106,6 +106,21 @@ class DraftContract(unittest.TestCase):
             self.assertEqual(output.count("No current draft."), 2)
             self.assertEqual(output.count("No task dispatched."), 1)
 
+    def test_shared_demo_keeps_concurrent_drafts_separate(self):
+        import re
+        script = Path(__file__).with_name("secretary_demo.py")
+        result = subprocess.run([sys.executable, "-X", "utf8", "-B", str(script), "both"],
+                                input="qq draft q.md 甲\nweixin confirm\nweixin draft w.md 乙\n"
+                                      "qq confirm\nweixin confirm\nqq confirm\nquit\n",
+                                encoding="utf-8", capture_output=True, check=True, timeout=10)
+        output = result.stdout
+        self.assertIn("[weixin] No current draft.", output)
+        self.assertIn("[qq] No current draft.", output)
+        ids = re.findall(r"draft only: confirm (\w+)", output)
+        self.assertEqual(len(set(ids)), 2)
+        self.assertEqual(re.findall(r"Draft (\w+) confirmed:", output), ids)
+        self.assertEqual(output.count("No task dispatched."), 2)
+
     def test_worker_loop_recovers_and_retires_terminal_attempts(self):
         class Stop:
             def __init__(self):
@@ -733,6 +748,31 @@ chat.deliver(db, sys.argv[3], submit, now=1)
                 sc.revoke(self.db, chat.binding)
                 with self.assertRaises(PermissionError):
                     chat.preview(self.db, confirm, **args)
+
+    def test_cross_platform_draft_ids_after_reopen(self):
+        from secretary_demo import event
+        drafts.initialize(self.db)
+        current = ("p", "w1", "draw", "instance")
+        routes = []
+        for platform in ("qq", "weixin"):
+            chat = self.adapter(platform)
+            target = drafts.allow_local(self.db, chat.binding, *current)
+            raw = event(platform, 1, "draft\nreport.md\nWrite report")
+            draft = chat.preview(self.db, raw, target=target, current=current, now=10)
+            routes.append((chat.peer, chat.binding, target, draft["preview"]))
+        self.db.close()
+        with closing(sc.open_store(self.path)) as db:
+            for i, (peer, binding, target, own) in enumerate(routes):
+                chat = WorkChat(peer, binding)
+                other = routes[1-i][3]
+                with self.assertRaisesRegex(ValueError, "Unknown or expired preview"):
+                    chat.preview(db, event(peer.channel, 2, "confirm " + other),
+                                 target=target, current=current, now=11)
+                raw = event(peer.channel, 3, "confirm " + own)
+                first = chat.preview(db, raw, target=target, current=current, now=12)
+                self.assertTrue(first["confirmation"])
+                replay = WorkChat(peer, binding).preview(db, raw, target=target, current=current, now=13)
+                self.assertEqual(first["confirmation"], replay["confirmation"])
 
     def test_preview_reply_round_trip(self):
         drafts.initialize(self.db)

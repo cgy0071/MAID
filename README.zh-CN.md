@@ -145,7 +145,9 @@ flowchart LR
 
 ## 二、可选 Python CLI 与 AWO 进阶工作流
 
-**离线体验秘书私聊（仅源码版）**：在仓库根目录用 Python 3.10+ 运行 `python -X utf8 tools/secretary_demo.py qq`，将 `qq` 换成 `weixin` 即可模拟微信。逐行输入：
+**离线体验秘书私聊（仅源码版）**：在仓库根目录用 Python 3.10+ 运行 `python -X utf8 tools/secretary_demo.py qq`，将 `qq` 换成 `weixin` 即可模拟微信。换成 `both` 时，两个独立工作账号共用临时账本。除 `quit` 外，每行先写平台名。例如先输入 `qq draft q.md 撰写报告`，再输入 `weixin confirm`，微信无法确认 QQ 草稿。输入 `qq confirm` 可在本地确认。
+
+单平台示例：
 
 ```text
 status demo

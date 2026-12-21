@@ -145,7 +145,9 @@ If dragging is unavailable, press `Y` in a read-only chat. Use the arrow keys an
 
 ## 2. Optional Python CLI & AWO Workflows
 
-**Offline private chat demo (source only)**: From the repository root, run `python -X utf8 tools/secretary_demo.py qq` with Python 3.10+. Replace `qq` with `weixin` to simulate Weixin. Enter one line at a time:
+**Offline private chat demo (source only)**: From the repository root, run `python -X utf8 tools/secretary_demo.py qq` with Python 3.10+. Replace `qq` with `weixin` to simulate Weixin. Use `both` to share a temporary ledger across two independent work chats. Prefix each command except `quit` with the platform, e.g. `qq draft q.md Write report` then `weixin confirm`. Weixin cannot confirm the QQ draft. Use `qq confirm` to confirm it locally.
+
+Single-platform examples:
 
 ```text
 status demo
