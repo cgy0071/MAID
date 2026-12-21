@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -168,9 +169,49 @@ class Contract(unittest.TestCase):
             self.assertIsNone(claim(1))
             self.assertEqual(claim(2)["replyId"], reply)
             self.assertEqual(sc.finish(db, reply, 1, "accepted", now=3), 0)
-        self.assertEqual(sc.recover_after_worker_exit(self.db), 1)
+        self.assertEqual(sc.recover_after_worker_exit(self.db, channel="weixin", account="work"), 1)
         self.assertIsNone(sc.claim(self.db, self.peer, request, now=99, context_valid=True))
         self.assertEqual(self.db.execute("SELECT state FROM replies").fetchone(), ("unknown",))
+
+    def test_worker_exit_is_scoped_to_platform_and_work_account(self):
+        crashed = self.adapter("qq")
+        original = sc.receive(self.db, crashed.peer, dict(
+            self.event, bindingId=crashed.binding, chatId="owner"), self.snapshot)
+        original_reply = self.db.execute(
+            "SELECT reply FROM replies WHERE request=?", (original,)).fetchone()[0]
+        pending = [(crashed.binding, original_reply)]
+        for platform, account in [("weixin", "work"), ("qq", "second")]:
+            peer = replace(self.peer, channel=platform, account=account, chat="owner")
+            binding = sc.bind(self.db, peer, {"p": ["w1"]})
+            event = dict(self.event, channel=platform, bindingId=binding, chatId=peer.chat)
+            request = sc.receive(self.db, peer, event, self.snapshot)
+            reply = sc.claim(self.db, peer, request, now=0, context_valid=True)
+            pending.append((binding, reply["replyId"]))
+        # Exit inside the transport callback, after the claim has committed but
+        # before deliver() can persist any result. Never contact a platform.
+        script = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from secretary_adapters import WorkChat
+from secretary_channel import Peer, open_store
+chat = WorkChat(Peer("qq", "work", "owner", "owner", True), sys.argv[3])
+chat.deliver(open_store(sys.argv[2]), sys.argv[4], lambda payload: os._exit(42), now=0)
+"""
+        worker = subprocess.run([sys.executable, "-I", "-B", "-c", script,
+                                 str(Path(__file__).resolve().parent), str(self.path),
+                                 crashed.binding, original], timeout=10)
+        self.assertEqual(worker.returncode, 42)
+        sc.revoke(self.db, pending[0][0])
+        with closing(sc.open_store(self.path)) as db:
+            for expected in (1, 0):
+                self.assertEqual(sc.recover_after_worker_exit(
+                    db, channel="qq", account="work"), expected)
+            self.assertEqual(crashed.pending(db, 100), [])
+        for index, (_, reply) in enumerate(pending):
+            self.assertEqual(sc.finish(self.db, reply, 1, "accepted", now=1), int(index != 0))
+        self.assertEqual(dict(self.db.execute("SELECT reply,state FROM replies")),
+                         {reply: "accepted" if i else "unknown"
+                          for i, (_, reply) in enumerate(pending)})
 
     def test_revocation_and_rebind(self):
         request = self.receive()

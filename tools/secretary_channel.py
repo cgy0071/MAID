@@ -161,7 +161,13 @@ def finish(db, reply, attempt, result, *, now):
                           (state, now + 2 ** min(attempt, 3), reply, attempt)).rowcount
 
 
-def recover_after_worker_exit(db):
-    """Only after the sole outbound worker is confirmed stopped."""
+def recover_after_worker_exit(db, *, channel, account):
+    """Call only after this platform account's sole outbound worker has stopped."""
+    if channel not in ("qq", "weixin") or type(account) is not str or not account.strip():
+        raise ValueError("Expected a work channel and account")
     with db:
-        return db.execute("UPDATE replies SET state='unknown' WHERE state='sending'").rowcount
+        # Include revoked bindings: an in-flight submission can still be uncertain.
+        return db.execute("""UPDATE replies SET state='unknown'
+            WHERE state='sending' AND request IN (
+                SELECT i.request FROM inbox i JOIN bindings b USING(binding)
+                WHERE b.channel=? AND b.account=?)""", (channel, account)).rowcount
