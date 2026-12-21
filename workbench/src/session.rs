@@ -22,28 +22,6 @@ enum Input {
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum Submission { ModelChanged, Submitted, BlockedBeforeInput, TransportClosed, ClientPrompt, ScreenUnavailable }
 
-// ConPTY's ordinary text path drops smart quotes in the Windows AGY editor.
-// Send only these characters as Unicode key-down records, preserving paste framing.
-fn agy_input(raw: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    let Ok(text) = std::str::from_utf8(raw) else { return raw.into() };
-    let quote = |c| matches!(c, '\u{2018}'|'\u{2019}'|'\u{201c}'|'\u{201d}');
-    if !text.contains(quote) { return raw.into() }
-    let mut out = String::with_capacity(raw.len());
-    for ch in text.chars() {
-        if quote(ch) {
-            out.push_str(&format!("\x1b[0;0;{};1;0;1_", ch as u32));
-        } else { out.push(ch) }
-    }
-    out.into_bytes().into()
-}
-
-#[test]
-fn agy_quotes_keep_paste_boundaries() {
-    assert_eq!(&*agy_input("\x1b[200~\u{201c}\u{4e2d}\u{201d}\x1b[201~".as_bytes()),
-        "\x1b[200~\x1b[0;0;8220;1;0;1_\u{4e2d}\x1b[0;0;8221;1;0;1_\x1b[201~".as_bytes());
-    assert_eq!(&*agy_input(b"\x1b[A"), b"\x1b[A");
-}
-
 fn write_submission(writer:&mut impl Write,parser:&Mutex<vt100::Parser>,generation:&std::sync::atomic::AtomicU64,
     bytes:&[u8],client:Option<&str>,expected:Option<&serde_json::Value>)->Submission{
     use std::time::{Duration,Instant};
@@ -313,21 +291,21 @@ impl Session {
                 }
             }
         })?;
-        let agy = cfg!(windows) && kind=="agy";
+        let encode = crate::adapters::input_encoder(kind, cfg!(windows));
         thread::Builder::new().name("maid-pty-input".into()).spawn(move || {
             while let Ok(chunk) = rx.recv() {
                 let bytes=match chunk {
                     Input::Raw(bytes, pending) => {
                         // A stale empty frame cannot authorize dispatch after this input.
                         pending.0.next_frame.store(input_generation.load(Ordering::Acquire).saturating_add(1), Ordering::Release);
-                        let bytes = if agy { agy_input(&bytes) } else { bytes.as_slice().into() };
+                        let bytes = encode(&bytes);
                         let written = writer.write_all(&bytes).and_then(|_| writer.flush());
                         drop(pending);
                         if written.is_err() { break; }
                         continue;
                     },
                     Input::Task{bytes,client,pending,result,expected}=>{
-                        let bytes = if agy { agy_input(&bytes) } else { bytes.as_slice().into() };
+                        let bytes = encode(&bytes);
                         let status=write_submission(&mut writer,&state_for_input,&input_generation,&bytes,client.as_deref(),expected.as_ref());
                         drop(pending);
                         let _=result.send(status);

@@ -560,7 +560,7 @@ fn activity_has_conservative_defaults(){
     assert_eq!(activity_label("codex",p.screen()),"Working");
 }
 fn prompt_rows(kind: &str, screen: &vt100::Screen) -> Vec<String> {
-    let limit = if kind == "agy" { usize::MAX } else { 20 };
+    let limit = crate::adapters::prompt_limit(kind);
     visible_prompt_lines(screen, limit)
 }
 fn target_hint(kind: &str, screen: &vt100::Screen) -> Option<&'static str> {

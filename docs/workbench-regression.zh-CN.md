@@ -106,6 +106,8 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 ### AWO 调度中断（2026-12-22）
 
+适配器输入与提示范围拆分后（晚于 a4890c9 双包），Rust 默认 293 通过、34 默认跳过。单独复跑 awo_codex_continuous_contract 通过（41.38 秒），agy_clean_startup_gate 三种尺寸均为 Needs input。引号转换与粘贴边界按字节测试，未复测登录后 AGY 编辑器。
+
 真实 Codex 补测（a4890c9 两套试包均已包含此修复）：同一 AWO 专项命令 8/8 通过，41.59 秒；Rust 默认 292 通过、0 失败、34 默认跳过。新增 awo_codex_continuous_contract 需要本机 Codex，使用新建 E 盘 TEMP、合成恢复记录、独立 CODEX_HOME、回环响应服务、210×36、gpt-5.4 high 和隔离窗口三次接收授权。真实 serve-plans 连续运行，逐轮核对宿主 sent、三个投递编号分别出现在同一 Codex 历史及三次本机回复。首图、返工、图注的产物与结构化回执由夹具提供；PaperLead、审批及提醒终端仍为模拟，未调用在线模型。
 
 曾复现第二轮 submission_blocked：长路径后标题折至下一行，末尾省略号，底部有 F2 警告且无用量行。已补充折叠粘贴后的识别；模型、推理级别和提示行仍须核验，异常行保持拒投。单独验证未授权时 awaiting_grant，无输入。恢复时仅配置文件指定 high 曾显示 default，测试通过 resume 参数显式指定并复读底栏。

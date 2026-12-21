@@ -83,3 +83,25 @@ pub(super) fn busy_footer(rows: &[String]) -> bool {
 pub(super) fn activity(rows: &[String]) -> Option<&'static str> {
     busy_footer(rows).then_some("Working")
 }
+
+// ConPTY's ordinary text path drops smart quotes in the Windows AGY editor.
+// Send only these characters as Unicode key-down records, preserving paste framing.
+pub(super) fn windows_input(raw: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let Ok(text) = std::str::from_utf8(raw) else { return raw.into() };
+    let quote = |c| matches!(c, '\u{2018}'|'\u{2019}'|'\u{201c}'|'\u{201d}');
+    if !text.contains(quote) { return raw.into() }
+    let mut out = String::with_capacity(raw.len());
+    for ch in text.chars() {
+        if quote(ch) {
+            out.push_str(&format!("\x1b[0;0;{};1;0;1_", ch as u32));
+        } else { out.push(ch) }
+    }
+    out.into_bytes().into()
+}
+
+#[test]
+fn agy_quotes_keep_paste_boundaries() {
+    assert_eq!(&*windows_input("\x1b[200~\u{201c}\u{4e2d}\u{201d}\x1b[201~".as_bytes()),
+        "\x1b[200~\x1b[0;0;8220;1;0;1_\u{4e2d}\x1b[0;0;8221;1;0;1_\x1b[201~".as_bytes());
+    assert_eq!(&*windows_input(b"\x1b[A"), b"\x1b[A");
+}

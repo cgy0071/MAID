@@ -66,12 +66,23 @@ fn ordered(rows: &[String], heading: &str, choice: &str) -> bool {
         .is_some_and(|i| rows[i + 1..].iter().any(|row| row == choice))
 }
 
-pub fn idle_composer(kind: &str, row: &str) -> bool {
-    match kind {
-        "codex" => codex::idle(row),
-        "agy" => agy::idle(row),
-        _ => false,
+type InputEncoder = fn(&[u8]) -> std::borrow::Cow<'_, [u8]>;
+
+pub fn input_encoder(kind: &str, windows: bool) -> InputEncoder {
+    if windows {
+        if let Some(encode) = find(kind).and_then(|a| a.windows_input) {
+            return encode;
+        }
     }
+    |bytes| bytes.into()
+}
+
+pub fn idle_composer(kind: &str, row: &str) -> bool {
+    find(kind).and_then(|a| a.idle).is_some_and(|idle| idle(row))
+}
+
+pub fn prompt_limit(kind: &str) -> usize {
+    find(kind).and_then(|a| a.prompt_limit).unwrap_or(20)
 }
 
 pub fn delivery_blocker(kind: &str, rows: &[String]) -> Option<&'static str> {
@@ -147,6 +158,9 @@ pub fn launch(kind: &str) -> Launch {
 }
 
 pub struct Adapter {
+    idle: Option<fn(&str) -> bool>,
+    windows_input: Option<InputEncoder>,
+    prompt_limit: Option<usize>,
     exit: Option<exit::ExitProtocol>,
     launch: Launch,
     activity: Option<Activity>,
@@ -159,9 +173,12 @@ pub struct Adapter {
 }
 
 macro_rules! adapters {
-    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)?)),+ $(,)?) => {
+    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:path)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)?)),+ $(,)?) => {
         pub const CLIENTS: &[&str] = &[$($kind),+];
         const ALL: &[Adapter] = &[$(Adapter {
+            idle: adapters!(@probe $($idle)?),
+            windows_input: adapters!(@probe $($input)?),
+            prompt_limit: adapters!(@probe $($limit)?),
             exit: adapters!(@probe $($exit)?),
             launch: adapters!(@launch $($launch)?),
             handoff: Handoff::$mode, activity: adapters!(@probe $($activity)?),
@@ -176,9 +193,9 @@ macro_rules! adapters {
 
 adapters! {
     ("shell", None, None, cfg!(windows), None),
-    ("codex", None, Some(Resume::Id("resume")), true, Managed, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker),
+    ("codex", None, Some(Resume::Id("resume")), true, Managed, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=codex::idle),
     ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, launch=ClaudeConfig, blocker=claude::blocker),
-    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity),
+    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=agy::idle, windows_input=agy::windows_input, prompt_limit=usize::MAX),
     ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, launch=DshPatch, blocker=dsh::blocker),
     ("grok", None, Some(Resume::Id("--resume")), false, Managed, exit=exit::GROK, blocker=grok::blocker, activity=grok::activity),
     ("opencode", None, None, false, None),
@@ -195,6 +212,27 @@ adapters! {
 
 pub fn find(kind: &str) -> Option<&'static Adapter> {
     ALL.iter().find(|a| a.kind == kind)
+}
+
+#[test]
+fn input_and_prompt_capabilities_are_opt_in() {
+    let paste = "\x1b[200~\u{2018}text\u{2019}\x1b[201~".as_bytes();
+    for kind in CLIENTS.iter().copied().chain(["unknown"]) {
+        assert_eq!(input_encoder(kind, false)(paste).as_ref(), paste);
+        let encode = input_encoder(kind, true);
+        assert_eq!(encode(b"\xff\x1b[A").as_ref(), b"\xff\x1b[A");
+        if kind == "agy" {
+            assert_eq!(encode(paste).as_ref(), b"\x1b[200~\x1b[0;0;8216;1;0;1_text\x1b[0;0;8217;1;0;1_\x1b[201~");
+            assert_eq!(prompt_limit(kind), usize::MAX);
+        } else {
+            assert_eq!(encode(paste).as_ref(), paste);
+            assert_eq!(prompt_limit(kind), 20);
+        }
+        if !matches!(kind, "agy" | "codex") {
+            assert!(!idle_composer(kind, "› Ask Codex to do anything"));
+            assert!(!idle_composer(kind, ">"));
+        }
+    }
 }
 
 #[test]

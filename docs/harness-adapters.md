@@ -4,6 +4,8 @@ MAID compiles client support into the executable. Users do not install plugins. 
 
 ## Adding a client
 
+Register optional capabilities on the client row. `idle` recognizes an empty composer; without it the probe returns false. `prompt_limit` defaults to 20 visible lines; AGY needs the entire screen for startup menus. `windows_input` transforms bytes for manual and queued input on Windows only. Preserve paste boundaries and non-text bytes. The host owns submission checks and the final Enter key.
+
 1. Register the executable and optional package in [adapters.rs](../workbench/src/adapters.rs). Start with plain launch, one task at a time, no resume and no handoff. Discovery must not start a client.
 2. Add read-only probes under [adapters](../workbench/src/adapters). Use current visible rows in display order. Check stale prompts, wrapping, drafts and another client's output. Unknown state is not idle. Hold blocks submission; Reset also requires a new receive grant.
 3. For history, implement exact project filtering and ownership checks in [history.rs](../workbench/src/history.rs). ID arguments and verified file paths are distinct. Test duplicates, moved logs and mismatched projects.
