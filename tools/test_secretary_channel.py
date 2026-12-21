@@ -18,6 +18,29 @@ from secretary_adapters import QQ, WorkChat
 import secretary_drafts as drafts
 import secretary_dispatch as dispatch
 from secretary_worker import receive_and_reply, reply_pending, serve, tick
+from secretary_review import review_summary
+
+
+class ReviewContract(unittest.TestCase):
+    def test_review_requires_both_sources_and_consistent_verdict(self):
+        event = dict(seq=1, key="original", id="delivery")
+        report = dict(summary="private")
+        receipt = dict(event, status="done", report=report)
+        row = dict(seq=1, task="t", event="e", parent=None, generation=1, delivery="delivery",
+                   report=report, phase="accepted", review=dict(verdict="accept"))
+
+        def check(item=row, page=(event,), record=receipt):
+            return review_summary("t", evidence=lambda task: [item], events=lambda after: page,
+                                  lookup=lambda key: record)
+
+        self.assertEqual(check(), {"review": "accepted", "rounds": 1})
+        for change in (dict(parent="missing"), dict(generation=2), dict(phase="pending_review"),
+                       dict(review=None), dict(review=dict(verdict="repair"))):
+            self.assertEqual(check(item=dict(row, **change)), {"review": "unknown"})
+        for change in (dict(seq=True), dict(status="sent"), dict(key="other"),
+                       dict(id="other"), dict(report=dict(summary="changed"))):
+            self.assertEqual(check(record=dict(receipt, **change)), {"review": "unknown"})
+        self.assertEqual(check(page=[]), {"review": "unknown"})
 
 
 class DraftContract(unittest.TestCase):

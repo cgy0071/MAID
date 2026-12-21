@@ -19,6 +19,8 @@ recovery = lost_ack or before_receipt or sys.argv[4:] == ["--recovery"]
 sys.path.insert(0, str(awo / "scripts"))
 from awo_agent import run
 from maid_rpc import MaidRPC
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from secretary_review import review_summary
 
 reviewer_rule = dict(models=["Gemini 4 Neon"], reasoning="medium")
 
@@ -61,6 +63,11 @@ def received_packet(delivery):
 
 def cli(*args):
     return run(state, host, list(args))
+
+
+def summary(task):
+    return review_summary(task, evidence=lambda key: cli("evidence", key),
+                          events=host.events, lookup=host.lookup)
 
 
 def live_snapshots():
@@ -216,6 +223,7 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
             cli("resume")
     status = cli("status", task)
     assert status["phase"] == "pending_review"
+    assert summary(task) == {"review": "pending_review", "rounds": seq}
     if continuous and seq == 1 and status["notification"] == "queued":
         # Terminal acknowledgement is reconciled on the next service tick.
         assert advance()["nodes"]["caption"]["phase"] == "waiting"
@@ -231,6 +239,7 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
         assert original != output and original.read_bytes() == saved
         original.write_bytes(b"overwritten")
         try:
+            assert summary(task) == {"review": "unknown"}
             cli(*decision)
         except ValueError:
             pass
@@ -239,6 +248,7 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
         finally:
             original.write_bytes(saved)
     row = cli(*decision)
+    assert summary(task) == {"review": "repair" if seq == 1 else "accepted", "rounds": seq}
     if plan and seq == 1:
         nodes = advance()["nodes"]
         assert nodes["caption"]["phase"] == "waiting"
@@ -273,6 +283,7 @@ if plan:
     review = root / "caption-review.md"
     review.write_text(tag + "\nVerdict: accept\nEvidence: " + text, encoding="utf-8")
     cli("review", caption["task"], "--file", str(review), "--verdict", "accept")
+    assert summary(caption["task"]) == {"review": "accepted", "rounds": 1}
     final = advance()
     assert final["phase"] == "complete"
     if continuous:
