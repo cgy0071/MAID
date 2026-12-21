@@ -916,23 +916,27 @@
     fn secretary_private_queue_contract()->Result<()> {
         use std::{io::Write, process::{Command,Stdio}};
         for (channel,scenario) in ["qq","weixin"].into_iter().flat_map(|c|
-            ["model","revoke","receipt"].into_iter().map(move |s|(c,s))) {
+            ["model","revoke","retire","receipt"].into_iter().map(move |s|(c,s))) {
             let revoke=scenario=="revoke";
             let (mut h,a,b)=fixture("private-queue")?;
             let dst=field(&b,"session_id")?;
             let parser=h.entries[dst].session.parser.clone();
             let frame=|model:&str| parser.lock().unwrap().process(
                 format!("\x1b[2J\x1b[H\u{203a} Ask Codex to do anything\r\n{model} high \u{b7} 80% left").as_bytes());
-            let context=json!({"channel":channel,"revoke":revoke,"source":a,"target":b,"launch":h.entries[dst].launch_id,
+            let context=json!({"channel":channel,"revoke":revoke,"retire":scenario=="retire","source":a,"target":b,"launch":h.entries[dst].launch_id,
                 "store":Path::new(&h.state).join("private.sqlite")});
-            let run=|record:Value,claim:bool|->Result<Value>{
+            let spawn=|record:Value,claim:bool|->Result<std::process::Child>{
                 let mut input=context.clone();
                 input["record"]=record;
                 input["claim"]=json!(claim);
                 let mut child=Command::new(std::env::var("MAID_TEST_PYTHON")?)
                     .args(["-I","-B","-X","utf8","tests/secretary_queue.py"])
                     .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-                child.stdin.take().unwrap().write_all(&serde_json::to_vec(&input)?)?;
+                writeln!(child.stdin.as_mut().unwrap(),"{input}")?;
+                Ok(child)
+            };
+            let run=|record:Value,claim:bool|->Result<Value>{
+                let child=spawn(record,claim)?;
                 let out=child.wait_with_output()?;
                 ensure!(out.status.success(),"Private queue fixture failed");
                 Ok(serde_json::from_slice(&out.stdout)?)
@@ -953,6 +957,34 @@
             h.pump()?;
             let held=call(&mut h,&a,lookup.clone())?;
             assert_eq!(held["reason"],"input_held");
+            if scenario=="retire" {
+                use std::io::{BufRead,BufReader};
+                let mut child=spawn(held,false)?;
+                let mut lines=BufReader::new(child.stdout.take().unwrap()).lines();
+                let mut read=||->Result<Value>{
+                    Ok(serde_json::from_str(&lines.next().context("Private worker exited")??)?)
+                };
+                for state in ["queued","cancelled"] {
+                    assert_eq!(read()?,lookup);
+                    let observed=call(&mut h,&a,lookup.clone())?;
+                    assert_eq!(observed["status"],state);
+                    assert_eq!(observed["id"],first["id"]);
+                    writeln!(child.stdin.as_mut().unwrap(),"{observed}")?;
+                    if state=="queued" {
+                        let cancel=read()?;
+                        assert_eq!(cancel,json!({"op":"cancel-queued","id":dst,"task":first["id"]}));
+                        h.op(1,cancel)?;
+                    }
+                }
+                assert_eq!(read()?,json!({"status":"retired"}));
+                ensure!(child.wait()?.success(),"Target retirement failed");
+                h.op(3,json!({"op":"release","id":dst}))?;
+                h.op(1,json!({"op":"receive-grant","id":dst,"count":1,"minutes":5}))?;
+                h.pump()?;
+                assert_eq!(getinfo(&h.entries[dst]).receive_left,1);
+                assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,1);
+                continue;
+            }
             if revoke {
                 let intent=run(held,false)?;
                 assert_eq!(intent["status"],"revoked_pending");

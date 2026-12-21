@@ -549,6 +549,24 @@ chat.deliver(db, sys.argv[3], submit, now=1)
             self.assertEqual(len(sent), 5)
             self.assertEqual(self.db.execute("SELECT count(*) FROM direct_attempts").fetchone(), (0,))
 
+    def test_target_retirement_is_scoped_to_exact_grant(self):
+        drafts.initialize(self.db)
+        chat = self.adapter("qq")
+        current = ("p", "w1", "Writer", "instance")
+        old = drafts.allow_local(self.db, chat.binding, *current)
+        target = drafts.allow_local(self.db, chat.binding, *current)
+        self.assertEqual(drafts.revoke_local(self.db, chat.binding, old), 0)
+        self.assertEqual(drafts.revoke_local(self.db, self.binding, target), 0)
+        preview = drafts.record(self.db, chat.peer, target, "1", current=current, now=1,
+                                body="report", output="report.md")
+        self.assertEqual(drafts.revoke_local(self.db, chat.binding, target), 1)
+        self.assertEqual(drafts.revoke_local(self.db, chat.binding, target), 0)
+        self.assertEqual(chat.pending_previews(self.db, current=current, now=2), [])
+        with self.assertRaises(PermissionError):
+            drafts.record(self.db, chat.peer, target, "2", current=current, now=2,
+                          confirm=preview["preview"])
+        sc.authorize(self.db, chat.peer, chat.binding, "p", "tasks")
+
     def test_private_task_previews_use_platform_event_identity(self):
         drafts.initialize(self.db)
         for channel in ("qq", "weixin"):

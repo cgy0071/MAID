@@ -40,6 +40,14 @@ def allow_local(db, binding, project, window, role, generation):
     return target
 
 
+def revoke_local(db, binding, target):
+    """Retire one exact target. The worker reconciles queued attempts separately."""
+    validate(binding, target)
+    with db:
+        return db.execute("""UPDATE draft_targets SET active=0
+            WHERE binding=? AND id=? AND active=1""", (binding, target)).rowcount
+
+
 def record(db, peer, target, event, **fields):
     return record_event(db, peer, target, event, **fields)[0]
 

@@ -23,17 +23,25 @@ class Queue:
 
     def cancel_queued(self, *, task, window):
         self.cancellation = dict(task=task, window=window)
+        if data["retire"]:
+            print(json.dumps(dict(op="cancel-queued", id=window, task=task)), flush=True)
+            # Simulate a missing cancel acknowledgement, then query the host again.
+            raise TimeoutError("Lost cancellation acknowledgement")
         raise TimeoutError("Rust driver applies the request after process exit")
 
     def lookup(self, key):
-        if record["to"] != target or record["from"] != source:
+        observed = record
+        if data["retire"]:
+            print(json.dumps(dict(op="lookup", key=key)), flush=True)
+            observed = json.loads(input())
+        if observed["to"] != target or observed["from"] != source:
             raise AssertionError("Wrong bridge endpoints")
-        return dict(key=record["key"], target=current, delivery=record["id"],
-                    status=record["status"],
-                    **{k: record[k] for k in ("seq", "report") if k in record})
+        return dict(key=observed["key"], target=current, delivery=observed["id"],
+                    status=observed["status"],
+                    **{k: observed[k] for k in ("seq", "report") if k in observed})
 
 
-data = json.load(sys.stdin)
+data = json.loads(input())
 record = data.get("record")
 source, target = data["source"], data["target"]
 peer = channel.Peer(data["channel"], "work", "owner", "owner", True)
@@ -66,6 +74,14 @@ with closing(channel.open_store(Path(data["store"]))) as db:
             return tick(db, chat, queue=queue, resolve=lambda *args: current,
                         submit=lambda payload: payloads.append(payload) or "accepted", now=601)
 
+        if data["retire"]:
+            allowed, = db.execute("SELECT target FROM previews").fetchone()
+            assert drafts.revoke_local(db, binding, allowed) == 1
+            channel.authorize(db, peer, binding, "fixture", "tasks")
+            assert process() == {"revoked_cancelled": 1}
+            assert process() == {} and not payloads
+            print(json.dumps(dict(status="retired")))
+            sys.exit(0)
         if data["revoke"]:
             channel.revoke(db, binding)
             state, = process().keys()
