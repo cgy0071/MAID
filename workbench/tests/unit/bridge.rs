@@ -505,6 +505,10 @@
         assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE mode='message' AND auto_return=0",[],|r|r.get::<_,i64>(0))?,1);
         std::fs::write(path,"[]")?;
         assert_eq!(call(&mut h,&a,contacts)?,json!([]));
+        let stale=call(&mut h,&a,json!({"op":"lookup","key":"discussion"}))?;
+        assert_eq!(stale["status"],"queued");
+        assert_eq!(stale["reason"],"binding_changed");
+        assert!(stale.get("target_activity").is_none());
         h.pump()?;
         assert_eq!(call(&mut h,&a,json!({"op":"lookup","key":"discussion"}))?["reason"],"binding_changed");
         Ok(())
@@ -1011,6 +1015,37 @@ env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
         assert_eq!(revoked["reason"],"binding_changed");
         assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE status='delivered'",[],|r|r.get::<_,i64>(0))?,rounds);
         assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,rounds+1);
+        Ok(())
+    }
+    #[test]
+    fn queued_message_observes_only_original_recipient()->Result<()>{
+        let (mut h,a,b)=fixture("lookup-frame")?;
+        let dst=b["session_id"].as_str().unwrap();
+        let entry=h.entries.get_mut(dst).unwrap();
+        entry.info.policy=Policy::Automatic;
+        let parser=entry.session.parser.clone();
+        parser.lock().unwrap().process("\x1b[2J\x1b[H› Ask Codex to do anything".as_bytes());
+        h.op(3,json!({"op":"acquire","id":dst}))?;
+        let row=call(&mut h,&a,json!({"op":"message","key":"frame","to":b,"body":"test"}))?;
+        assert_eq!(row["target_activity"],"Idle");
+        assert_eq!(row["reason"],"input_held");
+        h.op(3,json!({"op":"release","id":dst}))?;
+        let query=json!({"op":"lookup","key":"frame"});
+        let mut frame=parser.lock().unwrap();
+        frame.process(b"\x1b[2J\x1b[HWorking (esc to interrupt)");
+        let refreshing=call(&mut h,&a,query.clone())?;
+        assert_eq!(refreshing["target_activity"],"Unknown");
+        assert_eq!(refreshing["reason"],"refreshing_screen");
+        drop(frame);
+        let busy=call(&mut h,&a,query.clone())?;
+        assert_eq!(busy["target_activity"],"Working");
+        assert_eq!(busy["reason"],"busy");
+        h.entries.get_mut(dst).unwrap().history=None;
+        let stale=call(&mut h,&a,query)?;
+        assert_eq!(stale["id"],row["id"]);
+        assert_eq!(stale["status"],"queued");
+        assert_eq!(stale["reason"],"binding_changed");
+        assert!(stale.get("target_activity").is_none());
         Ok(())
     }
     fn check_message_delivery(name:&str,fresh_target:bool,secretary:bool)->Result<()>{

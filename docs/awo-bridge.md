@@ -109,6 +109,8 @@ Only recognized idle status lines are supported. Busy, ambiguous, truncated or c
 
 ### Candidate progress queries
 
+Queued ordinary messages expose `target_activity` and `reason` from one screen observation when both bindings and contact permissions still match. `checked_at` timestamps the lookup, not a delivery attempt. A stale binding can return `queued` with `binding_changed` before the scheduler records failure. Lookup never triggers dispatch.
+
 The pinned secretary can request `{"op":"workspace_status","progress":true}` for the current task, handoff, five recent incoming records per window and a current message blocker. A delivery ID identifies a record, not approval. Queued lookups include checked_at (Unix seconds). Retain the original key when waiting for input echo, an empty prompt or screen refresh.
 
 On Home, Alt+K selects the file management skill for a project or managed chat. Enter toggles it. Delete removes a window override. Project defaults persist, window overrides last until the host exits. Read window_context to obtain enabled instructions. Clients must actually consult the context to apply them.

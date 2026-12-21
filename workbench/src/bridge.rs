@@ -242,6 +242,17 @@ fn field<'a>(q:&'a Value,name:&str)->Result<&'a str>{
     Ok(s)
 }
 
+// Observe activity and message readiness from one frame, even when input is held.
+fn message_progress(db:&Connection,entry:&Entry,details:bool)->Result<(Info,&'static str)>{
+    let parser=entry.session.parser.try_lock().ok();
+    let screen=parser.as_ref().map(|p|p.screen());
+    let info=info_from_screen(entry,screen);
+    let reason=if !details {""} else if let Some(reason)=window_blocker(db,entry,true,info.alive)? {
+        reason
+    } else {blocker_from_screen(entry,true,&info,screen)?};
+    Ok((info,reason))
+}
+
 fn lookup(h:&Hub,owner:&str,key:&str,notice:bool,request:Option<&Value>)->Result<Value>{
     let db=h.db()?;
     let row=db.query_row("SELECT b.request,b.snapshot,t.task_id,t.status,t.failure_reason,r.seq,r.report
@@ -252,16 +263,25 @@ fn lookup(h:&Hub,owner:&str,key:&str,notice:bool,request:Option<&Value>)->Result
     let Some((saved,snapshot,id,status,reason,seq,report))=row else{return Ok(Value::Null)};
     if let Some(q)=request{ensure!(serde_json::from_str::<Value>(&saved)?==*q,"Idempotency conflict");}
     let pair:Value=serde_json::from_str(&snapshot)?;
+    let mut activity=None;
     let reason=if status=="queued" && reason.is_empty(){
         let dst=field(&pair[1]["identity"],"session_id")?;
+        let message=serde_json::from_str::<Value>(&saved)?["op"]=="message";
         match h.entries.get(dst){
-            Some(e)=>blocker(db,e,serde_json::from_str::<Value>(&saved)?["op"]=="message")?.to_string(),
+            Some(_) if message && !message_pair(h,owner,dst).is_ok_and(|current|current==pair)=>"binding_changed".into(),
+            Some(e) if message=>{
+                let (info,reason)=message_progress(db,e,true)?;
+                activity=Some(info.activity);
+                reason.into()
+            }
+            Some(e)=>blocker(db,e,false)?.to_string(),
             None=>"target_closed".into()
         }
     }else{reason};
     if notice{return Ok(json!({"status":if status=="done"{"sent"}else{&status},"reason":reason}))}
     let mut result=json!({"key":key,"id":id,"from":pair[0]["identity"],"to":pair[1]["identity"],"status":status,"reason":reason});
     if status=="queued"{
+        if let Some(label)=activity{result["target_activity"]=json!(label);}
         result["checked_at"]=json!(db.query_row("SELECT unixepoch()",[],|r|r.get::<_,i64>(0))?);
     }
     if let Some((obs,at))=db.query_row("SELECT observed,at FROM bridge_observations WHERE delivery=?",[&id],
@@ -487,16 +507,7 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
             let mut windows=Vec::new();
             let details=q["progress"]==true;
             for entry in h.entries.values(){
-                // Activity and the screen blocker must describe the same PTY frame.
-                let (info,message_blocker)={
-                    let parser=entry.session.parser.try_lock().ok();
-                    let screen=parser.as_ref().map(|p|p.screen());
-                    let info=info_from_screen(entry,screen);
-                    let reason=if !details {""} else if let Some(reason)=window_blocker(db,entry,true,info.alive)? {
-                        reason
-                    } else {blocker_from_screen(entry,true,&info,screen)?};
-                    (info,reason)
-                };
+                let (info,message_blocker)=message_progress(db,entry,details)?;
                 let (queued,sent):(i64,i64)=db.query_row(
                     "SELECT count(CASE WHEN status='queued' THEN 1 END),count(CASE WHEN status='sent' THEN 1 END) FROM tasks WHERE to_window=?1",
                     [&info.id],|row|Ok((row.get(0)?,row.get(1)?)))?;

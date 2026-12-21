@@ -90,6 +90,7 @@ DSH v4 / Pi v3：Ctrl+] 仅释放输入权。升级前保存工作，按 A 核�
 
 ## 消息卡在队列或一直等待回执
 
+- 普通消息排队时，用原键 lookup。若 target_activity 为 Idle 而 reason 为 input_held，客户端空闲但有人持有输入权。refreshing_screen 表示稍后再查；binding_changed 表示需要重新核对联系人和身份，此时不显示活动。checked_at 是本次查询时间，不是投递时间。不要换键重发。
 - queued 表示尚未确认送达。检查目标是否在线、输入框是否留有草稿、是否正在审批或登录，以及接收策略。Automatic 等待支持的客户端空闲，Manual 需手动允许，Disabled 暂停接收。允许后可能立即投递，避免重复发送。
 - sent 表示已投递，尚未登记回执。先核对任务号和目标窗口。需要回执时，由接收方在对应会话内执行 `maid reply TASK_ID "结果摘要"`，将 TASK_ID 换成原任务号。
 - 确认任务已完成但无需回执时，可在任务页选择 Stop waiting。它不会停止客户端。Remove 会移除排队任务。让用户决定是否放弃任务或回执。
