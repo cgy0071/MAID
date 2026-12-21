@@ -1,6 +1,8 @@
 //! Read-only terminal document viewer. Never run embedded Markdown or TeX.
 use super::*;
 use std::fs;
+#[path="reader_format.rs"] mod formats;
+use formats::Format;
 
 struct FileEntry { path: PathBuf, directory: bool }
 pub(super) struct View {
@@ -15,7 +17,7 @@ pub(super) struct View {
     offset: usize,
     limit: usize,
     return_chat: Option<bool>,
-    plain: bool,
+    format: Format,
     chat_focus: bool,
     pub(super) chat: Rect,
 }
@@ -28,7 +30,7 @@ impl View {
     fn new(root:&Path)->Result<Self>{
         let root=root.canonicalize()?;
         let mut v=Self{dir:root.clone(),root,entries:vec![],index:0,document:None,
-            source:false,rows:vec![],width:0,offset:0,limit:0,return_chat:None,plain:false,
+            source:false,rows:vec![],width:0,offset:0,limit:0,return_chat:None,format:Format::Markdown,
             chat_focus:false,chat:Rect::default()};
         v.browse(v.root.clone())?;
         Ok(v)
@@ -39,7 +41,7 @@ impl View {
         for entry in fs::read_dir(&dir)?.flatten(){
             let Ok(t)=entry.file_type() else{continue};
             let path=entry.path();
-            if t.is_dir() || (t.is_file() && path.extension().is_some_and(|x|x.eq_ignore_ascii_case("md"))){
+            if t.is_dir() || (t.is_file() && Format::path(&path).is_some_and(Format::preview)){
                 entries.push(FileEntry{path,directory:t.is_dir()});
             }
         }
@@ -60,13 +62,10 @@ impl View {
         Ok(())
     }
     fn load(&mut self,path:PathBuf)->Result<()>{
-        let meta=fs::metadata(&path)?;
-        ensure!(meta.is_file() && meta.len()<=2_097_152,"Choose a text file up to 2 MiB");
-        let text=fs::read_to_string(&path)?;
-        ensure!(!text.contains('\0'),"Not a UTF-8 text document");
+        let (format,text)=formats::read(&self.root,&path)?;
         self.document=Some((clean(&path.file_name().unwrap().to_string_lossy()),clean(text.trim_start_matches('\u{feff}'))));
-        self.plain=!path.extension().is_some_and(|x|x.eq_ignore_ascii_case("md") || x.eq_ignore_ascii_case("markdown"));
-        self.source=self.plain;
+        self.format=format;
+        self.source=!format.preview();
         self.offset=0;
         self.width=0;
         Ok(())
@@ -98,14 +97,14 @@ impl View {
             if self.return_chat.is_some(){
                 let toggle=if self.chat_focus{"Document"}else{"Chat"};
                 let actions=[("Esc","Back"),("Tab",toggle),("PgUp/Dn","Scroll"),("V","Source/Preview")];
-                footer(f,foot,&actions[..if self.plain || self.chat_focus{3}else{4}],color)
+                footer(f,foot,&actions[..if !self.format.preview() || self.chat_focus{3}else{4}],color)
             }
-            else if self.plain{footer(f,foot,&[("Esc",back),("PgUp/Dn","Scroll")],color)}
+            else if !self.format.preview(){footer(f,foot,&[("Esc",back),("PgUp/Dn","Scroll")],color)}
             else{footer(f,foot,&[("Esc",back),("V","Source/Preview"),("PgUp/Dn","Scroll")],color)}
         }else{
             let title=format!("Markdown / {}",clean(&self.dir.strip_prefix(&self.root).unwrap().to_string_lossy()));
             f.render_widget(Paragraph::new(title).style(heading),header);
-            if self.entries.is_empty(){f.render_widget(Paragraph::new("No .md files or folders here."),body);}
+            if self.entries.is_empty(){f.render_widget(Paragraph::new("No Markdown files or folders here."),body);}
             let start=(self.index+1).saturating_sub(body.height as usize);
             for (j,e) in self.entries.iter().skip(start).take(body.height as usize).enumerate(){
                 let row=Rect::new(body.x,body.y+j as u16,body.width,1);
@@ -147,11 +146,13 @@ pub(super) fn link_at(b:&ratatui::buffer::Buffer,r:Rect,x:u16,y:u16)->Option<(St
 
 fn resolve(root:&Path,line:&str,hit:usize)->Option<PathBuf>{
     if !line.is_char_boundary(hit){return None}
-    let lower=line.to_ascii_lowercase();
-    for (dot,_) in lower.match_indices('.'){
-        let ext=lower[dot+1..].split(|c:char|!c.is_ascii_alphanumeric()).next()?;
-        if !matches!(ext,"md"|"markdown"|"txt"|"rs"|"py"|"toml"|"json"|"yaml"|"yml"|"csv"|"log"|"c"|"cpp"|"h"|"v"|"sv"|"js"|"ts"|"html"|"css"|"xml"|"sql"|"ps1"|"sh"){continue}
+    for (dot,_) in line.match_indices('.'){
+        let ext=line[dot+1..].split(|c:char|!c.is_ascii_alphanumeric()).next()?;
+        if Format::extension(ext).is_none(){continue}
         let end=dot+1+ext.len();
+        let tail=&line[end..];
+        if tail.starts_with(['/', '\\', '_','-']) || tail.strip_prefix('.')
+            .is_some_and(|s|s.starts_with(|c:char|c.is_alphanumeric() || c=='_')){continue}
         if end<=hit || end-hit>1024{continue}
         let prefix=&line[..end];
         let start=prefix.rfind(['\x60','"','\'','(','<','[','（','“','：','，','。','│','|','\n','\t','>','=',']',')']).map_or(0,|i|i+prefix[i..].chars().next().unwrap().len_utf8());
@@ -269,7 +270,7 @@ pub(super) fn handle(a:&mut App,k:KeyEvent,page:usize)->Result<bool>{
             else{a.page=Page::Home}
         }
         K::Enter if v.document.is_none()=>v.open(v.index)?,
-        K::Char('v'|'V') if v.document.is_some() && !v.plain=>{v.source=!v.source;v.width=0;}
+        K::Char('v'|'V') if v.document.is_some() && v.format.preview()=>{v.source=!v.source;v.width=0;}
         K::Up|K::Down=>v.shift(k.code==K::Down,1),
         K::PageUp|K::PageDown=>v.shift(k.code==K::PageDown,page),
         K::Home|K::End=>v.shift(k.code==K::End,usize::MAX),
@@ -435,6 +436,36 @@ fn render(text:&str,source:bool,color:bool,width:u16)->Vec<Line<'static>>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn browser_and_links_respect_whole_document_names()->Result<()> {
+        let root=std::env::temp_dir().join(format!("maid-formats-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+        fs::create_dir(&root)?;
+        for name in ["report.md","report.md.txt","guide.MARKDOWN","report.md.exe","page.html"] {
+            fs::write(root.join(name),"# Example")?;
+        }
+        let mut view=View::new(&root)?;
+        assert_eq!(view.entries.len(),2);
+        let index=view.entries.iter().position(|e|e.path.ends_with("guide.MARKDOWN")).unwrap();
+        view.open(index)?;
+        assert!(!view.source);
+        for (line,expected) in [("report.md.","report.md"),("report.md.txt","report.md.txt"),
+                                ("guide.MARKDOWN:12","guide.MARKDOWN"),("page.html","page.html")] {
+            let path=resolve(&root,line,1).unwrap();
+            assert!(path.ends_with(expected));
+            view.load(path)?;
+            assert_eq!(view.source,matches!(expected,"report.md.txt"|"page.html"));
+        }
+        assert!(resolve(&root,"report.md.exe",1).is_none());
+        assert!(view.load(root.join("report.md.exe")).is_err());
+        fs::write(root.join("report.md"),b"\0binary")?;
+        assert!(view.load(root.join("report.md")).is_err());
+        fs::File::create(root.join("report.md"))?.set_len(2_097_153)?;
+        assert!(view.load(root.join("report.md")).is_err());
+        assert_eq!(view.document.unwrap().0,"page.html");
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
     #[test]
     fn heading_style_stays_on_header_row(){
         use ratatui::backend::TestBackend;
