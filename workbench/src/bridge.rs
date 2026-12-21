@@ -723,7 +723,7 @@ mod tests{
             let original=std::fs::read_to_string(&config)?.replace("127.0.0.1:1/", &format!("127.0.0.1:{port}/"));
             let python=std::env::var("AWO_PYTHON")?;
             let script=Path::new("tests/awo_stdio.py").canonicalize()?;
-            std::fs::write(&config,format!("model_reasoning_effort = \"high\"\n{original}\n[mcp_servers.maid_receipts]\ncommand={}\nargs={}\n",
+            std::fs::write(&config,format!("model_reasoning_effort = \"high\"\n{original}\n[mcp_servers.maid_receipts]\ncommand={}\nargs={}\nenabled_tools=[\"awo_report\"]\n[mcp_servers.maid_receipts.tools.awo_report]\napproval_mode=\"approve\"\n",
                 json!(python),json!(["-I","-B",script,relay])))?;
             let src=lead["session_id"].as_str().unwrap();
             let dst=draw["session_id"].as_str().unwrap();
@@ -810,23 +810,10 @@ mod tests{
                     reports.send(args)?;
                     let deadline=Instant::now()+Duration::from_secs(15);
                     let mut ack=None;
-                    let mut simulated_choice=false;
                     loop {
-                        // Exercise a simulated operator's one-time choice only on the
-                        // isolated draw fixture. Never persist an approval.
                         let client=&h.entries[draw["session_id"].as_str().unwrap()].session;
-                        if !simulated_choice && ack.is_none() {
-                            let parser=client.parser.lock().unwrap();
-                            let screen=parser.screen().contents();
-                            if screen.contains("Allow the maid_receipts MCP server to run tool \"awo_report\"?")
-                                && screen.contains(&format!("delivery: {}",field(&q,"delivery")?))
-                                && screen.contains("\u{203a} 1. Allow ") && screen.contains("enter to submit | esc to cancel") {
-                                ensure!(target_hint("codex",parser.screen())==Some("approval_prompt"),"Unrecognized approval");
-                                drop(parser);
-                                client.input(b"\r")?;
-                                simulated_choice=true;
-                            }
-                        }
+                        ensure!(target_hint("codex",client.parser.lock().unwrap().screen())!=Some("approval_prompt"),
+                            "Unattended fixture blocked by approval; no input sent");
                         relay_mcp(&relay,|request|{
                             ensure!(request==q && ack.is_none(),"Unexpected Codex MCP report");
                             let result=call(&mut h,who,request)?;

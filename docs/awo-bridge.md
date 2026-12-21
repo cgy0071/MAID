@@ -55,6 +55,14 @@ After recording a verdict, AWO calls `dismiss_notice` with the original event, t
 
 In the isolated AGY and Codex run, AGY requested a unit and accepted the revised SVG. The late reminder surfaced in that run. The two-round contract test covers its withdrawal with simulated terminal acknowledgements.
 
+The Windows `awo_codex_continuous_contract` test gives a temporary Codex home
+only the `awo_report` tool from MAID and sets approval for that tool alone.
+Each of the three loopback model requests must advertise exactly that MAID
+tool. An approval prompt fails the test; the driver sends no approval keys.
+The real CLI returns the acknowledgement to the local provider. The reviewer,
+model decisions and artifacts are scripted, and the stdio relay uses an
+in-process test hub. This does not configure unattended production access.
+
 ## M03 messages and model checks
 
 For an ordinary check-in, use the MAID MCP tools when available. Read `window_context` first. If the user assigned a role and the current role is empty, call `set_role` with that name. Repeating the same name is safe. Use Alt+E to change an existing role. Two named live windows in the same project can exchange messages before either has saved history. A `window_message` identity only addresses ordinary messages. Workflow dispatch still requires verified resume identities.

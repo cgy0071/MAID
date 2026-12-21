@@ -3568,6 +3568,18 @@ mod tests {
                             if let Some((_,tail))=body.rsplit_once("delivery=") {
                                 let id=tail.split('.').next().unwrap_or_default();
                                 if body.contains("AWO task ") && reported.insert(id.to_owned()) {
+                                    let mut names=Vec::new();
+                                    for tool in req["tools"].as_array().into_iter().flatten() {
+                                        if tool["name"]=="mcp__maid_receipts" {
+                                            for function in tool["tools"].as_array().into_iter().flatten() {
+                                                names.push(function["name"].as_str().unwrap_or_default());
+                                            }
+                                        }
+                                    }
+                                    if names!=["awo_report"] {
+                                        eprintln!("Unexpected MAID tool list in offline Codex: {names:?}");
+                                        continue;
+                                    }
                                     let Ok(args)=rx.recv_timeout(Duration::from_secs(15)) else {continue};
                                     if args["delivery"]!=id {continue}
                                     item=json!({"type":"function_call","id":format!("fc_{id}"),"call_id":format!("report_{id}"),
