@@ -1,5 +1,9 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 AWO 三轮回执前分别重启
+
+Windows、D:/anaconda/python.exe 3.12.4、本地 AWO 工作树与 examples/maid-m03-1217.json，`awo_codex_scheduler_restart_contract` 通过（45.66 秒）。隔离恢复的 Codex 使用回环模型。首图、返工和图注分别等 Codex 历史写入完整任务包后、提供回执前终止并重建 serve-plans。每次重新查询原键和原投递 ID，累计入队严格为 1、2、3 次。两轮图稿审核前图注保持等待；图注依赖已验收的返工任务，原图不变，最终计划 complete。产物与审核由测试脚本模拟，未重启生产宿主，未验证在线 AGY。
+
 ## 2026-12-22 Codex 连续两次退出恢复
 
 Windows 隔离测试宿主，使用已安装 Codex 和本机回环模型。运行 `cargo test --locked --manifest-path workbench/Cargo.toml installed_codex_interrupt_restarts_same_chat -- --ignored --nocapture` 通过。工作中 Ctrl+C 中断请求，仍在原客户端；空闲退出并恢复，再从恢复后的客户端退出并恢复。两轮均核对历史绑定、原回复、唯一活动窗口 ID、角色、任务与交接。另测空白客户端不继承上个对话，启动阶段中断本次返回恢复 Shell。此项走宿主接口，鼠标点击另见 ConPTY 测试。

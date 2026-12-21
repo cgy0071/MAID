@@ -110,6 +110,21 @@ def advance():
     return cli("plan-step", name)
 
 
+def restart_before_report(node, task, delivery, count):
+    # The resumed CLI has persisted this packet, but has not reported it.
+    global snapshots
+    snapshots.close()
+    original_key = host.last_key
+    host.lookups.clear()
+    snapshots = live_snapshots()
+    atexit.register(snapshots.close)
+    recovered = advance()["nodes"]
+    assert recovered[node]["task"] == task
+    assert (original_key, delivery) in host.lookups
+    assert host.enqueues == len(host.packets) == count
+    return recovered
+
+
 def service_cycle(first):
     # Interrupt either at the committed enqueue boundary or on a later read.
     with subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", *sys.argv[:4], "--worker"],
@@ -191,18 +206,9 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
     packet = received_packet(delivery)
     task = packet["task_id"]
     assert task == row["task"]
-    if restart_codex and seq == 1:
-        # The CLI persisted the original packet, but no report has been provided yet.
-        snapshots.close()
-        original_key = host.last_key
-        host.lookups.clear()
-        snapshots = live_snapshots()
-        atexit.register(snapshots.close)
-        recovered = advance()["nodes"]
-        assert recovered["figure"]["task"] == task
+    if restart_codex:
+        recovered = restart_before_report("figure", task, delivery, seq)
         assert recovered["caption"]["phase"] == "waiting"
-        assert (original_key, delivery) in host.lookups
-        assert host.enqueues == 1
     spec = packet["completion"]
     tag = task + " " + packet["nonce"]
     output = root / spec["artifacts"][0]
@@ -298,6 +304,9 @@ if plan:
     packet = received_packet(delivery)
     assert packet["task_id"] == caption["task"]
     assert packet["dependencies"]["figure"]["task"] == task
+    if restart_codex:
+        recovered = restart_before_report("caption", caption["task"], delivery, 3)
+        assert recovered["figure"]["task"] == task
     assert original.read_bytes() == saved and "10 ms" in output.read_text(encoding="utf-8")
     spec = packet["completion"]
     assert spec["artifacts"] == ["awo-test-output/caption.md"]
