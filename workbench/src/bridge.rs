@@ -1343,6 +1343,60 @@ mod tests{
         ensure!(child.wait()?.success(),"Channel status contract failed");
         Ok(())
     }
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires MAID_TEST_PYTHON"]
+    fn secretary_private_queue_contract()->Result<()> {
+        use std::{io::Write, process::{Command,Stdio}};
+        for channel in ["qq","weixin"] {
+            let (mut h,a,b)=fixture("private-queue")?;
+            let dst=field(&b,"session_id")?;
+            let parser=h.entries[dst].session.parser.clone();
+            let frame=|model:&str| parser.lock().unwrap().process(
+                format!("\x1b[2J\x1b[H\u{203a} Ask Codex to do anything\r\n{model} high \u{b7} 80% left").as_bytes());
+            let context=json!({"channel":channel,"source":a,"target":b,"launch":h.entries[dst].launch_id,
+                "store":Path::new(&h.state).join("private.sqlite")});
+            let run=|record:Value|->Result<Value>{
+                let mut input=context.clone();
+                input["record"]=record;
+                let mut child=Command::new(std::env::var("MAID_TEST_PYTHON")?)
+                    .args(["-I","-B","-X","utf8","tests/secretary_queue.py"])
+                    .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+                child.stdin.take().unwrap().write_all(&serde_json::to_vec(&input)?)?;
+                let out=child.wait_with_output()?;
+                ensure!(out.status.success(),"Private queue fixture failed");
+                Ok(serde_json::from_slice(&out.stdout)?)
+            };
+            let packet=run(Value::Null)?;
+            assert_eq!(packet["target"],json!(["fixture",dst,"draw",h.entries[dst].launch_id]));
+            let mut q=request(&a,&b);
+            q["key"]=packet["key"].clone();
+            q["packet"]["instructions"]=packet["body"].clone();
+            q["packet"]["output"]=packet["output"].clone();
+            q["op"]=json!("queue_checked");
+            q["constraint"]=json!({"models":["gpt-a","gpt-b"],"reasoning":"high"});
+            frame("gpt-a");
+            h.op(3,json!({"op":"acquire","id":dst}))?;
+            let first=call(&mut h,&a,q)?;
+            assert_eq!(first["reason"],"input_held");
+            let lookup=json!({"op":"lookup","key":packet["key"]});
+            h.pump()?;
+            let held=call(&mut h,&a,lookup.clone())?;
+            assert_eq!(held["reason"],"input_held");
+            assert_eq!(run(held)?["delivery"],first["id"]);
+            frame("gpt-b");
+            h.op(3,json!({"op":"release","id":dst}))?;
+            assert_eq!(call(&mut h,&a,lookup.clone())?["reason"],"awaiting_grant");
+            h.op(1,json!({"op":"receive-grant","id":dst,"count":1,"minutes":5}))?;
+            h.pump()?;
+            let end=call(&mut h,&a,lookup)?;
+            assert_eq!(end["reason"],"model_changed");
+            assert_eq!(run(end)?["status"],"failed");
+            assert_eq!(getinfo(&h.entries[dst]).receive_left,1);
+            assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,1);
+        }
+        Ok(())
+    }
     #[test]
     fn secretary_progress_keeps_bounded_launch_alerts()->Result<()> {
         let (mut h,a,b)=fixture("secretary-alerts")?;

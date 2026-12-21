@@ -15,9 +15,61 @@ from secretary_adapters import QQ, WorkChat
 
 
 import secretary_drafts as drafts
+import secretary_dispatch as dispatch
 
 
 class DraftContract(unittest.TestCase):
+    def test_lost_dispatch_ack_only_reconciles_after_restart(self):
+        class Queue:
+            packet = None
+            status = None
+
+            def enqueue(self, **packet):
+                if self.packet is not None:
+                    raise AssertionError("Duplicate enqueue")
+                self.packet = packet
+                raise TimeoutError("Lost acknowledgement")
+
+            def lookup(self, key):
+                return self.status
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.db"
+            peer = sc.Peer("weixin", "work", "owner", "owner", True)
+            current = ("p", "w", "draw", "new")
+            queue = Queue()
+            with closing(sc.open_store(path)) as db:
+                drafts.initialize(db)
+                dispatch.initialize(db)
+                binding = sc.bind(db, peer, {"p": ["w"]})
+                target = drafts.allow_local(db, binding, *current)
+                preview = drafts.record(db, peer, target, "1", current=current, now=0,
+                                        body="调图", output="new.svg")
+                receipt = drafts.record(db, peer, target, "2", current=current, now=1,
+                                        confirm=preview["preview"])
+                args = (peer, binding, current, receipt["confirmation"])
+                with self.assertRaises(PermissionError):
+                    dispatch.reconcile(db, *args, queue=queue)
+                with self.assertRaises(ValueError):
+                    dispatch.approve_local(db, *args, now=600, queue=queue)
+                with self.assertRaises(PermissionError):
+                    dispatch.approve_local(db, peer, binding, (*current[:3], "other"),
+                                           args[-1], now=2, queue=queue)
+                with self.assertRaises(TimeoutError):
+                    dispatch.approve_local(db, *args, now=2, queue=queue)
+            with closing(sc.open_store(path)) as db:
+                self.assertEqual(dispatch.approve_local(db, *args, now=601, queue=queue)["status"], "unknown")
+                queue.status = dict(key=queue.packet["key"], target=current, delivery="a", status="queued")
+                self.assertEqual(dispatch.reconcile(db, *args, queue=queue)["delivery"], "a")
+                queue.status.update(delivery="b")
+                with self.assertRaises(ValueError):
+                    dispatch.reconcile(db, *args, queue=queue)
+                queue.status.update(delivery="a", status="done")
+                self.assertEqual(dispatch.approve_local(db, *args, now=602, queue=queue)["status"], "done")
+                sc.revoke(db, binding)
+                with self.assertRaises(PermissionError):
+                    dispatch.reconcile(db, *args, queue=queue)
+
     def test_replay_and_rebinding(self):
         for channel in ("qq", "weixin"):
             with self.subTest(channel=channel), tempfile.TemporaryDirectory() as tmp:
