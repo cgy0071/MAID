@@ -147,6 +147,8 @@ flowchart LR
 
 ## 二、可选 Python CLI 与 AWO 进阶工作流
 
+**本地进度清单（仅源码版）**：将已授权的 `workspace_status`（`progress=true`）返回值以 UTF-8 JSON 传给 `python -X utf8 tools/secretary_progress.py` 的标准输入。清单列出每个非秘书窗口最近五条入站记录中的任务、角色、投递编号、阻塞原因与下一步。已回复不等于已验收。普通 JSON 的审核状态始终为待核对，只有本地控制器能关联已核实的 AWO 证据。详细清单仅供本地查看。
+
 **离线体验秘书私聊（仅源码版）**：在仓库根目录用 Python 3.10+ 运行 `python -X utf8 tools/secretary_demo.py qq`，将 `qq` 换成 `weixin` 即可模拟微信。换成 `both` 时，两个独立工作账号共用临时账本。除 `quit` 外，每行先写平台名。例如先输入 `qq draft q.md 撰写报告`，再输入 `weixin confirm`，微信无法确认 QQ 草稿。输入 `qq confirm` 可在本地确认。
 
 单平台示例：

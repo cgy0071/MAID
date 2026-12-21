@@ -22,6 +22,7 @@ from awo_agent import run
 from maid_rpc import MaidRPC
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from secretary_review import review_summary, review_snapshot
+from secretary_progress import progress_report
 import secretary_channel as channel
 from secretary_adapters import WorkChat
 from secretary_demo import event
@@ -302,6 +303,12 @@ links = {(window, r["delivery"]): r["task"] for r in chain}
 snapshot = review_snapshot(host.call("fixture_secretary_snapshot"), links, evidence=lambda t: cli("evidence", t),
                            events=host.events, lookup=host.lookup)
 assert set(snapshot["reviews"]) == set(links)
+local = {item["delivery"]: item for item in progress_report(snapshot)}
+for entry in chain:
+    projected = local[entry["delivery"]]
+    assert projected["window"] == window and projected["status"] == "replied"
+    assert projected["review"] == entry["phase"]
+    assert projected["next_step"] == ("none" if entry["phase"] == "accepted" else "check_linked_repair")
 with closing(channel.open_store(":memory:")) as db:
     for platform in ("qq", "weixin"):
         peer = channel.Peer(platform, "work", "owner", "owner", True)

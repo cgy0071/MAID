@@ -19,9 +19,36 @@ import secretary_drafts as drafts
 import secretary_dispatch as dispatch
 from secretary_worker import WorkEndpoint, receive_and_reply, reply_pending, serve, tick
 from secretary_review import review_snapshot, review_summary
+from secretary_progress import progress_report
 
 
 class ReviewContract(unittest.TestCase):
+    def test_local_progress_keeps_delivery_and_review_distinct(self):
+        incoming = [dict(id="one", mode="awo", status="done", review="accepted"),
+                    dict(id="two", mode="legacy", status="sent"),
+                    dict(id="three", mode="awo", status="queued", reason="busy"),
+                    dict(id="msg", mode="message", status="done")]
+        incoming.append(incoming[0].copy())
+        row = dict(secretary=False, folder="same", role="draw",
+                   progress=dict(window="w", recent_incoming=incoming, handoff="private"))
+        snapshot = dict(windows=[row, dict(secretary=True)],
+                        reviews={("other", "one"): {"review": "accepted"}})
+        report = progress_report(snapshot)
+        self.assertEqual([r["delivery"] for r in report], ["one", "two", "three"])
+        self.assertEqual([r["next_step"] for r in report],
+                         ["verify_review", "wait_for_receipt", "check_blocker"])
+        self.assertEqual(report[0]["status"], "replied")
+        self.assertEqual(report[0]["review"], "unknown")
+        self.assertEqual(report[2]["reason"], "busy")
+        self.assertNotIn("private", repr(report))
+        incoming[1]["status"] = "accepted"
+        self.assertEqual(progress_report(snapshot)[1]["status"], "unknown")
+        snapshot["reviews"]["w", "one"] = {"review": "pending_review"}
+        self.assertEqual(progress_report(snapshot)[0]["next_step"], "await_reviewer")
+        incoming[-1]["reason"] = "conflict"
+        with self.assertRaises(ValueError):
+            progress_report(snapshot)
+
     def test_repair_chain_to_private_channels_without_awo_checkout(self):
         from secretary_demo import event
 
@@ -49,6 +76,8 @@ class ReviewContract(unittest.TestCase):
                         dict(target="replacement"), dict(key="first")):
             self.assertEqual(run(**changes)["reviews"]["w", "delivery-b"], {"review": "unknown"})
         snapshot = run()
+        self.assertEqual([r["next_step"] for r in progress_report(snapshot)],
+                         ["check_linked_repair", "none"])
         for platform in ("qq", "weixin"):
             with closing(sc.open_store(":memory:")) as db:
                 peer = sc.Peer(platform, "work", "owner", "owner", True)
