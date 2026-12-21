@@ -3820,7 +3820,61 @@ wire_api = "responses"
             thread::sleep(Duration::from_millis(50));
         }
         old_writer.restart_client(&blank.id)?;
+        // Race the initial draw. Codex may exit, request confirmation or
+        // consume the interrupt while starting. Never synthesize a retry.
+        old_writer.acquire(&blank.id)?;
+        old_writer.input(&blank.id,&[3])?;
+        let until=Instant::now()+Duration::from_secs(12);
+        let mut prompted=None;
+        let mut confirmation_seen=false;
+        loop {
+            let windows=old_writer.list()?;
+            ensure!(windows.len()==1 && windows[0].id==blank.id,"Lost or replaced startup window");
+            let win=&windows[0];
+            if win.kind=="recovery-new-codex" {
+                ensure!(win.alive,"Recovery shell is not live");
+                println!("Startup interrupt: returned to recovery shell");
+                old_writer.restart_client(&blank.id)?;
+                break
+            }
+            ensure!(win.kind=="codex" && Instant::now()<until,
+                "Startup interrupt left window unavailable: {} alive={}",win.kind,win.alive);
+            if win.alive {
+                let snap=settled_frame(&old_writer,&blank.id)?;
+                let mut parser=vt100::Parser::new(snap.rows,snap.cols,0);
+                parser.process(&snap.data);
+                let text=parser.screen().contents();
+                if !confirmation_seen && text.to_lowercase().contains("again to exit"){
+                    confirmation_seen=true;
+                    println!("Startup interrupt: client requests confirmation");
+                }
+                if text.contains("Ask Codex to do anything") && empty_dispatch_prompt("codex",parser.screen()){
+                    if prompted.get_or_insert_with(Instant::now).elapsed()>=Duration::from_millis(800){
+                        old_writer.release(&blank.id)?;
+                        println!("Startup interrupt: Codex stayed live");
+                        break
+                    }
+                }else{prompted=None;}
+            }
+            thread::sleep(Duration::from_millis(60));
+        }
         wait_empty()?;
+        old_writer.acquire(&blank.id)?;
+        for (bytes,visible) in [(b"maid-probe".as_slice(),true),(b"\x15".as_slice(),false)] {
+            old_writer.input(&blank.id,bytes)?;
+            let deadline=Instant::now()+Duration::from_secs(5);
+            loop {
+                let snap=settled_frame(&old_writer,&blank.id)?;
+                let mut parser=vt100::Parser::new(snap.rows,snap.cols,0);
+                parser.process(&snap.data);
+                let text=parser.screen().contents();
+                if text.contains("maid-probe")==visible &&
+                    (visible || text.contains("Ask Codex to do anything")){break}
+                ensure!(Instant::now()<deadline,"Draft change not visible after startup interrupt: {visible}");
+                thread::sleep(Duration::from_millis(60));
+            }
+        }
+        old_writer.release(&blank.id)?;
         assert_eq!(old_writer.upgrade_blockers()?.get(&blank.id),Some(&UpgradeBlocker::NoBoundHistory));
         assert_eq!(crate::ledger::snapshot(&roles,&blank.id)?,fields);
         old_writer.close(&blank.id)?;

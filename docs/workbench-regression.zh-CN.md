@@ -20,7 +20,8 @@ Windows 打包后执行 `python -B tools/verify_windows_package.py dist/MAID-<�
 秘书与 AWO 隔离回归（2026-12-21，AWO ee68122，D:/anaconda/python.exe 3.12.4）：
 
 - 默认测试 `secretary_cross_project_delivers_once_after_input_release`：跨项目目标持有输入时连续查原键三次，释放后确认送达，同键重试仍只有一笔记录。
-- Windows 安装 Codex 后执行 `cargo test --locked --manifest-path workbench/Cargo.toml -- secretary_resumed_codex_offline installed_codex_ installed_new_codex_ installed_pinned_paste_offline --ignored --test-threads=1`。2026-12-21 联跑 5/5 通过。秘书为测试身份，目标为真实 Codex 恢复合成历史，模型服务仅本机模拟。输入占用时排队，释放后核对同一投递 ID、单条任务及 Codex 历史中一次用户输入与后续助手回复。首次仅见 delivered 未见回复，模拟服务改为限时持续响应；另一次空白会话退出超时，测试改为等待空提示稳定 500 ms 再输入。未验证启动瞬间抢按 Ctrl+C。
+- Windows 安装 Codex 后执行 `cargo test --locked --manifest-path workbench/Cargo.toml -- secretary_resumed_codex_offline installed_codex_ installed_new_codex_ installed_pinned_paste_offline --ignored --test-threads=1`。2026-12-21 联跑 5/5 通过。秘书为测试身份，目标为真实 Codex 恢复合成历史，模型服务仅本机模拟。输入占用时排队，释放后核对同一投递 ID、单条任务及 Codex 历史中一次用户输入与后续助手回复。首次仅见 delivered 未见回复，模拟服务改为限时持续响应；另一次空白会话退出超时，测试改为等待空提示稳定 500 ms 再输入。
+- 2026-12-22 新增启动中断专项：空白 Codex 窗口执行 Restart 后立即获取输入权并只发一次 Ctrl+C。两次实测均返回 recovery-new-codex，保留窗口和角色，未绑定旧历史。第二次额外验证重启后能键入 maid-probe 并用 Ctrl+U 清除，未提交。此测试通过宿主接口操作，不覆盖鼠标点击。
 - 设置 AWO_ROOT 为本地 AWO 源码根目录，AWO_PYTHON 为 Python 绝对路径，AWO_TEST_PLAN 为该源码的 examples/maid-m03-1217.json。运行
   `cargo test --locked --manifest-path workbench/Cargo.toml host::bridge::tests::awo_ -- --ignored`。五项通过，各用独立临时账本。
 - 重启专项 `awo_service_restart_contract`：实际 serve-plans 进程在第二轮查询时被终止，第二个进程从同一账本恢复，核对任务、原键和投递 ID，图注仍等待。测试宿主重新打开 SQLite 后，旧控制者被拒绝，唯一任务 binding_changed 且未开始投递。此处模拟宿主实例切换，不等于真实客户端跨宿主长时间运行。
