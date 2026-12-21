@@ -220,7 +220,26 @@ pub fn automatic_delivery(kind: &str) -> bool {
     find(kind).is_some_and(|a| a.automatic && a.editor.is_some())
 }
 
+struct Secretary {
+    limits: &'static [&'static str],
+    prompt_flag: Option<&'static str>,
+}
+
+// Restrictions apply on every launch. Only fresh chats receive the brief.
+pub fn secretary_args<'a>(kind: &str, brief: Option<&'a str>) -> Vec<&'a str> {
+    let Some(profile) = find(kind).and_then(|a| a.secretary.as_ref()) else {
+        return Vec::new();
+    };
+    let mut args = profile.limits.to_vec();
+    if let Some(text) = brief {
+        args.extend(profile.prompt_flag);
+        args.push(text);
+    }
+    args
+}
+
 pub struct Adapter {
+    secretary: Option<Secretary>,
     editor: Option<DispatchEditor>,
     automatic: bool,
     idle: Option<(char, fn(&str) -> bool)>,
@@ -238,9 +257,10 @@ pub struct Adapter {
 }
 
 macro_rules! adapters {
-    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
+    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, secretary=$secretary:expr)? $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
         pub const CLIENTS: &[&str] = &[$($kind),+];
         const ALL: &[Adapter] = &[$(Adapter {
+            secretary: adapters!(@probe $($secretary)?),
             editor: adapters!(@probe $($editor)?),
             automatic: adapters!(@auto $($auto)?),
             idle: adapters!(@probe $($idle)?),
@@ -262,13 +282,13 @@ macro_rules! adapters {
 
 adapters! {
     ("shell", None, None, cfg!(windows), None, editor=DispatchEditor::Shell),
-    ("codex", None, Some(Resume::Id("resume")), true, Managed, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle), editor=DispatchEditor::Rows(codex::ready), automatic=true),
-    ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, launch=ClaudeConfig, blocker=claude::blocker),
-    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=('>',agy::idle), windows_input=agy::windows_input, prompt_limit=usize::MAX, editor=DispatchEditor::Rows(agy::ready), automatic=true),
+    ("codex", None, Some(Resume::Id("resume")), true, Managed, secretary=Secretary { limits: &["--sandbox", "read-only"], prompt_flag: None }, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle), editor=DispatchEditor::Rows(codex::ready), automatic=true),
+    ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, secretary=Secretary { limits: &["--permission-mode", "plan"], prompt_flag: None }, launch=ClaudeConfig, blocker=claude::blocker),
+    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, secretary=Secretary { limits: &["--mode", "plan"], prompt_flag: Some("--prompt-interactive") }, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=('>',agy::idle), windows_input=agy::windows_input, prompt_limit=usize::MAX, editor=DispatchEditor::Rows(agy::ready), automatic=true),
     ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, launch=DshPatch, blocker=dsh::blocker, editor=DispatchEditor::Text(dsh::dsh_editor_visible)),
     ("grok", None, Some(Resume::Id("--resume")), false, Managed, exit=exit::GROK, blocker=grok::blocker, activity=grok::activity),
-    ("opencode", None, None, false, None),
-    ("pi", None, Some(Resume::PiLog("--session")), false, ManualResume, launch=PiExtension, blocker=pi::blocker),
+    ("opencode", None, None, false, None, secretary=Secretary { limits: &[], prompt_flag: Some("--prompt") }),
+    ("pi", None, Some(Resume::PiLog("--session")), false, ManualResume, secretary=Secretary { limits: &[], prompt_flag: None }, launch=PiExtension, blocker=pi::blocker),
     ("gemini", Some("@google/gemini-cli"), None, false, None),
     ("openclaw", Some("openclaw"), None, false, None, launch=Tui),
     ("hermes", None, None, false, None),
