@@ -6,7 +6,9 @@
 
 ## 退出后重启
 
-Ctrl+C 交给客户端处理。如果客户端退出，原窗口打开项目 Shell，默认只读。已有历史绑定时点击 Restart 恢复对话。New chat 会开始新对话，保留角色、任务和交接备注。在 Shell 中输入过内容后，请先完成工作，输入 exit 再重启。宿主升级期间请保留已退出窗口。
+客户端响应 Ctrl+C 退出后，界面显示 CLIENT EXITED。点击 Restart 恢复已绑定对话，或点击 New chat 开始新对话并保留角色、任务和交接备注。按 R 执行当前显示的操作。需要命令行时选 Use Shell（若可用），完成工作后输入 `exit` 再重启。Close 会移除窗口。宿主升级期间请保留已退出窗口。
+
+文档分屏中对话显示不全时，按 Esc 返回对话。本机全屏客户端可适应分屏尺寸，远程只读端在本地折行。HTML 只显示源码。遇到宿主握手超时，先用 `maid --diagnose` 核对宿主，再检查原任务状态，避免重复投递。
 
 在刚进入的恢复 Shell 中，已绑定 Codex 的窗口把首条命令 `codex resume` 作为恢复原对话的快捷方式，跳过选择器。也可指定原 ID。Claude 和 AGY 分别使用 `claude --resume <原ID>` 和 `agy --conversation <原ID>`。其他 ID、切换目录后启动或已在 Shell 里运行的客户端不会自动接管。若标题仍显示 Shell，先保存工作并退出内层客户端，再在 Shell 输入 `exit`，点击 Restart。确认标题恢复为客户端并释放输入权后再派发。
 
@@ -46,6 +48,8 @@ MAID 启动 Codex、Claude Code、AGY 或 DSH 时自动提供 maid_receipts MCP 
 在 MAID 外新开 PowerShell。用 `maid --upgrade-host --check` 只读检查。保存草稿并释放输入后，可用 `maid --upgrade-host` 批量切换已绑定历史、空闲且输入框为空的 Codex、AGY 和支持恢复的 Grok。用 `maid --diagnose` 对照启动版本和宿主版本。预检发现阻塞时，默认保留所有窗口。若希望先退出已就绪的客户端，可运行 `maid --upgrade-host --stage-ready`。此操作要求运行中的宿主支持逐窗保存。rc.6 宿主需先按常规方式切换一次。已保存的窗口会暂时不可用，剩余窗口仍由旧宿主管理。处理剩余阻塞后再运行 `maid --upgrade-host` 恢复。不要删除已退出的条目。操作中状态改变可能导致部分窗口已退出。保留这些条目，核对剩余窗口再继续。旧版没有此命令时可按以下步骤操作。
 
 升级后看到 Verified saved chat bindings，表示宿主已逐窗核对保存的对话编号，客户端仍可能等待登录或确认。如果提示无法比对编号，派发任务前请在 MAID 逐一核对已打开的对话，无需为此重复升级。
+
+Grok 显示 Needs input 且提示浏览器登录时，请在对应窗口完成登录，再检查 Receiving 和原任务状态。不要转发登录码或重新派发已发送的任务。
 
 Pi 1.6：若 Ctrl+C 或 Ctrl+D 退出已保存的对话并进入恢复 Shell，先关闭同一对话的其他写入窗口，再选 Restart 并确认。New chat 只保留角色字段，不恢复消息。执行 /new 后请先在历史中核实新对话再退出。若旧升级计划尚未完成，用 maid --upgrade-host --check 查看所有 Wait 行。若已部分迁移，请先用原目标版本完成切换。
 

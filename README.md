@@ -51,7 +51,7 @@ Run `maid --diagnose` to identify the executable, project index and host, or `ma
 
 ### Window context and restart
 
-Use the [optional skill](skills/maid-workbench/SKILL.md) with the installer switch `-InstallSkill`. In a managed client, send `{"op":"window_context"}` to `maid bridge` or call the MCP tool of the same name. It returns your current role, task and handoff. After Ctrl+C exits a client, click Restart in the project shell to resume a bound chat. New chat starts fresh with the same role fields. If you used the shell, type `exit` after finishing your work. Close chat removes the window.
+Use the [optional skill](skills/maid-workbench/SKILL.md) with the installer switch `-InstallSkill`. In a managed client, send `{"op":"window_context"}` to `maid bridge` or call the MCP tool of the same name. It returns your current role, task and handoff. When Ctrl+C actually exits a client, look for CLIENT EXITED. Click Restart to resume a linked chat, or New chat to start fresh with the same role, task and handoff. The R shortcut runs the action shown. Use Shell opens a project shell when available; finish shell work and type `exit` before restarting. Close removes the window.
 
 ### Ask the secretary to check the workspace
 

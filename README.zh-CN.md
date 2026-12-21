@@ -51,7 +51,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 ### 窗口自查与重启
 
-安装时可通过 `-InstallSkill` 选装 [MAID Skill](skills/maid-workbench/SKILL.md)。在托管窗口内向 `maid bridge` 传入 `{"op":"window_context"}`，或使用同名 MCP 工具读取本窗口角色、任务和交接备注。Ctrl+C 使客户端退出后，点击项目 Shell 上方的 Restart 可恢复已绑定对话。New chat 会开始新对话并保留角色等字段。若使用过 Shell，请先完成工作，再输入 `exit`。Close chat 会移除窗口。
+安装时可通过 `-InstallSkill` 选装 [MAID Skill](skills/maid-workbench/SKILL.md)。在托管窗口内向 `maid bridge` 传入 `{"op":"window_context"}`，或使用同名 MCP 工具读取本窗口角色、任务和交接备注。客户端响应 Ctrl+C 退出后，界面显示 CLIENT EXITED。点击 Restart 恢复已绑定对话，或点击 New chat 开始新对话并保留角色、任务和交接备注。按 R 执行当前显示的操作。需要命令行时选 Use Shell（若可用），完成工作后输入 `exit` 再重启。Close 会移除窗口。
 
 ### 让秘书检查工作区
 

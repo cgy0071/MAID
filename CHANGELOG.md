@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.12.0-rc.20 - Preview candidate
+
+- Show CLIENT EXITED and clickable recovery shortcuts after client exit. Refresh the first frame after restarting in the same window.
+- Fit local fullscreen clients beside documents and keep centered composer borders intact on narrow displays.
+- Recognize the Codex composer border when checking the pinned model after a long paste.
+- Detect Grok browser sign-in and block delivery until the user finishes setup and checks Receiving.
+- Allow six seconds for startup handshakes without retrying input.
+
 ## v0.12.0-rc.19 - Preview
 
 - Keep read-only chats current after text selection and recover from missed mouse releases. Use Ctrl+L to redraw or Y to copy without dragging.

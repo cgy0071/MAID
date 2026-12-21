@@ -16,7 +16,9 @@ For a progress report, call workspace_status with progress set to true. Check th
 
 ## Client restart
 
-Ctrl+C goes to the active client. If it exits, the window opens a project shell in read-only mode. Click Restart for a bound chat. New chat keeps the role, task and handoff but starts a fresh conversation. After typing in the shell, finish your work and type exit before restarting. During host upgrades leave exited windows intact.
+When Ctrl+C actually exits a client, look for CLIENT EXITED. Click Restart to resume a linked chat, or New chat to start fresh with the same role, task and handoff. The R shortcut runs the action shown. Use Shell opens a project shell when available; finish shell work and type `exit` before restarting. Close removes the window. Leave exited windows intact during upgrades.
+
+If the chat looks clipped beside a document, press Esc to return to the chat. Local fullscreen clients can resize to the split pane; remote readers wrap text locally. HTML opens as source only. If a handshake times out, check `maid --diagnose` and the original task before retrying.
 
 In a fresh recovery shell for a bound Codex chat, the first command `codex resume` reopens the original chat without a picker. You can also specify its original ID. For Claude or AGY use `claude --resume <original-id>` or `agy --conversation <original-id>`. Other IDs, commands after changing directories and already running nested clients remain unmanaged. If the title still says Shell, save work, quit the nested client, type `exit` in the shell and click Restart. Verify the client title and release typing before dispatching work.
 
@@ -46,6 +48,8 @@ If a new Codex window has no verified conversation, save your draft and check Hi
 Open PowerShell outside MAID. Preview with `maid --upgrade-host --check`. Save drafts and release input, then use `maid --upgrade-host` to restart idle Codex, AGY and supported Grok clients with bound history and empty prompts. Compare the launcher and host versions with `maid --diagnose`. Preflight blockers keep all clients open by default. To exit ready clients early, run `maid --upgrade-host --stage-ready`. The running host must support saving individual exits. Switch from an rc.6 host using the regular upgrade first. Saved windows stay unavailable until the switch. Keep their entries, resolve the remaining blockers on the old host and run `maid --upgrade-host` to restore them. A change during shutdown can leave some clients exited. Keep those entries and check the remaining clients before retrying. For older versions, follow the manual steps below.
 
 Verified saved chat bindings means the host matched each planned window to its saved chat ID. It does not confirm that the client finished loading. If IDs could not be compared, check each reopened chat in MAID before sending tasks. Do not retry the upgrade just to repeat this check.
+
+When Grok shows Needs input and asks for browser sign-in, finish sign-in for that window. Check Receiving and the original task status. Do not forward sign-in codes or resend a submitted task.
 
 Pi 1.6: when Ctrl+C or Ctrl+D exits a saved conversation into a recovery shell, select Restart after closing other writers. Confirm the prompt. New chat keeps role fields but does not restore messages. After /new, check History for the new chat before exiting. If a previous upgrade is pending, check all Wait rows with maid --upgrade-host --check. Finish any partially completed switch with its original version.
 
