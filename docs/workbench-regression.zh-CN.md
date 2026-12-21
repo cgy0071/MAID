@@ -1,5 +1,12 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 退出恢复双包复验（345de0c）
+
+Windows x64，Python 3.12.4（D:/anaconda/python.exe）。两包均通过路径扫描、SHA-256 校验、解包冒烟 5/5 和 ConPTY 分屏刷新、自行退出、Ctrl+C、鼠标 New chat。rc.19 分别升级到两包，各恢复两个 Codex 原绑定，额外窗口为零，MCP 上下文检查通过。双向切换保留输入权和草稿；隔离安装拒绝损坏包并保留自定义索引。Codex 离线完成和审批提醒专项通过，未验证扬声器。仅本地候选。
+
+- 0.12.0-rc.20：`e5602bdd87fa3b00ac13aaf02fdc1bb9601de2c83de9c8ab01323ac71f92b57f`
+- 0.12.0：`22c8aa57ea4f3bf0a8cc187b107355aa007795549b95cae512d67babdfd3989b`
+
 ## 2026-12-22 无历史退出按钮统一（晚于 06c5e3c 双包）
 
 新宿主在窗口列表中标记自行退出且没有历史绑定的客户端。普通恢复面板与文档分屏共用判断，显示 New chat；已绑定对话保持 Restart。旧宿主未提供该标记时保留旧行为。Rust 默认 300 通过、41 忽略，含普通面板切换两种绑定状态。D:/anaconda/python.exe 3.12.4 运行 tools/check_reader_exit.py 配新 debug 构建，Windows ConPTY 模拟无历史客户端自行退出和 Ctrl+C 退出，分别点击 New chat 均产生新进程。此前双包的 Restart 断言仅适用于旧构建；新宿主需重新打包验收。
