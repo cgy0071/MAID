@@ -34,6 +34,7 @@ Windows 打包后执行 `python -B tools/verify_windows_package.py dist/MAID-<�
 - 2026-12-22：secretary_worker.serve 单绑定循环。模拟连续两次断线，第三次原键确认 failed，后续轮次、重开数据库和撤权后均不再查该任务。无工作时最多等待 15 秒；3.12.4 真实计时器在 1.30 秒请求停止，2 轮空闲扫描共耗时 1.31 秒。Python 3.12.4、3.10.11 各 25/25；Rust 隔离队列配 3.12.4 通过。未安装后台服务。
 - 2026-12-22 发布复核 ff4c376：Rust 默认 297 通过、35 专项跳过。干净检出配 CI 固定 AWO f05e953，Windows Python 3.12.4 和 3.10.11 各主测试 33/33、渠道 25/25。Windows 工作流新增队列专项，直接提取 PowerShell 测试步骤配 3.12.4 本地运行，快照和队列各命中且通过 1 项；模拟失效名称时 0 项命中、步骤退出 1。未运行托管 CI 或 Ubuntu。rc.20 存量 ZIP SHA256 仍为 8dbdffd83a6b6ebd9b37060d7266505bf6e4f7f16fd690503f5bb2ccdcb5fc13；300314c 后的渠道工具和队列测试不在 ZIP 内。
 - 2026-12-22：verify_windows_package.py 增加双语入门和秘书手册、两份设计文档、两个技能及其元数据的非空检查，按 ZIP 目录检查 Markdown 简单行内相对链接。rc.20 与 0.12.0 正式试构建均通过，解包冒烟各 5/5。内存副本删掉工作台技能、插入断链分别被拒。未检查外部 URL、锚点或复杂 Markdown 语法。
+- 2026-12-22 Grok：84 列模拟浏览器登录画面下，修复前 receiving_limits_serialize_tasks_and_stop_without_draining 未返回 grok_sign_in。改按适配器能力检测后提示正确，接收额度清除，登录期间拒绝再次授权。Rust 默认 297 通过、35 跳过。重打 rc.20，SHA256 f04d0528eed6fa114bdb8315191a908ad62435942daae40e3a7f0d0c7293b5c2，解包冒烟 5/5；之前的正式试构建未包含此改动。
 - tools/secretary_channel.py 是离线模块。可信适配器负责验证工作账号、私聊发送者及回复上下文，本机配置绑定与项目窗口白名单。`status PROJECT_ID` 分列在线数、排队数、已发送数及在线客户端活动。例如 `p: live=1/1 queued=1 sent=2 approval=1` 表示一个窗口在线并等待审批；sent 不代表正在执行或审核通过。只显示非零活动计数，未知文本归入 unknown，离线窗口不沿用退出前的活动。平台登录、真实收发、文件外发、任务派发均未启用。
 - `tasks PROJECT_ID` 从各授权窗口最近 5 条收到的记录中统计 legacy 和 AWO 任务。普通消息与提醒占用记录名额但不计入任务数，不能用此结果推断全部历史或审核通过数。仅返回状态计数，未知状态归入 other，不返回任务 ID、失败详情或正文。重复事件返回首次快照。QQ 和微信均用 Rust 测试宿主中的一条完成任务及一条提醒验证，完成数应为 1。
 

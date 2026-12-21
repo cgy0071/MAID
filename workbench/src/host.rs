@@ -1305,7 +1305,9 @@ impl Hub{
          t["receiving"]=json!(true);
      }
      let kind = e.info.kind.as_str();
-     if !matches!(kind, "shell" | "codex" | "claude" | "agy" | "pi" | "opencode" | "dsh") { continue; }
+     // Use the same probes as admission. OpenCode also has a diagnostic-only hint.
+     if !crate::adapters::has_blocker_probe(kind) && !needs_empty_dispatch_prompt(kind)
+         && kind != "opencode" { continue; }
      let hint=*hints.entry(&e.info.id).or_insert_with(||{
          let parser=e.session.parser.try_lock().ok()?;
          let screen = parser.screen();
@@ -2653,6 +2655,7 @@ mod tests {
         ("dsh","Add a model provider (API key)\r\nSkip this step","dsh_setup",100),
         ("dsh","Turn error - no API key for provider route","dsh_provider",100),
         ("dsh","\u{25cf} Starting DSH\u{2026}","dsh_startup",100),
+        ("grok","Approve in your browser to finish signing in.\r\nWaiting for approval...\r\nctrl+q quit","grok_sign_in",84),
         ("pi","Error: model_not_found","model_error",100),
         ("pi","No models available. Use /login to log into a provider","pi_no_models",100),
         ("claude","\u{276f} No, exit\r\nYes, I trust this folder\r\nEnter to confirm \u{b7} Esc to cancel","project_trust",84),
