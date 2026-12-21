@@ -3552,11 +3552,71 @@ wire_api = "responses"
         }
     }
  }
- fn run_upgrade_fixture(automatic:bool,real:bool,fresh:bool,interrupt:bool)->Result<()> {
+ #[test]
+ #[ignore = "requires installed Codex and MAID_TEST_OLD_EXE / MAID_TEST_NEW_EXE from verified Windows packages"]
+ fn packaged_codex_upgrade_offline()->Result<()> {
+    let base=std::env::temp_dir().join(format!("maid-gate-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+    std::fs::create_dir(&base)?;
+    let (home,project,key)=upgrade_history(&base,true,false)?;
+    let index=base.join("projects.json");
+    std::fs::write(&index,json!({"projects":{"Gate":{"repository":project}}}).to_string())?;
+    let state=crate::startup::installed_host_state(&index)?;
+    std::fs::create_dir_all(&state)?;
+    let roles=base.join("native-workbench-state/roles.sqlite3");
+    let install=|name:&str,folder:&str|->Result<std::process::Command>{
+        let dir=base.join(folder);
+        std::fs::create_dir(&dir)?;
+        let exe=dir.join("maid.exe");
+        std::fs::copy(std::env::var(name)?,&exe)?;
+        std::fs::write(dir.join("maid-install.json"),json!({"index":index}).to_string())?;
+        assert_eq!(crate::startup::installed_index(&exe)?,index);
+        let mut c=std::process::Command::new(exe);
+        for (k,_) in std::env::vars_os(){
+            let upper=k.to_string_lossy().to_ascii_uppercase();
+            if ["MAID_","CODEX_","OPENAI_","AWO_"].iter().any(|prefix|upper.starts_with(prefix)){c.env_remove(k);}
+        }
+        c.env("CODEX_HOME",&home).env("CODEX_CI","1").env("MAID_FIXTURE_API_KEY","test-fixture")
+            .env("MAID_NO_UPDATE_CHECK","1").env("MAID_HOST_INDEX",&index).env("MAID_HOST_ROLES_DB",&roles);
+        Ok(c)
+    };
+    let mut next=install("MAID_TEST_NEW_EXE","new")?;
+    let _guard=ChildGuard(install("MAID_TEST_OLD_EXE","old")?.arg("--native-host").arg(&state).spawn()?);
+    let old=ready(&state);
+    ensure!(old.skew,"Expected a different previous version");
+    let row:Info=serde_json::from_value(old.rpc(json!({"op":"resume","cwd":project,"history":key,"rows":30,"cols":100,"color":true}))?)?;
+    let fields=["Reviewer","Inspect","Verify"].map(String::from);
+    crate::ledger::edit_fields(&roles,&row.id,&Default::default(),&fields)?;
+    let verify=|host:&Host|->Result<()>{
+        let deadline=Instant::now()+Duration::from_secs(20);
+        loop {
+            let rows=host.list()?;
+            ensure!(rows.len()==1 && rows[0].alive && rows[0].id==row.id,"Expected the same live window");
+            let shot=settled_frame(host,&row.id)?;
+            let mut parser=vt100::Parser::new(shot.rows,shot.cols,0);
+            parser.process(&shot.data);
+            if parser.screen().contents().contains("Synthetic history marker") && codex_checkpoint_prompt(parser.screen()){break}
+            ensure!(Instant::now()<deadline,"Codex did not restore history and reach its prompt");
+            thread::sleep(Duration::from_millis(150));
+        }
+        let bindings=host.upgrade_identities()?.context("Missing identities")?;
+        ensure!(bindings.len()==1 && bindings.get(&row.id)==Some(&key.id),"Unexpected binding");
+        ensure!(crate::ledger::snapshot(&roles,&row.id)?==fields,"Role changed");
+        Ok(())
+    };
+    verify(&old)?;
+    ensure!(install("MAID_TEST_NEW_EXE","check")?.args(["--upgrade-host","--check"]).status()?.success(),"Preflight failed");
+    verify(&old)?;
+    ensure!(next.arg("--upgrade-host").status()?.success(),"Upgrade failed");
+    let new=Host::negotiated_existing(&state)?;
+    let result=verify(&new);
+    new.close(&row.id)?;
+    new.stop_if_idle()?;
+    ensure!(new.version==env!("CARGO_PKG_VERSION"),"Wrong replacement version");
+    result
+ }
     struct ChildGuard(std::process::Child);
     impl Drop for ChildGuard { fn drop(&mut self) { let _=self.0.kill(); let _=self.0.wait(); } }
-    let base=std::env::temp_dir().join(format!("maid-exit-resume-{}-{:?}", std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+ fn upgrade_history(base:&Path,real:bool,fresh:bool)->Result<(std::path::PathBuf,std::path::PathBuf,crate::history::Key)>{
     let state=base.join("state");
     let home=base.join("codex");
     let project=base.join("project");
@@ -3585,6 +3645,14 @@ wire_api = "responses"
     }
     let key=crate::history::Key { client:crate::history::Client::Codex, id:id.into(),
         log:Some(Path::new("2026/12/10").join(log)) };
+    Ok((home,project,key))
+ }
+ fn run_upgrade_fixture(automatic:bool,real:bool,fresh:bool,interrupt:bool)->Result<()> {
+    let base=std::env::temp_dir().join(format!("maid-exit-resume-{}-{:?}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+    let state=base.join("state");
+    let (home,project,key)=upgrade_history(&base,real,fresh)?;
+    let id=key.id.as_str();
     let launch=|old: bool|->Result<ChildGuard>{
         let mut cmd=std::process::Command::new(std::env::current_exe()?);
         cmd.args(["--exact","host::tests::serve_fixture","--nocapture"])
