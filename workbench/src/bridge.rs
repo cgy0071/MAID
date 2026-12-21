@@ -1202,6 +1202,38 @@ mod tests{
         Ok(())
     }
     #[test]
+    fn window_context_scopes_project_skill_across_host_reopen()->Result<()> {
+        let (mut h,a,b)=fixture("skill-context")?;
+        let root=a["launch_cwd"].as_str().unwrap();
+        let id=b["session_id"].as_str().unwrap();
+        let path=Path::new(root).join("skill-context.sqlite");
+        let reopen=||->Result<Connection>{
+            let db=Connection::open(&path)?;
+            init_task_ledger(&db)?;
+            Ok(db)
+        };
+        h.db=Some(reopen()?);
+        let skill=|h:&mut Hub,window:&str,mode:&str|h.op(1,json!({
+            "op":"project-skill","root":root,"window":window,"set":mode
+        }));
+        let context=|h:&mut Hub,who:&Value|call(h,who,json!({"op":"window_context"}));
+        assert_eq!(skill(&mut h,"","on")?["active"],true);
+        assert_eq!(context(&mut h,&a)?["skills"][0]["instructions"],crate::project_skill::FILES);
+        skill(&mut h,id,"off")?;
+        assert_eq!(context(&mut h,&b)?["skills"],json!([]));
+        h.db=Some(reopen()?);
+        assert_eq!(context(&mut h,&b)?["skills"][0]["scope"],"project");
+        h.entries.get_mut(id).unwrap().info.secretary=true;
+        assert_eq!(context(&mut h,&b)?["skills"],json!([]));
+        assert!(skill(&mut h,id,"on").is_err());
+        let e=h.entries.get_mut(id).unwrap();
+        e.info.secretary=false;
+        e.info.cwd=Path::new(root).join("state").display().to_string();
+        assert!(skill(&mut h,id,"on").is_err());
+        assert_eq!(context(&mut h,&b)?["skills"],json!([]));
+        Ok(())
+    }
+    #[test]
     fn window_context_reads_own_current_fields()->Result<()>{
         let(mut h,a,b)=fixture("window-context")?;
         let id=a["session_id"].as_str().unwrap();

@@ -72,12 +72,12 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 ## 2026-12-22 · rc.20 Windows 隔离复核
 
-- ZIP SHA-256：`eba672c33e06aaebba41fc53de66cc43cc63aad57b370ee50f5159695cbe6e02`。解包冒烟 5 项通过；rc.19 → rc.20 两个 Codex 窗口恢复，绑定 2/2，无额外窗口。
+- ZIP SHA-256：`3852d1b8cb7e8a4f4039c6249b09b2c94e66ebdab07ca064252543e4954dc254`。解包冒烟 5 项通过；rc.19 → rc.20 两个 Codex 窗口恢复，绑定 2/2，无额外窗口。
 - 源码专项：真实 Codex + 本地模拟服务，新建与恢复会话迁移、打断后重启原对话均通过。真实 Pi 离线验证退出回 Shell、拒绝错误 ID、按原 ID 恢复、/new 未保存时拒绝继承旧 ID。首次身份测试失败：宿主测试进程未使用子进程的临时历史目录；隔离修正后两项通过。
 - 复现 Pi：将 MAID_PI_TEST_ROOT 设为系统临时目录下尚不存在的绝对路径（每次换新），在仓库根目录运行 `cargo test --locked --manifest-path workbench/Cargo.toml live_pi_ -- --ignored --test-threads=1`。
 - 64×24 模拟终端三秒差分输出：空闲 0、常规活动 21196、低流量 3441 字节。未测 UU 真机网络流量。提示音实际听感、已登录 Grok 迁移仍待验证。
 
-- Rust: 289 passed, 28 ignored by default. Host sound test: synthetic Codex frames, launch change, approval deduplication and mute/unmute with a recording callback; no speaker playback.
+- Rust: 290 passed, 29 ignored by default. Host sound test: synthetic Codex frames, launch change, approval deduplication and mute/unmute with a recording callback; no speaker playback.
 
 ### AWO 调度中断（2026-12-21）
 
@@ -92,4 +92,6 @@ AWO ee68122，D:/anaconda/python.exe 3.12.4，独立临时目录。设置 AWO_RO
 
 同宿主指纹跨渠道专项：将 MAID_TEST_OLD_EXE 和 MAID_TEST_NEW_EXE 分别指向 rc.20 和正式版试包解压后的 maid.exe，运行 `cargo test --locked --manifest-path workbench/Cargo.toml compatible_packages_keep_writer_and_draft -- --ignored --nocapture`，然后交换两者重跑。两个方向均返回 Host compatible，原进程存活、同一 Shell 的未提交输入可连续编辑，第二个前端在原输入权释放前不能接管，释放后能接管。只验证两个程序的 --upgrade-host 行为，未切换本机安装渠道。
 
-从 fa9ed1d 导出源文件，包含本次 build.rs 宿主子目录指纹修复，仅在隔离副本中将 Cargo.toml 和 Cargo.lock 的版本改为 0.12.0。只改 ui.rs 时宿主指纹不变；只改 host/sounds.rs 时指纹变化。试包 SHA-256：`a86be6a5586393fb99ff5c71e0b538a59ed681dd3c0077e0b8e65875ddd974fc`。不含预览或演示启动器，包含项目文件技能。Rust 289 通过、28 默认跳过，解包冒烟 5/5，rc.19 至试包的真实 Codex 离线升级核对 2 个绑定、0 个额外窗口。正式发版时须按最终提交重新构建及校验。
+从 fa9ed1d 导出源文件，同步至 c37942b 的工作台源文件及本次项目技能指纹与接口测试修复，仅在隔离副本中将 Cargo.toml 和 Cargo.lock 的版本改为 0.12.0。只改 ui.rs 时宿主指纹不变；只改 host/sounds.rs 时指纹变化。试包 SHA-256：`9393faf1ba3a11ddf3831b0f70299dfff4b89f3cb7b77422da481267b4b39490`。不含预览或演示启动器，包含项目文件技能。Rust 290 通过、29 默认跳过，解包冒烟 5/5，rc.19 至试包的真实 Codex 离线升级核对 2 个绑定、0 个额外窗口。正式发版时须按最终提交重新构建及校验。
+
+项目技能：window_context_scopes_project_skill_across_host_reopen 用真实桥接处理函数、测试窗口及临时 SQLite 验证技能正文、窗口关闭技能、重开账本后恢复项目默认、秘书排除及跨目录拒绝。独立副本只改 SKILL.md 时宿主指纹变化。两个包均重跑 5 项冒烟、rc.19 跨包升级和双向兼容性验证。

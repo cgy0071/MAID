@@ -41,8 +41,9 @@ fn without_maid_package_version(lock: &str) -> Vec<u8> {
 }
 
 fn main() {
+    const PROJECT_FILES: &str = "../skills/maid-project-files/SKILL.md";
     let mut app_paths = vec![];
-    for path in ["src", "Cargo.toml", "Cargo.lock", "build.rs", "third_party/vt100"] {
+    for path in ["src", "Cargo.toml", "Cargo.lock", "build.rs", "third_party/vt100", PROJECT_FILES] {
         println!("cargo:rerun-if-changed={path}");
         files(Path::new(path), &mut app_paths);
     }
@@ -54,7 +55,7 @@ fn main() {
     // Only code that changes the background session service participates here.
     // Frontend-only releases can then reuse a healthy host and its live PTYs.
     let mut host_paths = [
-        "src/model_gate.rs", "src/ledger.rs",
+        "src/model_gate.rs", "src/ledger.rs", "src/project_skill.rs", PROJECT_FILES,
         "src/occupied.rs", "src/adapters.rs", "src/host.rs", "src/bridge.rs", "src/upgrade.rs", "src/session.rs", "src/history.rs", "src/external.rs",
         "src/external/live.rs", "src/projects.rs", "src/update.rs", "src/receipt_tool.rs", "src/dsh_receipts.yml", "src/pi_session.mjs",
     ].into_iter().map(PathBuf::from).collect::<Vec<_>>();
