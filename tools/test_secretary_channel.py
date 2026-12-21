@@ -851,6 +851,29 @@ chat.deliver(db, sys.argv[3], submit, now=1)
                 replay = WorkChat(peer, binding).preview(db, raw, target=target, current=current, now=13)
                 self.assertEqual(first["confirmation"], replay["confirmation"])
 
+    def test_pending_local_only_shows_current_unapproved_confirmations(self):
+        drafts.initialize(self.db)
+        dispatch.initialize(self.db)
+        current = ("p", "w1", "Writer", "instance")
+        chats = [self.adapter(name) for name in ("qq", "weixin")]
+        for chat in chats:
+            target = drafts.allow_local(self.db, chat.binding, *current)
+            for i in range(3):
+                draft = drafts.record(self.db, chat.peer, target, f"d{i}", current=current,
+                                      now=i, body=chat.peer.channel, output=f"{i}.md")
+                if i < 2:
+                    drafts.record(self.db, chat.peer, target, f"c{i}", current=current,
+                                  now=3, confirm=draft["preview"])
+        with closing(sc.open_store(self.path)) as db:
+            for chat in chats:
+                def read(now, identity=current):
+                    return dispatch.pending_local(db, chat.peer, chat.binding, identity, now=now)
+                self.assertEqual([r["output"] for r in read(4)], ["0.md", "1.md"])
+                self.assertFalse(read(4, (*current[:3], "restarted")))
+                self.assertEqual([r["body"] for r in read(600)], [chat.peer.channel])
+                self.assertFalse(read(601))
+            self.assertEqual(db.execute("SELECT count(*) FROM direct_attempts").fetchone(), (0,))
+
     def test_local_approval_during_confirmation_send_blocks_stale_retry(self):
         from secretary_demo import event
         drafts.initialize(self.db)
@@ -887,6 +910,8 @@ chat.deliver(db, sys.argv[3], submit, now=1)
                                  "not_submitted")
                 self.assertEqual(len(packets), 1)
                 with closing(sc.open_store(self.path)) as reopened:
+                    self.assertFalse(dispatch.pending_local(reopened, chat.peer, chat.binding,
+                                                            current, now=9))
                     restored = WorkChat(chat.peer, chat.binding)
                     self.assertFalse(restored.pending_previews(reopened, current=current, now=9))
                     self.assertIsNone(restored.deliver(reopened, request, self.fail,

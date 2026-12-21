@@ -149,7 +149,9 @@ If dragging is unavailable, press `Y` in a read-only chat. Use the arrow keys an
 
 **Local progress report (source only)**: Pipe the UTF-8 JSON result of an authorized `workspace_status` query with `progress=true` to `python -X utf8 tools/secretary_progress.py`. This lists tasks among the five latest incoming records per non-secretary window, with role, delivery ID, reason and next step. A reply is not approval. Raw JSON cannot establish a review verdict; only the local controller can join verified AWO evidence. Keep the detailed report local.
 
-**Offline private chat demo (source only)**: From the repository root, run `python -X utf8 tools/secretary_demo.py qq` with Python 3.10+. Replace `qq` with `weixin` to simulate Weixin. Use `both` to share a temporary ledger across two independent work chats. Prefix each command except `quit` with the platform, e.g. `qq draft q.md Write report` then `weixin confirm`. Weixin cannot confirm the QQ draft. Use `qq confirm` to confirm it locally.
+**Offline private chat demo (source only)**: From the repository root, run `python -X utf8 tools/secretary_demo.py qq` with Python 3.10+. Replace `qq` with `weixin` to simulate Weixin. Use `both` to share a temporary ledger across two independent work chats. Prefix each private message with the platform, e.g. `qq draft q.md Write report` then `weixin confirm`. Weixin cannot confirm the QQ draft. Use `qq confirm` to confirm it locally.
+
+After confirming, type `:pending qq` or `:pending weixin` in the local console. Check the work account, sender, destination, task, output and seconds remaining before copying the displayed simulation command. The list excludes expired drafts, changed target instances and previously approved attempts, even when the queue acknowledgement is missing.
 
 After rebinding a private chat, send a new message. The offline ledger rejects events already recorded for that work account and peer under a previous binding, even after restart. Other accounts can use the same event number independently.
 

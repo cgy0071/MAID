@@ -34,6 +34,26 @@ def _verified(db, peer, binding, current, confirmation):
     return row[4:]
 
 
+def pending_local(db, peer, binding, current, *, now):
+    """Local review only. Use a trusted live identity, never private message fields."""
+    check_peer(peer)
+    if type(now) is not int or now < 0:
+        raise ValueError("Invalid local clock")
+    rows = db.execute("""
+        SELECT p.confirmation,p.body,p.output,p.expires
+        FROM previews p JOIN draft_targets t ON p.target=t.id
+        JOIN bindings b USING(binding)
+        WHERE b.binding=? AND b.active=1 AND t.active=1
+          AND b.channel=? AND b.account=? AND b.sender=? AND b.chat=?
+          AND (t.project,t.window,t.role,t.generation)=(?,?,?,?)
+          AND p.confirmation IS NOT NULL AND p.expires>?
+          AND NOT EXISTS (SELECT 1 FROM direct_attempts a WHERE a.confirmation=p.confirmation)
+        ORDER BY p.expires,p.rowid""",
+        (binding, peer.channel, peer.account, peer.sender, peer.chat, *current, now))
+    return [dict(confirmation=cid, body=body, output=output, expires=expires)
+            for cid, body, output, expires in rows]
+
+
 def approve_local(db, peer, binding, current, confirmation, *, now, queue):
     """Owner-only, one confirmed draft. The test queue must verify target at enqueue."""
     if type(now) is not int or now < 0:

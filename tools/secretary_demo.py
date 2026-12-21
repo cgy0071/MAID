@@ -70,6 +70,23 @@ def session(db, root, platform, commands):
         if not command:
             continue
         # Local console controls are never parsed as private messages.
+        if command.split()[0] == ":pending":
+            parts = command.split()
+            if len(parts) != 2 or parts[1] not in chats:
+                print("Usage: :pending <qq|weixin>")
+                continue
+            local, _ = chats[parts[1]]
+            now = int(time.time())
+            items = dispatch.pending_local(db, local.peer, local.binding, identity, now=now)
+            if not items:
+                print("No drafts awaiting local approval.")
+            project, window, role, _ = identity
+            for item in items:
+                print(f"[{local.peer.channel} / {local.peer.account}] {local.peer.sender} -> "
+                      f"{project} / {role} [{window}] | {item['expires'] - now}s left")
+                print(f"Output: {item['output']!r}\nTask: {item['body']!r}")
+                print(f":simulate {local.peer.channel} {item['confirmation']}")
+            continue
         if command.split()[0] == ":simulate":
             parts = command.split()
             if len(parts) != 3 or parts[1] not in chats:
@@ -133,9 +150,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", choices=["qq", "weixin", "both"])
     args = parser.parse_args()
-    print("Local simulation only after confirm: :simulate <qq|weixin> <confirmation ID>")
+    print("Local review: :pending <qq|weixin> | Simulate: :simulate <qq|weixin> <confirmation ID>")
     if args.platform == "both":
-        print("Prefix each command with qq or weixin, e.g. qq status demo. Use quit to exit.")
+        print("Prefix private messages with qq or weixin, e.g. qq status demo. Use quit to exit.")
     print("Offline demo only | status demo | tasks demo | reviews demo | alerts demo | files demo | draft new.md Write report | confirm | quit")
     with tempfile.TemporaryDirectory(prefix="maid-demo-") as folder:
         root = Path(folder)
