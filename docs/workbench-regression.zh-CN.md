@@ -91,14 +91,14 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 宿主默认在工作转为稳定空闲时播放系统信息音，明确需要审批时播放警告音。依据客户端画面判断，停止工作不代表任务验收成功。多个前端共享提醒。在项目索引旁的 native-workbench-state/host-*/ 下对应宿主目录创建空文件 mute-sounds 即可静音，移除后恢复，无需重启。
 
-## 2026-12-22 · rc.20 Windows 隔离复核（6558696）
+## 2026-12-22 · rc.20 Windows 隔离复核（a4890c9）
 
-- ZIP SHA-256：`d681e26975452e77adc15fc93ab2359478bf396781eb2bb94941bbe01177c69d`。解包冒烟 5 项通过；rc.19 → rc.20 两个 Codex 窗口恢复，绑定 2/2，无额外窗口。
+- ZIP SHA-256：`b993b74a8eedb6b975e30afe0cf4f4676943f39c86b3250d43486e0172f54f2c`。解包冒烟 5 项通过；rc.19 → rc.20 两个 Codex 窗口恢复，绑定 2/2，无额外窗口。
 - 源码专项：真实 Codex + 本地模拟服务，新建与恢复会话迁移、打断后重启原对话均通过。真实 Pi 离线验证退出回 Shell、拒绝错误 ID、按原 ID 恢复、/new 未保存时拒绝继承旧 ID。首次身份测试失败：宿主测试进程未使用子进程的临时历史目录；隔离修正后两项通过。
 - 复现 Pi：将 MAID_PI_TEST_ROOT 设为系统临时目录下尚不存在的绝对路径（每次换新），在仓库根目录运行 `cargo test --locked --manifest-path workbench/Cargo.toml live_pi_ -- --ignored --test-threads=1`。
 - 64×24 模拟终端三秒差分输出：空闲 0、常规活动 21196、低流量 3441 字节。未测 UU 真机网络流量。提示音实际听感、已登录 Grok 迁移仍待验证。
 
-- Rust: 291 passed, 0 failed, 32 ignored by default. Host sound test: synthetic Codex frames, launch change, approval deduplication and mute/unmute with a recording callback; no speaker playback.
+- Rust: 292 passed, 0 failed, 34 ignored by default. Host sound test: synthetic Codex frames, launch change, approval deduplication and mute/unmute with a recording callback; no speaker playback.
 
 ### 宿主进程异常退出（2026-12-22）
 
@@ -106,7 +106,7 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 ### AWO 调度中断（2026-12-22）
 
-真实 Codex 补测（在 6558696 双包之后，旧包不含此修复）：同一 AWO 专项命令 8/8 通过，41.59 秒；Rust 默认 292 通过、0 失败、34 默认跳过。新增 awo_codex_continuous_contract 需要本机 Codex，使用新建 E 盘 TEMP、合成恢复记录、独立 CODEX_HOME、回环响应服务、210×36、gpt-5.4 high 和隔离窗口三次接收授权。真实 serve-plans 连续运行，逐轮核对宿主 sent、三个投递编号分别出现在同一 Codex 历史及三次本机回复。首图、返工、图注的产物与结构化回执由夹具提供；PaperLead、审批及提醒终端仍为模拟，未调用在线模型。
+真实 Codex 补测（a4890c9 两套试包均已包含此修复）：同一 AWO 专项命令 8/8 通过，41.59 秒；Rust 默认 292 通过、0 失败、34 默认跳过。新增 awo_codex_continuous_contract 需要本机 Codex，使用新建 E 盘 TEMP、合成恢复记录、独立 CODEX_HOME、回环响应服务、210×36、gpt-5.4 high 和隔离窗口三次接收授权。真实 serve-plans 连续运行，逐轮核对宿主 sent、三个投递编号分别出现在同一 Codex 历史及三次本机回复。首图、返工、图注的产物与结构化回执由夹具提供；PaperLead、审批及提醒终端仍为模拟，未调用在线模型。
 
 曾复现第二轮 submission_blocked：长路径后标题折至下一行，末尾省略号，底部有 F2 警告且无用量行。已补充折叠粘贴后的识别；模型、推理级别和提示行仍须核验，异常行保持拒投。单独验证未授权时 awaiting_grant，无输入。恢复时仅配置文件指定 high 曾显示 default，测试通过 resume 参数显式指定并复读底栏。
 
@@ -125,6 +125,6 @@ AWO ee68122，D:/anaconda/python.exe 3.12.4，独立临时目录。设置 AWO_RO
 
 同宿主指纹跨渠道专项：将 MAID_TEST_OLD_EXE 和 MAID_TEST_NEW_EXE 分别指向 rc.20 和正式版试包解压后的 maid.exe，运行 `cargo test --locked --manifest-path workbench/Cargo.toml compatible_packages_keep_writer_and_draft -- --ignored --nocapture`，然后交换两者重跑。两个方向均返回 Host compatible，原进程存活、同一 Shell 的未提交输入可连续编辑，第二个前端在原输入权释放前不能接管，释放后能接管。只验证两个程序的 --upgrade-host 行为，未切换本机安装渠道。
 
-从 fa9ed1d 导出源文件，同步至 6558696 的工作台源文件和测试，仅在隔离副本中将 Cargo.toml 和 Cargo.lock 的版本改为 0.12.0。只改 ui.rs 时宿主指纹不变；只改 host/sounds.rs 时指纹变化。试包 SHA-256：`3ab52a80fe2038bd359178511af75a6b7b8a61bd615c54af8b87abafd9eefa91`。不含预览或演示启动器，包含项目文件技能。Rust 291 通过、0 失败、32 默认跳过，解包冒烟 5/5，rc.19 至试包的真实 Codex 离线升级核对 2 个绑定、0 个额外窗口。正式发版时须按最终提交重新构建及校验。
+从 fa9ed1d 导出源文件，同步至 a4890c9 的工作台源文件和测试，仅在隔离副本中将 Cargo.toml 和 Cargo.lock 的版本改为 0.12.0。只改 ui.rs 时宿主指纹不变；只改 host/sounds.rs 时指纹变化。试包 SHA-256：`8c75b543c93c992b65fca0a80b32e4723d725e6f86892ef0e8956e6b10bc3e54`。不含预览或演示启动器，包含项目文件技能。Rust 292 通过、0 失败、34 默认跳过，解包冒烟 5/5，rc.19 至试包的真实 Codex 离线升级核对 2 个绑定、0 个额外窗口。正式发版时须按最终提交重新构建及校验。
 
 项目技能：window_context_scopes_project_skill_across_host_reopen 用真实桥接处理函数、测试窗口及临时 SQLite 验证技能正文、窗口关闭技能、重开账本后恢复项目默认、秘书排除及跨目录拒绝。独立副本只改 SKILL.md 时宿主指纹变化。两个包均重跑 5 项冒烟、rc.19 跨包升级和双向兼容性验证。
