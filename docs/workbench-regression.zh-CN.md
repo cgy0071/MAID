@@ -1,5 +1,9 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 不依赖 AWO 检出的审核回归
+
+AWO 远端裸副本 HEAD d08874b13685e92ad0e996861936cf39d735e98e，检查全部本地可见引用的历史，未找到 scripts/maid_bridge.py、scripts/maid_rpc.py、scripts/awo_agent.py。保留 CI 固定版本。现有秘书测试发现命令包含 ReviewContract。仅复制 tools 下秘书 Python 文件到临时目录，使用 Python -I -B 运行 ReviewContract，3.12.4、3.10.11 各 2/2；完整秘书测试各 36/36。合成两轮序号 5、9 允许穿插其他任务；倒序、重复、越界、父任务或窗口错配均不得显示通过。QQ 和微信分别核对一退回一通过、撤权后排队回复拒绝。另用本地 AWO 工作树复跑 awo_figure_caption_contract 通过。未运行托管 CI。
+
 ## 2026-12-22 干净检出与私聊审核降级
 
 MAID 0a1cf30 与 CI 固定的 AWO f05e95394cdb1eb1e6bcf847801abe3621894ef9 分别从 Git 检出到临时目录。Windows 下 D:/anaconda/python.exe 3.12.4、隔离 Python 3.10.11 各通过主测试 33/33、秘书 35/35。两种解释器另配 Rust secretary_channel_snapshot_contract 均通过：仅有宿主回执时 QQ、微信 reviews 都显示 accepted=0 unknown=1。该 AWO 提交不含 maid_bridge.py、maid_rpc.py 和 awo_agent.py，不能用这次结果代替本地 AWO 工作树的九项审核联调。未运行托管 CI。

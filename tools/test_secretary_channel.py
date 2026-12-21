@@ -18,10 +18,54 @@ from secretary_adapters import QQ, WorkChat
 import secretary_drafts as drafts
 import secretary_dispatch as dispatch
 from secretary_worker import receive_and_reply, reply_pending, serve, tick
-from secretary_review import review_summary
+from secretary_review import review_snapshot, review_summary
 
 
 class ReviewContract(unittest.TestCase):
+    def test_repair_chain_to_private_channels_without_awo_checkout(self):
+        from secretary_demo import event
+
+        def run(seq=9, key="second", target="w", parent="a"):
+            chain = []
+            pages = {}
+            records = {}
+            for index, (task, number, original, verdict) in enumerate(
+                    [("a", 5, "first", "repair"), ("b", seq, key, "accept")], 1):
+                delivery = "delivery-" + task
+                report = dict(summary="private " + task)
+                chain.append(dict(task=task, generation=index, parent=None if index == 1 else parent,
+                                  seq=number, delivery=delivery, event="event-" + task, report=report,
+                                  phase="repair" if index == 1 else "accepted", review=dict(verdict=verdict)))
+                pages[number - 1] = [dict(seq=number, id=delivery, key=original)]
+                records[original] = dict(pages[number - 1][0], to=dict(session_id=target),
+                                         status="done", report=report)
+            incoming = [dict(mode="awo", status="done", id=r["delivery"]) for r in chain]
+            snapshot = dict(windows=[dict(secretary=False, progress=dict(window="w", recent_incoming=incoming))])
+            return review_snapshot(snapshot, {("w", r["delivery"]): r["task"] for r in chain},
+                                   evidence=lambda t: chain[:1] if t == "a" else chain,
+                                   events=pages.get, lookup=records.get)
+
+        for changes in (dict(seq=3), dict(seq=5), dict(seq=2**63), dict(parent="other"),
+                        dict(target="replacement"), dict(key="first")):
+            self.assertEqual(run(**changes)["reviews"]["w", "delivery-b"], {"review": "unknown"})
+        snapshot = run()
+        for platform in ("qq", "weixin"):
+            with closing(sc.open_store(":memory:")) as db:
+                peer = sc.Peer(platform, "work", "owner", "owner", True)
+                binding = sc.bind(db, peer, {"p": ["w"]}, queries={"p": ["reviews"]})
+                chat = WorkChat(peer, binding)
+                sent = []
+                request = chat.ingest(db, event(platform, 1, "reviews p"), snapshot)
+                chat.deliver(db, request, lambda payload: sent.append(payload) or "accepted", now=1)
+                payload, = sent
+                text = payload["text"] if platform == "qq" else payload["msg"]["item_list"][0]["text_item"]["text"]
+                self.assertEqual(text, "p: AWO rounds in last 5 incoming/window: "
+                                 "pending_review=0 repair=1 accepted=1 unknown=0")
+                pending = chat.ingest(db, event(platform, 2, "reviews p"), snapshot)
+                sc.revoke_query(db, binding, "p", "reviews")
+                with self.assertRaises(PermissionError):
+                    chat.deliver(db, pending, self.fail, now=2)
+
     def test_review_requires_both_sources_and_consistent_verdict(self):
         event = dict(seq=1, key="original", id="delivery")
         report = dict(summary="private")

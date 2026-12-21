@@ -31,11 +31,15 @@ def review_summary(task, *, evidence, events, lookup, expected=None):
             return unknown
         parent = None
         seen = set()
+        previous_seq = 0
         for generation, row in enumerate(chain, 1):
             seq = row["seq"]
-            if (type(seq) is not int or seq <= 0 or row["parent"] != parent
+            # The host assigns a global increasing receipt sequence. Unrelated
+            # tasks may fill gaps, but a repair cannot precede its parent.
+            if (type(seq) is not int or not previous_seq < seq < 2**63 or row["parent"] != parent
                     or type(row["generation"]) is not int or row["generation"] != generation):
                 return unknown
+            previous_seq = seq
             for field in ("task", "delivery", "event"):
                 value = row[field]
                 if not isinstance(value, str) or not value.strip() or (field, value) in seen:
@@ -46,8 +50,9 @@ def review_summary(task, *, evidence, events, lookup, expected=None):
                     or page[0]["id"] != row["delivery"]):
                 return unknown
             key = page[0]["key"]
-            if not isinstance(key, str) or not key.strip():
+            if not isinstance(key, str) or not key.strip() or ("key", key) in seen:
                 return unknown
+            seen.add(("key", key))
             record = lookup(key)
             if expected is not None and generation == len(chain):
                 if (record["to"]["session_id"], row["delivery"]) != expected:
