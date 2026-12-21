@@ -3526,9 +3526,10 @@ mod tests {
     run_upgrade_fixture(true,true,true,true)
  }
  fn offline_codex_provider(lifetime:Duration)->Result<u16>{
-    offline_codex_server(lifetime,None)
+    offline_codex_server(lifetime,None,None)
  }
- fn offline_codex_server(lifetime:Duration,probe:Option<std::sync::mpsc::Sender<serde_json::Value>>)->Result<u16>{
+ pub(super) fn offline_codex_server(lifetime:Duration,probe:Option<std::sync::mpsc::Sender<serde_json::Value>>,
+    reports:Option<std::sync::mpsc::Receiver<serde_json::Value>>)->Result<u16>{
 
         use std::io::{Read,Write};
         let listener=std::net::TcpListener::bind("127.0.0.1:0")?;
@@ -3537,6 +3538,7 @@ mod tests {
         thread::spawn(move||{
             let until=Instant::now()+lifetime;
             let mut called=false;
+            let mut reported=std::collections::HashSet::new();
             while Instant::now()<until {
                 let Ok((mut stream,_))=listener.accept() else {thread::sleep(Duration::from_millis(10));continue};
                 let _=stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -3556,16 +3558,31 @@ mod tests {
                     continue;
                 }
                 let mut item=json!({"type":"message","id":"msg_fixture","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Offline fixture reply"}]});
-                if let Some(tx)=&probe {
+                if probe.is_some() || reports.is_some() {
                     let Some(end)=buf[..n].windows(4).position(|w|w==b"\r\n\r\n") else {continue};
                     let req=serde_json::from_slice::<serde_json::Value>(&buf[end+4..n]).unwrap_or_default();
                     let inputs=req["input"].as_array().map(Vec::as_slice).unwrap_or_default();
+                    if let Some(rx)=&reports {
+                        if let Some(last)=inputs.last().filter(|v|v["role"]=="user") {
+                            let body=last["content"].to_string();
+                            if let Some((_,tail))=body.rsplit_once("delivery=") {
+                                let id=tail.split('.').next().unwrap_or_default();
+                                if body.contains("AWO task ") && reported.insert(id.to_owned()) {
+                                    let Ok(args)=rx.recv_timeout(Duration::from_secs(15)) else {continue};
+                                    if args["delivery"]!=id {continue}
+                                    item=json!({"type":"function_call","id":format!("fc_{id}"),"call_id":format!("report_{id}"),
+                                        "namespace":"mcp__maid_receipts","name":"awo_report","arguments":args.to_string()});
+                                }
+                            }
+                        }
+                    } else if let Some(tx)=&probe {
                     if let Some(out)=inputs.iter().find(|v|v["type"]=="function_call_output" && v["call_id"]=="ctx_probe"){
                         let _=tx.send(out["output"].clone());
                     } else if !called && inputs.iter().any(|v|v["role"]=="user" && v["content"].to_string().contains("offline-context-probe")){
                         called=true;
                         item=json!({"type":"function_call","id":"fc_probe","call_id":"ctx_probe",
                             "namespace":"mcp__maid_receipts","name":"window_context","arguments":"{}"});
+                    }
                     }
                 }
                 let body=[
@@ -3657,7 +3674,7 @@ wire_api = "responses"
     let (home,project,key)=upgrade_history(&base,true,false)?;
     let (tx,rx)=std::sync::mpsc::channel();
     if probe {
-        let port=offline_codex_server(Duration::from_secs(70),Some(tx))?;
+        let port=offline_codex_server(Duration::from_secs(70),Some(tx),None)?;
         let config=home.join("config.toml");
         std::fs::write(&config,std::fs::read_to_string(&config)?.replace("127.0.0.1:1/", &format!("127.0.0.1:{port}/")))?;
     }

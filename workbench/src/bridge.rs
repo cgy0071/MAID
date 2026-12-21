@@ -689,6 +689,19 @@ mod tests{
         Ok(())
     }
 
+    fn relay_mcp(dir:&Path,mut submit:impl FnMut(Value)->Result<Value>)->Result<()> {
+        let request=dir.join("request");
+        if !request.try_exists()? {return Ok(())}
+        let data=std::fs::read(&request)?;
+        std::fs::remove_file(request)?;
+        let mut output=Vec::new();
+        crate::receipt_tool::protocol(&data[..],&mut output,&mut submit,|_,_|bail!("Unexpected reply"))?;
+        let temp=dir.join("response.tmp");
+        std::fs::write(&temp,output)?;
+        std::fs::rename(temp,dir.join("response"))?;
+        Ok(())
+    }
+
     fn run_awo_contract(plan:bool,service:Option<&str>) -> Result<()> {
         use std::io::{BufRead, BufReader, Write};
         use std::process::{Command, Stdio};
@@ -696,13 +709,22 @@ mod tests{
         let recovery=awaiting || matches!(service,Some("--recovery"|"--lost-ack"));
         let (mut h, lead, draw) = fixture(if service==Some("--lost-ack") {"awo-lost-ack"} else if recovery {"awo-recovery"} else if service.is_some() {"awo-scheduler"} else if plan {"awo-plan"} else {"awo-rounds"})?;
         let real_draw=service==Some("--codex");
+        let relay=Path::new(&h.state).join("relay");
+        let (reports,rx)=std::sync::mpsc::channel::<Value>();
+        let mut reported=std::collections::HashSet::new();
         let mut history=None::<std::path::PathBuf>;
         #[cfg(windows)]
         let (lead,draw)=if real_draw {
             let base=Path::new(&h.state).join("offline");
-            let (home,project,key)=super::super::tests::timed_upgrade_history(&base,true,true,Duration::from_secs(120))?;
+            let (home,project,key)=super::super::tests::upgrade_history(&base,true,false)?;
+            let port=super::super::tests::offline_codex_server(Duration::from_secs(120),None,Some(rx))?;
+            std::fs::create_dir(&relay)?;
             let config=home.join("config.toml");
-            std::fs::write(&config,format!("model_reasoning_effort = \"high\"\n{}",std::fs::read_to_string(&config)?))?;
+            let original=std::fs::read_to_string(&config)?.replace("127.0.0.1:1/", &format!("127.0.0.1:{port}/"));
+            let python=std::env::var("AWO_PYTHON")?;
+            let script=Path::new("tests/awo_stdio.py").canonicalize()?;
+            std::fs::write(&config,format!("model_reasoning_effort = \"high\"\n{original}\n[mcp_servers.maid_receipts]\ncommand={}\nargs={}\n",
+                json!(python),json!(["-I","-B",script,relay])))?;
             let src=lead["session_id"].as_str().unwrap();
             let dst=draw["session_id"].as_str().unwrap();
             h.entries.get_mut(src).unwrap().info.cwd=project.display().to_string();
@@ -716,6 +738,7 @@ mod tests{
             entry.info.policy=Policy::Automatic;
             let deadline=Instant::now()+Duration::from_secs(18);
             loop {
+                relay_mcp(&relay,|_|bail!("Unexpected call during initialization"))?;
                 let parser=entry.session.parser.lock().unwrap();
                 if parser.screen().contents().contains("Synthetic history marker")
                     && empty_dispatch_prompt("codex",parser.screen())
@@ -781,6 +804,64 @@ mod tests{
             }
             let wait_turn=real_draw && q["op"]=="fixture_wait_turn";
             let mut reply = if wait_turn {Value::Null}
+                else if real_draw && q["op"]=="report" && reported.insert(q["delivery"].clone()) {
+                    let mut args=q["report"].clone();
+                    args["delivery"]=q["delivery"].clone();
+                    reports.send(args)?;
+                    let deadline=Instant::now()+Duration::from_secs(15);
+                    let mut ack=None;
+                    let mut simulated_choice=false;
+                    loop {
+                        // Exercise a simulated operator's one-time choice only on the
+                        // isolated draw fixture. Never persist an approval.
+                        let client=&h.entries[draw["session_id"].as_str().unwrap()].session;
+                        if !simulated_choice && ack.is_none() {
+                            let parser=client.parser.lock().unwrap();
+                            let screen=parser.screen().contents();
+                            if screen.contains("Allow the maid_receipts MCP server to run tool \"awo_report\"?")
+                                && screen.contains(&format!("delivery: {}",field(&q,"delivery")?))
+                                && screen.contains("\u{203a} 1. Allow ") && screen.contains("enter to submit | esc to cancel") {
+                                ensure!(target_hint("codex",parser.screen())==Some("approval_prompt"),"Unrecognized approval");
+                                drop(parser);
+                                client.input(b"\r")?;
+                                simulated_choice=true;
+                            }
+                        }
+                        relay_mcp(&relay,|request|{
+                            ensure!(request==q && ack.is_none(),"Unexpected Codex MCP report");
+                            let result=call(&mut h,who,request)?;
+                            ack=Some(result.clone());
+                            Ok(result)
+                        })?;
+                        if let Some(expected)=ack.as_ref() {
+                            let log=std::fs::read_to_string(history.as_ref().unwrap())?;
+                            let mut replies=0;
+                            let mut outputs=0;
+                            let call_id=format!("report_{}",field(&q,"delivery")?);
+                            for event in log.lines().filter_map(|s|serde_json::from_str::<Value>(s).ok()) {
+                                let p=&event["payload"];
+                                if event["type"]=="event_msg" && p["type"]=="agent_message"
+                                    && p["message"]=="Offline fixture reply" {replies+=1}
+                                if p["type"]=="function_call_output" && p["call_id"]==call_id {
+                                    let output=&p["output"];
+                                    let text=output.as_str().or_else(||output.as_array()?.last()?["text"].as_str())
+                                        .context("Missing report output")?;
+                                    ensure!(&serde_json::from_str::<Value>(text)?==expected,"Codex received wrong acknowledgement");
+                                    outputs+=1;
+                                }
+                            }
+                            if replies==deliveries.len() {
+                                ensure!(outputs==1,"Expected exactly one Codex receipt");
+                                break expected.clone()
+                            }
+                        }
+                        if Instant::now()>=deadline {
+                            let parser=h.entries[draw["session_id"].as_str().unwrap()].session.parser.lock().unwrap();
+                            bail!("Missing Codex MCP report or final reply: ack={} {:?}",ack.is_some(),visible_prompt_lines(parser.screen(),10));
+                        }
+                        thread::sleep(Duration::from_millis(40));
+                    }
+                }
                 else if real_draw && q["op"]=="report" {mcp_report(&mut h,who,&q)?}
                 else {call(&mut h, who, q.clone())?};
             // Simulate terminal acknowledgement only, never send to real clients.
@@ -810,7 +891,7 @@ mod tests{
                         if p["type"]=="agent_message" && msg.contains("Offline fixture reply"){replies+=1}
                     }
                     ensure!(inputs.len()<=deliveries.len() && replies<=deliveries.len(),"Duplicate Codex turn");
-                    if state["status"]=="sent" && replies==deliveries.len() && inputs.len()==replies {
+                    if state["status"]=="sent" && inputs.len()==deliveries.len() && replies+1==inputs.len() {
                         for (msg,(id,_)) in inputs.iter().zip(&deliveries) {
                             ensure!(msg.matches(&format!("delivery={id}")).count()==1,"Wrong Codex delivery");
                             let expected:String=h.db()?.query_row("SELECT body FROM tasks WHERE task_id=?",
@@ -844,7 +925,7 @@ mod tests{
             input.flush()?;
         }
         ensure!(child.wait()?.success(), "AWO workflow failed");
-        if real_draw {assert_eq!(deliveries.len(),3)}
+        if real_draw {assert_eq!(deliveries.len(),3);assert_eq!(reported.len(),3)}
         if recovery {
             assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,1);
             assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE status='failed' AND failure_reason='host_restarted' AND delivery_started=0 AND (sent_at>0)=?",[awaiting],|r|r.get::<_,i64>(0))?,1);
