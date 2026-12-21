@@ -647,6 +647,48 @@ mod tests{
         run_awo_contract(true,Some("--codex"))
     }
 
+    // Use the production JSON-RPC handler with an isolated in-memory host transport.
+    fn mcp_report(h:&mut Hub,who:&Value,q:&Value)->Result<Value>{
+        let mut args=q["report"].clone();
+        ensure!(args["checks"].is_string(),"MCP checks must be text");
+        args["delivery"]=q["delivery"].clone();
+        let input=format!("{}\n",json!({"jsonrpc":"2.0","id":17,"method":"tools/call",
+            "params":{"name":"awo_report","arguments":args}}));
+        let mut output=Vec::new();
+        crate::receipt_tool::protocol(input.as_bytes(),&mut output,|request|{
+            assert_eq!(&request,q);
+            call(h,who,request)
+        },|_,_|panic!("AWO report routed as ordinary reply"))?;
+        let response:Value=serde_json::from_slice(&output)?;
+        assert_eq!(response["id"],17);
+        let result=&response["result"];
+        let text=result["content"][0]["text"].as_str().context("Missing MCP result")?;
+        ensure!(result["isError"]==false,"MCP report rejected: {text}");
+        Ok(serde_json::from_str(text)?)
+    }
+
+    #[test]
+    fn mcp_report_requires_assigned_window_and_immutable_receipt()->Result<()> {
+        let (mut h,lead,draw)=fixture("mcp-report")?;
+        let row=call(&mut h,&lead,request(&lead,&draw))?;
+        let id=field(&row,"id")?;
+        let mut q=json!({"op":"report","delivery":id,"report":{"summary":"10 ms",
+            "paths":["figure.svg"],"checks":"unit checked","issues":[]}});
+        assert!(mcp_report(&mut h,&draw,&q).unwrap_err().to_string().contains("Not awaiting report"));
+        h.db()?.execute("UPDATE tasks SET status='sent' WHERE task_id=?",[id])?;
+        assert!(mcp_report(&mut h,&lead,&q).is_err());
+        let ack=mcp_report(&mut h,&draw,&q)?;
+        assert_eq!(ack,mcp_report(&mut h,&draw,&q)?);
+        let original=q["report"].clone();
+        q["report"]["summary"]=json!("changed");
+        assert!(mcp_report(&mut h,&draw,&q).unwrap_err().to_string().contains("Conflicting report"));
+        let saved=call(&mut h,&lead,json!({"op":"lookup","key":"digest"}))?;
+        assert_eq!(saved["report"],original);
+        assert_eq!(saved["seq"],ack["seq"]);
+        assert_eq!(saved["status"],"done");
+        Ok(())
+    }
+
     fn run_awo_contract(plan:bool,service:Option<&str>) -> Result<()> {
         use std::io::{BufRead, BufReader, Write};
         use std::process::{Command, Stdio};
@@ -738,7 +780,9 @@ mod tests{
                 h.op(2,json!({"op":"release","id":lead_id}))?;
             }
             let wait_turn=real_draw && q["op"]=="fixture_wait_turn";
-            let mut reply = if wait_turn {Value::Null} else {call(&mut h, who, q.clone())?};
+            let mut reply = if wait_turn {Value::Null}
+                else if real_draw && q["op"]=="report" {mcp_report(&mut h,who,&q)?}
+                else {call(&mut h, who, q.clone())?};
             // Simulate terminal acknowledgement only, never send to real clients.
             let notices:i64=h.db()?.query_row("SELECT count(*) FROM bridge WHERE notice=1",[],|r|r.get(0))?;
             // Leave the second reminder queued until the controller records the verdict.

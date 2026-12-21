@@ -124,7 +124,13 @@ mod tests {
         let e = hub.entries.get_mut(id).unwrap();
         e.info.kind = "codex".into();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while e.session.generation.load(Ordering::Acquire) == 0 {
+        // ConPTY can deliver the banner and prompt in separate reads. Finish
+        // startup before replacing the shell screen with synthetic Codex frames.
+        loop {
+            let screen = e.session.parser.lock().unwrap().screen().contents();
+            if screen.contains("MAID local shell ready.") && screen.trim_end().ends_with('>') {
+                break;
+            }
             anyhow::ensure!(std::time::Instant::now() < deadline, "shell startup timeout");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

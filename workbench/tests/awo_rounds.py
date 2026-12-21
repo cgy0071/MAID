@@ -187,7 +187,7 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
     svg = f'<svg xmlns="http://www.w3.org/2000/svg"><text x="5" y="20">{label}</text></svg>'
     output.write_text(svg, encoding="utf-8")
     Path(spec["binding_artifact"]).write_text(tag, encoding="utf-8")
-    report = dict(summary=label, checks=["value preserved"], issues=[], paths=spec["artifacts"])
+    report = dict(summary=label, checks="value preserved" if real_draw else ["value preserved"], issues=[], paths=spec["artifacts"])
     for _ in range(2):
         assert host.report(delivery, report)["seq"] == seq
     # The continuous service emits only changed snapshots.
@@ -248,7 +248,7 @@ if plan:
     (root / spec["artifacts"][0]).write_text(text, encoding="utf-8")
     tag = caption["task"] + " " + packet["nonce"]
     Path(spec["binding_artifact"]).write_text(tag, encoding="utf-8")
-    report = dict(summary=text, checks=["unit matches"], issues=[], paths=spec["artifacts"])
+    report = dict(summary=text, checks="unit matches" if real_draw else ["unit matches"], issues=[], paths=spec["artifacts"])
     assert host.report(delivery, report)["seq"] == 3
     for _ in range(1 if continuous else 2):
         advance() if scheduler else cli("resume")
