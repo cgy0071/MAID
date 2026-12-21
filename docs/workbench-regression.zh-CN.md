@@ -106,6 +106,8 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 ### AWO 调度中断（2026-12-22）
 
+追加复核：同一命令加入 awo_continuous_scheduler_contract 后 7/7 通过（40.88 秒），Rust 默认回归 291 通过、0 失败、33 默认跳过。单个真实 serve-plans 进程按原生 5 秒间隔轮询新建的隔离计划，首轮提醒先 queued，下一轮核对 sent；退回后保留原图，修正版审核撤回排队提醒，仅验收后生成依赖修正版的图注。最终核对三次投递、交付清单及下一轮空结果。单步测试仍单独验证重复轮询。客户端、审核操作和终端确认由夹具模拟，尚未验证登录后 AGY 与 Codex 的持续联合运行。
+
 AWO ee68122，D:/anaconda/python.exe 3.12.4，独立临时目录。设置 AWO_ROOT、AWO_PYTHON 和指向 AWO examples/maid-m03-1217.json 的 AWO_TEST_PLAN 后执行
 `cargo test --locked --manifest-path workbench/Cargo.toml host::bridge::tests::awo_ -- --ignored --nocapture`，6/6 通过。同期 Rust 默认回归 290 通过，30 默认跳过（含上述六项）。
 

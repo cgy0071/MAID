@@ -1,4 +1,5 @@
 """Drive the Rust test host through the local AWO checkout."""
+import atexit
 import json
 import subprocess
 import threading
@@ -7,7 +8,8 @@ import sys
 
 awo, root = map(Path, sys.argv[1:3])
 plan = Path(sys.argv[3]) if len(sys.argv) >= 4 else None
-scheduler = sys.argv[4:] == ["--scheduler"]
+continuous = sys.argv[4:] == ["--continuous"]
+scheduler = continuous or sys.argv[4:] == ["--scheduler"]
 lost_ack = sys.argv[4:] == ["--lost-ack"]
 before_receipt = sys.argv[4:] == ["--before-receipt"]
 recovery = lost_ack or before_receipt or sys.argv[4:] == ["--recovery"]
@@ -42,7 +44,36 @@ def cli(*args):
     return run(state, host, list(args))
 
 
+def live_snapshots():
+    # Keep one unmodified serve-plans process for the entire review chain.
+    with subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", *sys.argv[:4], "--worker"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                          encoding="utf-8") as child:
+        timeout = threading.Timer(90, child.kill)
+        timeout.daemon = True
+        timeout.start()
+        try:
+            for line in child.stdout:
+                request = json.loads(line)
+                if "op" not in request:
+                    yield request
+                    continue
+                result = host.call(request.pop("op"), **request)
+                print(json.dumps(result), file=child.stdin, flush=True)
+            raise AssertionError("scheduler stopped before the plan drained")
+        finally:
+            timeout.cancel()
+            child.kill()
+
+
+if continuous:
+    snapshots = live_snapshots()
+    atexit.register(snapshots.close)
+
+
 def advance():
+    if continuous:
+        return next(snapshots)[name]
     if scheduler:
         return cli("serve-plans", "--once")[name]
     return cli("plan-step", name)
@@ -145,14 +176,19 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
     report = dict(summary=label, checks=["value preserved"], issues=[], paths=spec["artifacts"])
     for _ in range(2):
         assert host.report(delivery, report)["seq"] == seq
-    for _ in range(2):
+    # The continuous service emits only changed snapshots.
+    for _ in range(1 if continuous else 2):
         if scheduler:
             assert advance()["nodes"]["caption"]["phase"] == "waiting"
         else:
             cli("resume")
     status = cli("status", task)
     assert status["phase"] == "pending_review"
-    assert status["notification"] == ("sent" if seq == 1 else "queued")
+    if continuous and seq == 1 and status["notification"] == "queued":
+        # Terminal acknowledgement is reconciled on the next service tick.
+        assert advance()["nodes"]["caption"]["phase"] == "waiting"
+        status = cli("status", task)
+    assert status["notification"] == ("sent" if seq == 1 else "queued"), status["notification"]
     review = root / (task + ".md")
     review.write_text(f"{tag}\nVerdict: {verdict}\nEvidence: {svg}" +
                       ("\nFeedback: add ms" if seq == 1 else ""), encoding="utf-8")
@@ -200,14 +236,17 @@ if plan:
     Path(spec["binding_artifact"]).write_text(tag, encoding="utf-8")
     report = dict(summary=text, checks=["unit matches"], issues=[], paths=spec["artifacts"])
     assert host.report(delivery, report)["seq"] == 3
-    for _ in range(2):
+    for _ in range(1 if continuous else 2):
         advance() if scheduler else cli("resume")
     review = root / "caption-review.md"
     review.write_text(tag + "\nVerdict: accept\nEvidence: " + text, encoding="utf-8")
     cli("review", caption["task"], "--file", str(review), "--verdict", "accept")
     final = advance()
     assert final["phase"] == "complete"
-    if scheduler:
+    if continuous:
+        assert next(snapshots) == {}
+        snapshots.close()
+    elif scheduler:
         assert cli("serve-plans", "--once") == {}
     else:
         assert advance() == final

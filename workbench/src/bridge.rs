@@ -621,6 +621,11 @@ mod tests{
         run_awo_contract(true,Some("--scheduler"))
     }
     #[test]
+    #[ignore = "requires isolated AWO checkout and 45s of real scheduler polling"]
+    fn awo_continuous_scheduler_contract() -> Result<()> {
+        run_awo_contract(true,Some("--continuous"))
+    }
+    #[test]
     #[ignore = "requires AWO_ROOT and AWO_PYTHON with serve-plans support"]
     fn awo_service_restart_contract() -> Result<()> {
         run_awo_contract(true,Some("--recovery"))
