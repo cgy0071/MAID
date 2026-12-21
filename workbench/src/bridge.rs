@@ -1086,6 +1086,22 @@ mod tests{
         Ok(())
     }
     #[test]
+    #[ignore = "requires MAID_TEST_PYTHON for offline work account contract"]
+    fn secretary_channel_snapshot_contract()->Result<()>{
+        use std::{io::Write, process::{Command,Stdio}};
+        let (mut h,a,b)=fixture("secretary-channel")?;
+        h.entries.get_mut(a["session_id"].as_str().unwrap()).unwrap().info.secretary=true;
+        let snapshot=call(&mut h,&a,json!({"op":"workspace_status","progress":true}))?;
+        let mut child=Command::new(std::env::var("MAID_TEST_PYTHON")?)
+            .args(["-I","-B","-X","utf8","../tools/test_secretary_channel.py"])
+            .stdin(Stdio::piped()).spawn()?;
+        child.stdin.take().unwrap().write_all(&serde_json::to_vec(&json!({
+            "window":b["session_id"],"snapshot":snapshot
+        }))?)?;
+        ensure!(child.wait()?.success(),"Channel status contract failed");
+        Ok(())
+    }
+    #[test]
     fn secretary_status_is_scoped_and_excludes_private_content()->Result<()>{
         let(mut h,a,b)=fixture("secretary-status")?;
         let request=json!({"op":"workspace_status","secretary":true});

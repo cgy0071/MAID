@@ -4,6 +4,12 @@
 
 ## 自动回归
 
+独立工作账号离线查询（2026-12-21，Python 3.12.4）：
+
+- `python -B -m unittest discover -s tools -p test_secretary_channel.py`：5 项通过。并发重放只领取一次；同键异文、群聊、错误账号、无权限项目及撤权后回传拒绝。微信等待有效上下文，明确未提交最多尝试三次，结果未知不自动重发。
+- 设置 MAID_TEST_PYTHON 为解释器绝对路径，运行 `cargo test --locked --manifest-path workbench/Cargo.toml secretary_channel_snapshot_contract -- --ignored`：通过。两个渠道分别查询 Rust 测试宿主生成的 workspace_status 快照。
+- tools/secretary_channel.py 是离线模块。可信适配器负责验证工作账号、私聊发送者及回复上下文，本机配置绑定与项目窗口白名单；只识别 status PROJECT_ID，返回在线数、排队数和已发送数。平台登录、真实收发、文件外发、任务派发均未启用。
+
 秘书与 AWO 隔离回归（2026-12-21，AWO ee68122，D:/anaconda/python.exe 3.12.4）：
 
 - 默认测试 `secretary_cross_project_delivers_once_after_input_release`：跨项目目标持有输入时连续查原键三次，释放后确认送达，同键重试仍只有一笔记录。
