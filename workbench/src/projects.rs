@@ -13,6 +13,22 @@ pub fn add(index: &Path, name: &str, folder: &Path) -> Result<()> {
     ensure!(folder.is_dir(), "Select a folder");
     ensure!(!internal(&folder), "Select a user project folder");
     modify(index, |rows,parent| {
+    let settings=crate::startup::installed_host_state(index)?.join("secretary.json");
+    match fs::read(settings) {
+        Ok(bytes)=>{
+            let saved:Value=serde_json::from_slice(&bytes).context("Cannot verify secretary settings")?;
+            let dir=Path::new(saved["cwd"].as_str().context("Missing secretary folder")?);
+            ensure!(dir.is_absolute(),"Cannot verify secretary folder");
+            let root=match dir.canonicalize(){
+                Ok(path)=>path,
+                Err(e) if e.kind()==ErrorKind::NotFound=>dir.to_owned(),
+                Err(e)=>return Err(e.into()),
+            };
+            check_separate(&friendly_path(&root),&friendly_path(&folder))?;
+        }
+        Err(e) if e.kind()==ErrorKind::NotFound=>{},
+        Err(e)=>return Err(e.into()),
+    }
     for (key, entry) in rows.iter() {
         let same = entry.get("repository").and_then(Value::as_str)
             .and_then(|p| fs::canonicalize(parent.join(p)).ok()).as_ref() == Some(&folder);
@@ -89,11 +105,20 @@ pub fn friendly_path(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
+fn check_separate(root:&Path,project:&Path)->Result<()> {
+    ensure!(!root.starts_with(project) && !project.starts_with(root),"Project and secretary folders must be separate. Choose another folder.");
+    Ok(())
+}
+
 pub fn check_secretary_root(index:&Path,dir:&Path)->Result<()>{
     let root=friendly_path(&dir.canonicalize()?);
+    check_secretary_location(index,&root)
+}
+
+pub fn check_secretary_location(index:&Path,root:&Path)->Result<()>{
     for (_,project) in load(index)?{
         let project=project.canonicalize().map(|p|friendly_path(&p)).unwrap_or(project);
-        anyhow::ensure!(!root.starts_with(&project) && !project.starts_with(&root),"Choose a dedicated secretary folder outside project trees");
+        check_separate(root,&project)?;
     }
     Ok(())
 }

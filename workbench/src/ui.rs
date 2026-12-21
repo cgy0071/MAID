@@ -2193,7 +2193,11 @@ fn cycle_folder(choices:&mut Vec<PathBuf>,dir:&mut PathBuf,key:K){
 }
 fn recommended_dir(index:&Path)->PathBuf{index.with_file_name("secretary-workspace")}
 fn prepare_secretary_dir(dir:&Path,index:&Path)->Result<PathBuf>{
-    if dir==recommended_dir(index) && !dir.exists(){std::fs::create_dir(dir).context("Cannot create the recommended secretary folder; choose another folder")?;}
+    if dir==recommended_dir(index) && !dir.try_exists()? {
+        let parent=valid_dir(dir.parent().context("Missing secretary folder parent")?)?;
+        projects::check_secretary_location(index,&parent.join("secretary-workspace"))?;
+        std::fs::create_dir(dir).context("Cannot create the recommended secretary folder; choose another folder")?;
+    }
     let root=valid_dir(dir)?;
     projects::check_secretary_root(index,&root)?;
     Ok(root)
@@ -5029,6 +5033,32 @@ fn copy_view_only_captures_chat_and_never_steals_typing(){
 #[cfg(test)]
 mod secretary_folder_tests{
     use super::*;
+    #[test]
+    fn folder_conflicts_leave_project_and_index_untouched()->Result<()> {
+        let base=std::env::temp_dir().join(format!("maid-sec-conflicts-{}",std::process::id()));
+        std::fs::create_dir_all(&base)?;
+        let index=base.join("projects.json");
+        std::fs::write(&index,r#"{"projects":{"root":{"repository":"."}}}"#)?;
+        let dir=recommended_dir(&index);
+        assert!(prepare_secretary_dir(&dir,&index).is_err());
+        assert!(!dir.exists());
+        let initial=r#"{"projects":{}}"#;
+        std::fs::write(&index,initial)?;
+        let root=prepare_secretary_dir(&dir,&index)?;
+        let state=crate::startup::installed_host_state(&index)?;
+        std::fs::create_dir_all(&state)?;
+        save_secretary(&state,&root,"codex")?;
+        std::fs::create_dir(dir.join("notes"))?;
+        for candidate in [&base,&dir,&dir.join("notes")] {
+            assert!(projects::add(&index,"overlap",candidate).is_err());
+            assert_eq!(std::fs::read_to_string(&index)?,initial);
+        }
+        let sibling=base.join("secretary-workspace-other");
+        std::fs::create_dir(&sibling)?;
+        projects::add(&index,"other",&sibling)?;
+        std::fs::remove_dir_all(base)?;
+        Ok(())
+    }
     #[test]
     fn saved_unregistered_folder_survives_reload_with_empty_index(){
         let base=std::env::temp_dir().join(format!("maid-secretary-folder-{}",std::process::id()));
