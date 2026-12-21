@@ -150,12 +150,15 @@ If dragging is unavailable, press `Y` in a read-only chat. Use the arrow keys an
 ```text
 status demo
 tasks demo
+reviews demo
 alerts demo
 files demo
 draft new.md Write the project report
 confirm
 quit
 ```
+
+`tasks demo` counts replies, not approvals. The separately granted `reviews demo` counts AWO rounds awaiting review, returned for repair, accepted or unknown. Both look at the last five incoming records per authorized window. A returned figure and its accepted revision count as two rounds. Missing review evidence stays unknown. The demo simulates one pending review.
 
 `alerts demo` counts up to eight recent events per authorized window. Returning to idle does not mean review passed. Approval prompts are historical; use `status demo` for current activity. The demo explicitly grants this query.
 

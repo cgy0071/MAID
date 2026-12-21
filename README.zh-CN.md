@@ -150,12 +150,15 @@ flowchart LR
 ```text
 status demo
 tasks demo
+reviews demo
 alerts demo
 files demo
 draft new.md 撰写项目报告
 confirm
 quit
 ```
+
+`tasks demo` 中的 replied 只表示收到回执。单独授权的 `reviews demo` 按待审核、退回返工、验收通过、待核对统计 AWO 轮次。两条命令都只查看每个获准窗口最近 5 条入站记录。原图退回、修正版通过算两轮，缺少审核证据时显示 unknown。示例模拟一轮待审核。
 
 `alerts demo` 汇总每个获准窗口最近最多 8 条提示。工作后回到空闲不代表审核通过，历史审批提示也不代表当前仍需审批。查看当前状态请用 `status demo`。示例单独开启了提示查询权限。
 

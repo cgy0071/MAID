@@ -1181,7 +1181,8 @@ if __name__ == "__main__":
     with closing(sc.open_store(":memory:")) as db:
         for channel in ("qq", "weixin"):
             peer = sc.Peer(channel, "work", "owner", "owner", True)
-            binding = sc.bind(db, peer, {"p": [sample["window"]]}, queries={"p": ["status", "tasks", "alerts"]})
+            binding = sc.bind(db, peer, {"p": [sample["window"]]},
+                              queries={"p": ["status", "tasks", "alerts", "reviews"]})
             chat = WorkChat(peer, binding)
             if channel == "qq":
                 raw = dict(scope="c2c", senderId="owner", peerId="owner", messageId="1", text="status p")
@@ -1213,4 +1214,16 @@ if __name__ == "__main__":
             chat.deliver(db, request, lambda p: sent.append(p) or "accepted", now=2)
             text = sent[0]["text"] if channel == "qq" else sent[0]["msg"]["item_list"][0]["text_item"]["text"]
             assert text == "p: last 8 alerts/window: idle_after_work=1 approval_prompts=0", text
-        assert db.execute("SELECT count(*) FROM replies WHERE state='accepted'").fetchone() == (6,)
+            # A bare MAID snapshot records a reply, never the AWO verdict.
+            if channel == "qq":
+                raw.update(messageId="4", text="reviews p")
+            else:
+                raw["message_id"] = "4"
+                raw["item_list"][0]["text_item"]["text"] = "reviews p"
+            request = chat.ingest(db, raw, sample["snapshot"])
+            sent.clear()
+            chat.deliver(db, request, lambda p: sent.append(p) or "accepted", now=3)
+            payload, = sent
+            text = payload["text"] if channel == "qq" else payload["msg"]["item_list"][0]["text_item"]["text"]
+            assert text == "p: AWO rounds in last 5 incoming/window: pending_review=0 repair=0 accepted=0 unknown=1"
+        assert db.execute("SELECT count(*) FROM replies WHERE state='accepted'").fetchone() == (8,)
