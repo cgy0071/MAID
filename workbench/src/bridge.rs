@@ -487,7 +487,7 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
                     let mut stmt=db.prepare_cached("SELECT task_id,status,failure_reason,mode FROM tasks WHERE to_window=? ORDER BY rowid DESC LIMIT 5")?;
                     let recent=stmt.query_map([&info.id],|r|Ok(json!({"id":r.get::<_,String>(0)?,"status":r.get::<_,String>(1)?,"reason":r.get::<_,String>(2)?,"mode":r.get::<_,String>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
                     row["progress"]=json!({"window":info.id,"task":task,"handoff":handoff,"recent_incoming":recent,
-                        "message_blocker":blocker(db,entry,true)?});
+                        "recent_alerts":h.notifications.recent(entry),"message_blocker":blocker(db,entry,true)?});
                 }
                 windows.push(row);
             }
@@ -1341,6 +1341,40 @@ mod tests{
             "window":b["session_id"],"snapshot":snapshot
         }))?)?;
         ensure!(child.wait()?.success(),"Channel status contract failed");
+        Ok(())
+    }
+    #[test]
+    fn secretary_progress_keeps_bounded_launch_alerts()->Result<()> {
+        let (mut h,a,b)=fixture("secretary-alerts")?;
+        let id=b["session_id"].as_str().unwrap();
+        h.entries.get_mut(a["session_id"].as_str().unwrap()).unwrap().info.secretary=true;
+        let request=json!({"op":"workspace_status","progress":true});
+        assert!(call(&mut h,&b,request.clone()).is_err());
+        for _ in 0..10 {
+            for (text,ticks) in [("Working (esc to interrupt)",2),("› Ask Codex to do anything",4)] {
+                let s=&h.entries[id].session;
+                s.parser.lock().unwrap().process(format!("\x1b[2J\x1b[H{text}").as_bytes());
+                s.generation.fetch_add(1,std::sync::atomic::Ordering::Release);
+                for _ in 0..ticks { h.notifications.poll(&h.entries); }
+            }
+        }
+        let alerts=|h:&mut Hub|->Result<Value>{
+            let status=call(h,&a,request.clone())?;
+            let row=status["windows"].as_array().unwrap().iter()
+                .find(|row|row["progress"]["window"]==id).unwrap();
+            Ok(row["progress"]["recent_alerts"].clone())
+        };
+        let records=alerts(&mut h)?;
+        assert_eq!(records.as_array().unwrap().len(),8);
+        for (index,event) in records.as_array().unwrap().iter().enumerate() {
+            assert_eq!(event.as_object().unwrap().len(),3);
+            assert_eq!(event["sequence"],index+3);
+            assert_eq!(event["kind"],"finished");
+            assert!(event["at_unix"].as_u64().unwrap()>0);
+        }
+        assert_eq!(alerts(&mut h)?,records);
+        h.entries.get_mut(id).unwrap().launch_id.push('x');
+        assert_eq!(alerts(&mut h)?,json!([]));
         Ok(())
     }
     #[test]

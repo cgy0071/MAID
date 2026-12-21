@@ -6,6 +6,7 @@
 //! host.snapshot(id:&str,scroll:usize) -> Result<Snapshot>;
 //! Snapshot {data:Vec<u8> (formatted VT bytes), rows:u16, cols:u16, scroll:usize, generation:u64}.
 //! main internal command: --native-host STATE => host::serve(&state).
+mod notifications;
 mod sounds;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use crate::session::{Session,Submission};
@@ -437,7 +438,7 @@ fn dsh_does_not_append_to_existing_or_multiline_drafts(){
     }
 }
 #[derive(Default)]
-struct Hub{upgrade_version:Option<String>,staged:std::collections::BTreeSet<String>,last_dispatch:BTreeMap<String,(Instant,u64)>,db:Option<rusqlite::Connection>,state:String,entries:BTreeMap<String,Entry>,next:u64,upgrading:Option<(String,std::collections::BTreeSet<String>)>}
+struct Hub{notifications:notifications::Monitor,upgrade_version:Option<String>,staged:std::collections::BTreeSet<String>,last_dispatch:BTreeMap<String,(Instant,u64)>,db:Option<rusqlite::Connection>,state:String,entries:BTreeMap<String,Entry>,next:u64,upgrading:Option<(String,std::collections::BTreeSet<String>)>}
 const MAX:usize=4*1024*1024;
 pub(crate) const TERMINAL_UNAVAILABLE: &str = "Terminal unavailable";
 const STOP_BUSY:&str="Host still owns a live session, input lease, or unfinished task";
@@ -1994,7 +1995,6 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  let observers=clients.clone();
  let mute=state.join("mute-sounds");
  let worker=hub.clone();thread::spawn(move||{
- let mut sounds=sounds::Monitor::default();
  #[cfg(windows)]
  let mut probes=std::collections::HashMap::<String,Instant>::new();
  #[cfg(windows)]
@@ -2035,9 +2035,10 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  if let Err(e)=h.stage_clean_exits(){eprintln!("Saving exited windows: {e}");}
  if let Err(e)=h.advance_upgrade(){eprintln!("Upgrade shutdown: {e}");}
  if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}h.recover_interrupts();
- let cue=sounds.poll(&h.entries);
+ let Hub{notifications,entries,..}=&mut *h;
+ let events=notifications.poll(entries);
  drop(h);
- sounds::dispatch(cue, &mute, sounds::play);
+ sounds::dispatch(&events, &mute, sounds::play);
  }}});let next=AtomicU64::new(1);
  loop{let connected=pipe::accept(&listener)?;let mut f=listener;if connected{clients.lock().unwrap().0+=1;}listener=pipe::listener(&name,false)?;if !connected{continue}
  let active=clients.clone();

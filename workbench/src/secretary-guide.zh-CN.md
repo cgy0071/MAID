@@ -4,6 +4,8 @@
 
 汇报进展时用 workspace_status 并设置 progress=true。核对任务、交接说明、最近五条入站投递标识及 message_blocker。送达或收到回复都不足以证明验收通过。
 
+每个窗口的 `progress.recent_alerts` 最多保留本次启动最近 8 条提示，按序号 `sequence` 从旧到新排列，`at_unix` 为 Unix 秒。静音只关闭声音。`approval` 表示曾出现审批请求，请核对当前画面；`finished` 只表示工作后恢复稳定空闲。窗口或宿主重启后记录清空。旧宿主缺少该字段时，不能据此判断没有待办。
+
 ## 退出后重启
 
 客户端响应 Ctrl+C 退出后，界面显示 CLIENT EXITED。点击 Restart 恢复已绑定对话，或点击 New chat 开始新对话并保留角色、任务和交接备注。按 R 执行当前显示的操作。需要命令行时选 Use Shell（若可用），完成工作后输入 `exit` 再重启。Close 会移除窗口。宿主升级期间请保留已退出窗口。

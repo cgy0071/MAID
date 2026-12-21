@@ -14,6 +14,8 @@ If MCP is unavailable, use maid bridge or run maid msg contacts inside the manag
 
 For a progress report, call workspace_status with progress set to true. Check the task, handoff, incoming delivery IDs and message_blocker. A delivery or receipt alone does not establish acceptance.
 
+Each window's `progress.recent_alerts` holds up to eight alerts for this launch, oldest first by `sequence`, with Unix seconds in `at_unix`. Muting affects audio only. For `approval`, check whether the prompt is still present. A `finished` alert means only that activity settled back to idle. Restarting the window or host clears this history. A missing field on an older host does not imply there is no pending work.
+
 ## Client restart
 
 When Ctrl+C actually exits a client, look for CLIENT EXITED. Click Restart to resume a linked chat, or New chat to start fresh with the same role, task and handoff. The R shortcut runs the action shown. Use Shell opens a project shell when available; finish shell work and type `exit` before restarting. Close removes the window. Leave exited windows intact during upgrades.
