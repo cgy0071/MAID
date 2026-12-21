@@ -611,6 +611,62 @@
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "requires installed AGY and Codex, isolated profiles and a loopback provider"]
+    fn mixed_agy_codex_startup_offline()->Result<()> {
+        let (mut h,agy,codex)=fixture("mixed")?;
+        let src=field(&codex,"session_id")?;
+        let dst=field(&agy,"session_id")?;
+        let (_home,key)=resume_peer(&mut h,src,"secretary",Duration::from_secs(45))?;
+        let (session,project)=super::super::tests::isolated_agy_startup()?;
+        let target=h.entries.get_mut(dst).unwrap();
+        target.session=session;
+        target.info.cwd=project.to_string_lossy().into_owned();
+        target.info.policy=Policy::Automatic;
+        target.history=None;
+        let contacts=json!({"op":"contacts"});
+        assert_eq!(call(&mut h,&codex,contacts.clone())?,json!([]));
+        h.entries.get_mut(src).unwrap().info.secretary=true;
+        let to=call(&mut h,&codex,contacts.clone())?[0]["identity"].clone();
+        assert_eq!(to["scope"],"window_message");
+        assert_eq!(to["session_id"],dst);
+        assert_eq!(call(&mut h,&agy,contacts.clone())?[0]["identity"]["conversation_id"],key.id);
+        let mut delivery=None;
+        for (rows,cols) in [(36,120),(24,84),(48,160)] {
+            h.entries[dst].session.resize(rows,cols)?;
+            let deadline=Instant::now()+Duration::from_secs(10);
+            let hint=loop {
+                thread::sleep(Duration::from_millis(300));
+                let status=call(&mut h,&codex,json!({"op":"workspace_status","progress":true}))?;
+                let row=status["windows"].as_array().unwrap().iter()
+                    .find(|row|row["progress"]["window"]==dst).context("AGY window missing")?;
+                let reason=&row["progress"]["message_blocker"];
+                if matches!(reason.as_str(),Some("agy_theme_setup"|"agy_data_consent"|"project_trust"|"agy_eligibility_failed")){
+                    assert_eq!(row["activity"],if reason=="agy_eligibility_failed" {"Error"}else{"Needs input"});
+                    break reason.clone()
+                }
+                ensure!(Instant::now()<deadline,"AGY startup not detected: {reason}");
+            };
+            let message=json!({"op":"message","to":to,"key":"setup","body":"Offline blocked probe"});
+            let row=call(&mut h,&codex,message)?;
+            assert!(row["id"].as_str().is_some_and(|id|!id.is_empty()));
+            assert_eq!(row["id"],*delivery.get_or_insert(row["id"].clone()));
+            h.pump()?;
+            let state=call(&mut h,&codex,json!({"op":"lookup","key":"setup"}))?;
+            assert_eq!(state["status"],"queued");
+            assert_eq!(state["reason"],hint);
+            eprintln!("{cols}x{rows}: {hint}");
+        }
+        h.entries.get_mut(src).unwrap().info.secretary=false;
+        h.pump()?;
+        assert_eq!(call(&mut h,&codex,contacts)?,json!([]));
+        let state=call(&mut h,&codex,json!({"op":"lookup","key":"setup"}))?;
+        assert_eq!(state["reason"],"binding_changed");
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,1);
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE delivery_started=0 AND sent_at=0 AND status='failed'",[],|r|r.get::<_,i64>(0))?,1);
+        Ok(())
+    }
+    #[cfg(windows)]
+    #[test]
     #[ignore = "requires two isolated Codex clients and local loopback providers"]
     fn resumed_codex_project_pair_offline()->Result<()> {
         let (mut h,a,b)=fixture("pair")?;

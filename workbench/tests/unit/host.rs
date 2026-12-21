@@ -1,7 +1,7 @@
- #[test]
- #[ignore="requires installed AGY; clean temporary profile, no input"]
- fn agy_clean_startup_gate() -> Result<()> {
-    let base=std::env::temp_dir().join(format!("maid-agy-onboarding-{}",crate::test_run_id()));
+ pub(super) fn isolated_agy_startup() -> Result<(Session,std::path::PathBuf)> {
+    static NEXT: std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+    let nonce=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+    let base=std::env::temp_dir().join(format!("maid-agy-onboarding-{}-{nonce}",crate::test_run_id()));
     std::fs::create_dir(&base)?;
     let project=base.join("project");
     let profile=base.join("profile");
@@ -12,7 +12,13 @@
         &[("USERPROFILE",home),("HOME",home),("APPDATA",home),("LOCALAPPDATA",home),
           ("GEMINI_CLI_HOME",home),("XDG_CONFIG_HOME",home),("XDG_DATA_HOME",home),
           ("HTTPS_PROXY","http://127.0.0.1:1"),("HTTP_PROXY","http://127.0.0.1:1")],
-        &["--sandbox"])?;
+        &["--sandbox","--no-server"])?;
+    Ok((s,project))
+ }
+ #[test]
+ #[ignore="requires installed AGY; clean temporary profile, no input"]
+ fn agy_clean_startup_gate() -> Result<()> {
+    let (s,_)=isolated_agy_startup()?;
     for (rows,cols) in [(36,120),(24,84),(48,160)] {
         s.resize(rows,cols)?;
         let until=Instant::now()+Duration::from_secs(12);

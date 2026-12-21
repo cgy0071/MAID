@@ -1,5 +1,11 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 已恢复 Codex 与洁净 AGY 的跨项目阻塞保护
+
+Windows 独立 TEMP 下运行 `cargo test --locked --manifest-path workbench/Cargo.toml -- --ignored mixed_agy_codex_startup_offline agy_clean_startup_gate`，2/2 通过。并行测试使用进程内递增编号隔离 AGY 目录，避免同时创建同一路径。Rust 默认回归 299 通过、0 失败、39 默认跳过。
+
+真实 Codex 从合成历史恢复，使用回环模型。真实 AGY 使用独立配置和 --sandbox --no-server。普通跨项目联系人为空；赋予测试 Codex 秘书身份后，未绑定历史的 AGY 仅开放 window_message，反向联系人可核对 Codex 恢复编号。120×36、84×24、160×48 下均为 Needs input / agy_theme_setup，同键普通消息保持同一编号且排队原因一致。撤销秘书身份后联系人消失，唯一记录为 failed / binding_changed，未开始投递。未向主题页输入，未验证登录后 AGY 双向送达。
+
 ## 2026-12-22 两个已恢复 Codex 的跨项目普通消息
 
 Windows 上运行 `cargo test --locked --manifest-path workbench/Cargo.toml resumed_codex -- --ignored`，双端专项及秘书三轮专项 2/2 通过。增加撤权后已送达记录不变和合并输入检查后，单独复跑 resumed_codex_project_pair_offline 通过（8.26 秒）。
