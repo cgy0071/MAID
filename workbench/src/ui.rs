@@ -291,6 +291,7 @@ impl App {
             .then(||(w.id.clone(),w.size))
     }
     fn snapshot_request(&self)->Option<(String,usize)>{
+        if self.recovery().is_some(){return None}
         if remote_active(self) && self.viewport.is_empty()
             && !matches!(&self.page,Page::Reader(v) if !v.chat.is_empty()){
             return None
@@ -679,7 +680,16 @@ fn recovery_panel(f:&mut Frame,a:&mut App,i:usize,r:Rect,foot:Rect){
         if !a.note.is_empty(){lines.push(Line::raw(a.note.clone()));}
         f.render_widget(Paragraph::new(lines).wrap(Wrap{trim:false}),Rect::new(r.x,y,r.width,r.bottom()-y));
     }
-    footer(f,foot,&[("R",if fresh{"New chat"}else{"Restart"}),("Esc","Projects")],a.color);
+    let actions=[("R",if fresh{"New chat"}else{"Restart"}),("Esc","Projects")];
+    footer(f,foot,&actions,a.color);
+    let mut x=foot.x;
+    for (label,action) in actions.into_iter().zip([Click::Restart,Click::Cancel]){
+        let width=action_width(label) as u16;
+        if foot.height!=0 && foot.right()-x>=width{
+            a.buttons.push((Rect::new(x,foot.y,width,1),action));
+            x+=width;
+        }
+    }
 }
 fn tree_actions(a:&App)->&'static [Action]{
     if a.recovery().is_some(){return &[("Enter","Recovery"),("↑↓","Select")]}
@@ -901,7 +911,11 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         let state=if external{"Saved messages"}else{center::status(a,win)};
         format!("{name}| {state} ")
     }else{title};
-    let heading=format!(" {badge} |{}",title);
+    // The recovery shell is a separate process, not a live read-only chat.
+    let heading=if a.recovery().is_some(){format!(" CLIENT EXITED |{title}")}
+        else if editing && w.is_some_and(|i|a.wins[i].kind.starts_with("recovery-")){
+            format!(" SHELL · TYPING |{title}")
+        }else{format!(" {badge} |{}",title)};
     let accent=themed(a.color,if editing && !output_unavailable{Color::Rgb(90,222,143)}else{Color::Rgb(226,183,103)}).add_modifier(Modifier::BOLD);
     let b=if full{
         Block::default().borders(Borders::ALL).border_type(BorderType::Double).border_style(accent).title(Span::styled(heading,accent))
@@ -1467,7 +1481,7 @@ fn sidebar_click(a:&mut App,hit:&(Rect,Vec<Option<Node>>),x:u16,y:u16)->Result<(
     Ok(())
 }
 fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
-    if a.recovery().is_some() && !matches!(action,Click::Restart|Click::Shell|Click::Close|Click::SwitchPane|Click::Inbox){return Ok(())}
+    if a.recovery().is_some() && !matches!(action,Click::Restart|Click::Shell|Click::Close|Click::SwitchPane|Click::Inbox|Click::Cancel){return Ok(())}
     let press=|a:&mut App,code,mods|key(a,KeyEvent::new(code,mods),db,1).map(|_|());
     match action {
         Click::Document(i)=>{
@@ -2698,6 +2712,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
     let mut pending=None; let mut dirty=true; let mut hit=(Rect::default(),Vec::new());
     let mut drawn=ratatui::layout::Size::default();
     let mut repaint=Repaint::default();
+    let mut presented_client=None;
     loop{
         *xroots.lock().unwrap()=a.projects.iter().map(|(_,p)|p.clone()).collect();
         while let Ok(u)=rx.try_recv(){
@@ -2743,7 +2758,11 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         {let mut watched=watch.lock().unwrap();if *watched!=selection{*watched=selection;external_reader.thread().unpark();}}
         {let next=a.snapshot_request();
             let mut demand=want.lock().unwrap();
-            if demand.1!=next{
+            // Restart keeps the window ID but replaces the PTY. Its first frame
+            // can already have arrived before the roster clears the old grid.
+            let client=a.window().map(|i|(a.wins[i].kind.clone(),a.wins[i].alive));
+            if demand.1!=next || presented_client!=client{
+                presented_client=client;
                 // Publish A again after A -> B -> A, even when the PTY
                 // has not produced any output between wheel moves.
                 demand.0+=1;demand.1=next;
@@ -2923,6 +2942,15 @@ mod tests{
         term.draw(|f|{draw(f,&mut a);}).unwrap();
         assert!(a.buttons.iter().any(|(_,action)|*action==Click::Restart));
         assert!(!a.buttons.iter().any(|(_,action)|*action==Click::Ready));
+        assert_eq!(a.snapshot_request(),None);
+        let text=term.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
+        assert!(text.contains("CLIENT EXITED") && !text.contains("READ ONLY"));
+        for (x,expected) in [(3,Click::Restart),(15,Click::Cancel)]{
+            let action=a.buttons.iter().find(|(r,_)|r.contains((x,23).into())).unwrap().1;
+            assert_eq!(action,expected);
+        }
+        click(&mut a,Path::new("unused"),Click::Cancel).unwrap();
+        assert!(matches!(a.page,Page::Home));
     }
     #[test]
     fn click_document_then_escape_restores_chat(){
