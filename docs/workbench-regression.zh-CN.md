@@ -96,6 +96,10 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 2026-12-22，基于 0e94bee 扩展 `secretary_resumed_codex_offline`，单独运行通过。真实 Codex 恢复合成历史，使用本机模拟服务。普通测试身份跨项目默认不可见，授权后工作流仍拒绝；输入占用时普通消息排队，撤权并释放输入后原键为 binding_changed。随后将发送端设为测试秘书，新消息投递后旧键及原因不变。账本共两条，Codex 历史无撤销消息，新输入仅一次且出现回复。未运行真实 AGY。
 
+## 2026-12-22 离线私聊回执写锁
+
+模拟微信发送端返回 accepted 前由第二个 SQLite 连接取得写锁。原连接记录仍为 sending；释放写锁后同一 WorkChat 的下一轮只补记结果，不重新发送，再次轮询无操作。若工作进程退出丢失内存结果，确认该账号唯一发送进程已停止后才调用 recover_after_worker_exit，QQ 专项验证状态进入 unknown 且不重发。工作账号本地接口 WorkChat.unresolved_receipts 只列出对应绑定的确认编号、状态和尝试次数；另一个账号查询为空。Python 3.12.4 和 3.10.11 各 25/25，Rust 隔离私聊队列专项通过。未连接真实平台。
+
 ## 2026-12-22 双包与 MCP 复验
 
 保持宿主指纹检查开启。bridge.rs 即使仅改内联测试也会改变宿主指纹；遇到 Old host differs from test build 时，先核对源码并重新构建、解包两个目标，再运行下文双向切换专项。

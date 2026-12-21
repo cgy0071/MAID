@@ -17,6 +17,9 @@ def tick(db, chat, *, queue, resolve, submit, now):
                       (binding, peer.channel, peer.account, peer.sender, peer.chat)).fetchone():
         raise PermissionError("Mismatched worker binding")
     counts = Counter()
+    recorded = chat.flush_result(db)
+    if recorded:
+        counts[recorded] += 1
     for outcome in dispatch.sweep_revoked(db, queue=queue, binding=binding).values():
         counts["revoked_" + outcome] += 1
     rows = db.execute("""

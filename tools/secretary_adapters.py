@@ -1,5 +1,6 @@
 """Offline adapters for verified work-account events. No platform connections."""
 from dataclasses import dataclass, field
+import sqlite3
 
 import secretary_channel as channel
 import secretary_drafts as drafts
@@ -73,6 +74,16 @@ class WorkChat:
     binding: str
     _context: tuple[str, str] | None = field(default=None, init=False, repr=False, compare=False)
     _preview_context: tuple[str, str] | None = field(default=None, init=False, repr=False, compare=False)
+    _unrecorded: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+
+    def flush_result(self, db):
+        """Retry only bookkeeping on the originating connection, never transport."""
+        if db not in self._unrecorded:
+            return None
+        reply_id, attempt, result, when = self._unrecorded[db]
+        changed = channel.finish(db, reply_id, attempt, result, now=when)
+        del self._unrecorded[db]
+        return result if changed else "superseded"
 
     def _parse(self, raw):
         channel.check_peer(self.peer)
@@ -101,6 +112,17 @@ class WorkChat:
 
     def pending_previews(self, db, *, current, now):
         return [r[0] for r in drafts.pending(db, self.peer, self.binding, current, now)]
+
+    def unresolved_receipts(self, db):
+        """Local operator view only; include revoked routes without exposing chat text."""
+        p = self.peer
+        channel.check_peer(p)
+        return db.execute("""
+            SELECT x.confirmation, r.state, r.attempt
+            FROM receipt_routes x JOIN replies r USING(reply) JOIN bindings b USING(binding)
+            WHERE b.binding=? AND b.channel=? AND b.account=? AND b.sender=? AND b.chat=?
+              AND r.state IN ('sending','unknown')
+            ORDER BY x.rowid""", (self.binding, p.channel, p.account, p.sender, p.chat)).fetchall()
 
     def ingest(self, db, raw, snapshot):
         """Caller advances the inbound cursor only after this returns."""
@@ -132,6 +154,7 @@ class WorkChat:
 
     def deliver(self, db, request, submit, *, now, current=None):
         """submit is a local test double. Exceptions never imply non-submission."""
+        self.flush_result(db)
         target = db.execute("SELECT event FROM inbox WHERE request=? AND binding=?",
                             (request, self.binding)).fetchone()
         if not target:
@@ -151,6 +174,7 @@ class WorkChat:
         return self._submit(db, submit, target[0], reply, context, now)
 
     def deliver_receipt(self, db, confirmation, submit, *, current, now):
+        self.flush_result(db)
         context_request, context = self._preview_context or self._context or (None, None)
         reply = dispatch.claim_outbound(db, self.peer, self.binding, current, confirmation,
                                         now=now, context_request=context_request)
@@ -167,5 +191,9 @@ class WorkChat:
             if outcome in ("accepted", "rejected", "not_submitted"):
                 result = outcome
         finally:
-            channel.finish(db, reply["replyId"], reply["attempt"], result, now=now)
+            try:
+                channel.finish(db, reply["replyId"], reply["attempt"], result, now=now)
+            except sqlite3.OperationalError:
+                self._unrecorded[db] = (reply["replyId"], reply["attempt"], result, now)
+                raise
         return result

@@ -178,8 +178,20 @@ class DraftContract(unittest.TestCase):
                     if channel == "weixin":
                         self.assertIsNone(chat.deliver_receipt(db, cid, self.fail, current=current, now=6))
                         receive(7, confirm)
-                        chat.deliver_receipt(db, cid, lambda p: payloads.append(p) or "accepted",
-                                             current=current, now=8)
+                        db.execute("PRAGMA busy_timeout=0")
+                        with closing(sc.open_store(path)) as writer:
+                            def accept_then_lock(payload):
+                                payloads.append(payload)
+                                writer.execute("BEGIN IMMEDIATE")
+                                return "accepted"
+
+                            with self.assertRaises(sqlite3.OperationalError):
+                                chat.deliver_receipt(db, cid, accept_then_lock, current=current, now=8)
+                            self.assertEqual(chat.unresolved_receipts(db), [(cid, "sending", 2)])
+                            writer.rollback()
+                        args = dict(queue=Queue(), resolve=self.fail, submit=self.fail, now=12)
+                        self.assertEqual(tick(db, chat, **args), {"accepted": 1})
+                        self.assertEqual(tick(db, chat, **args), {})
                         self.assertEqual(payloads[0], payloads[1])
                     else:
                         attempt = dispatch.claim_outbound(db, peer, binding, current, cid,
@@ -191,6 +203,10 @@ class DraftContract(unittest.TestCase):
                                      int(channel == "qq"))
                     state = db.execute("SELECT state FROM replies JOIN receipt_routes USING(reply)").fetchone()
                     self.assertEqual(state[0], "unknown" if channel == "qq" else "accepted")
+                    self.assertEqual(chat.unresolved_receipts(db),
+                                     [(cid, "unknown", 2)] if channel == "qq" else [])
+                    other = WorkChat(replace(peer, account="other"), binding)
+                    self.assertEqual(other.unresolved_receipts(db), [])
                     self.assertIsNone(chat.deliver_receipt(db, cid, self.fail, current=current, now=30))
 
     def test_receipt_recovery_checks_sequence_and_current_permissions(self):
