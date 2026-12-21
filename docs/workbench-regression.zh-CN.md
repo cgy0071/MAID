@@ -83,6 +83,10 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 - Rust: 290 passed, 29 ignored by default. Host sound test: synthetic Codex frames, launch change, approval deduplication and mute/unmute with a recording callback; no speaker playback.
 
+### 宿主进程异常退出（2026-12-22）
+
+`process_restart_preserves_receipts_and_stops_unconfirmed_deliveries`：启动隔离宿主，向其独立 SQLite 账本写入四条合成 AWO 记录，强制终止该测试进程。以同一目录连续启动两次新宿主，经管道握手后逐条核验：尚未发送、开始投递但未确认、已发送待回执均为 failed / host_restarted，投递标志归零，原发送时间保留；已完成记录及审核摘要不变，四个任务 ID 无增减，两次均可正常关闭。Rust 默认回归 291 通过、30 默认跳过。该项单测覆盖完整宿主进程，未接入实际审核客户端。
+
 ### AWO 调度中断（2026-12-22）
 
 AWO ee68122，D:/anaconda/python.exe 3.12.4，独立临时目录。设置 AWO_ROOT、AWO_PYTHON 和指向 AWO examples/maid-m03-1217.json 的 AWO_TEST_PLAN 后执行

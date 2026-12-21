@@ -4063,6 +4063,49 @@ wire_api = "responses"
     Ok(())
  }
  #[test]
+ fn process_restart_preserves_receipts_and_stops_unconfirmed_deliveries() -> Result<()> {
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) { let _=self.0.kill(); let _=self.0.wait(); }
+    }
+    let state=std::env::temp_dir().join(format!("maid-crash-{}",crate::test_run_id()));
+    std::fs::create_dir_all(&state)?;
+    let mut first=Server(fixture(&state,false));
+    let client=ready(&state);
+    let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
+    // Retain the writer lock after commit until the first process is gone.
+    // Its background pump must not consume the seeded crash snapshot.
+    db.execute_batch("PRAGMA locking_mode=EXCLUSIVE;
+        INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,mode,status,delivery_started,sent_at,reply_summary)
+        VALUES ('inflight','lead','draw','figure',0,'awo','queued',1,0,''),
+               ('waiting','lead','draw','caption',0,'awo','queued',0,0,''),
+               ('submitted','lead','review','review',0,'awo','sent',0,123,''),
+               ('finished','lead','draw','previous',0,'awo','done',0,122,'accepted');")?;
+    first.0.kill()?;
+    first.0.wait()?;
+    drop(client);
+    assert_eq!(db.query_row("SELECT count(*) FROM tasks WHERE status='queued'",[],|r|r.get::<_,i64>(0))?,2);
+    drop(db);
+    for _ in 0..2 {
+        let mut next=Server(fixture(&state,false));
+        let host=ready(&state);
+        let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
+        let rows=db.prepare("SELECT task_id,status,failure_reason,delivery_started,sent_at,reply_summary FROM tasks ORDER BY task_id")?
+            .query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
+                r.get::<_,i64>(3)?,r.get::<_,i64>(4)?,r.get::<_,String>(5)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(rows,vec![
+            ("finished".into(),"done".into(),"".into(),0,122,"accepted".into()),
+            ("inflight".into(),"failed".into(),"host_restarted".into(),0,0,"".into()),
+            ("submitted".into(),"failed".into(),"host_restarted".into(),0,123,"".into()),
+            ("waiting".into(),"failed".into(),"host_restarted".into(),0,0,"".into()),
+        ]);
+        host.stop_if_idle()?;
+        assert!(next.0.wait()?.success());
+    }
+    Ok(())
+ }
+ #[test]
  fn idle_timeout_keeps_unfinished_tasks_until_they_are_settled() -> Result<()> {
     let state=std::env::temp_dir().join(format!("maid-timeout-pending-{}",crate::test_run_id()));
     std::fs::create_dir_all(&state)?;
