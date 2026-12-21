@@ -1740,6 +1740,9 @@ impl Host{
  fn rpc(&self,v:Value)->Result<Value>{
     let op=v["op"].as_str().unwrap_or_default();
     let timeout=match op{
+        // serve() owns the pipe before it can answer during cold start or restore.
+        // Wait on the original handshake; never reconnect to replay an operation.
+        "hello"=>6000,
         "resize"|"fit-view"|"release-view"=>350,
         "acquire"|"release"|"input"|"paste"|"wheel"|"pointer"=>750,
         "create"|"resume"|"close"|"restart-client"=>5000,
@@ -2967,13 +2970,15 @@ mod tests {
     assert_eq!(read_frame(&mut {second}).unwrap(),json!("next"));
  }
  #[test]
-    fn stalled_partial_reply_expires_and_is_not_retried() -> Result<()> {
+    fn slow_handshake_then_stalled_input_expires_without_replay() -> Result<()> {
     let name=format!(r"\\.\pipe\MAID-partial-reply-{}",std::process::id());
     let mut server=pipe::listener(&name,true)?;
     let (done,wait)=std::sync::mpsc::channel();
     let run=thread::spawn(move || -> Result<()> {
         ensure!(pipe::accept(&server)?,"no client connected");
         ensure!(read_frame(&mut server)?["op"]=="hello","expected handshake");
+        // The pipe exists before ledger initialization and session restoration finish.
+        thread::sleep(Duration::from_millis(2250));
         send(&mut server,&json!({"ok":{"protocol":1,"service":"maid.sessions","ready":true,
             "host_build":HOST_BUILD,"version":env!("CARGO_PKG_VERSION")}}))?;
         ensure!(read_frame(&mut server)?["op"]=="input","expected one input request");
