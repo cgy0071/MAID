@@ -104,6 +104,10 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 `process_restart_preserves_receipts_and_stops_unconfirmed_deliveries`：启动隔离宿主，向其独立 SQLite 账本写入四条合成 AWO 记录，强制终止该测试进程。以同一目录连续启动两次新宿主，经管道握手后逐条核验：尚未发送、开始投递但未确认、已发送待回执均为 failed / host_restarted，投递标志归零，原发送时间保留；已完成记录及审核摘要不变，四个任务 ID 无增减，两次均可正常关闭。Rust 默认回归 291 通过、30 默认跳过。该项单测覆盖完整宿主进程，未接入实际审核客户端。
 
+### 阅读器拆分（2026-12-22）
+
+reader_render.rs 只处理文本、样式和列宽，文件访问仍经 reader_format.rs，分屏交互由 reader.rs 管理。未闭合的 `$$` 或 `\[` 从起始行起回退到原文，5 列、80 列分别验证缩进、空行、中文及后续正文完整保留。Rust 默认回归 294 通过、34 默认跳过。Windows 调试构建经 check_reader_exit.py 验证分屏、模拟退出及鼠标重启；该交互测试打开 HTML 源码，公式由单测覆盖。
+
 ### AWO 调度中断（2026-12-22）
 
 适配器输入与提示范围拆分后（晚于 a4890c9 双包），Rust 默认 293 通过、34 默认跳过。单独复跑 awo_codex_continuous_contract 通过（41.38 秒），agy_clean_startup_gate 三种尺寸均为 Needs input。引号转换与粘贴边界按字节测试，未复测登录后 AGY 编辑器。
