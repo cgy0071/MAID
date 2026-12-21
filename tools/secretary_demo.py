@@ -7,9 +7,28 @@ import tempfile
 import time
 
 import secretary_channel as channel
+import secretary_dispatch as dispatch
 import secretary_drafts as drafts
 from secretary_adapters import WorkChat
-from secretary_worker import receive_and_reply
+from secretary_worker import receive_and_reply, tick
+
+
+class DemoQueue:
+    """Immediate synthetic receipt. Never interpret the task or open its path."""
+
+    def __init__(self, identity):
+        self.identity = identity
+        self.records = {}
+
+    def enqueue(self, *, key, target, body, output):
+        if target != self.identity or key in self.records:
+            raise ValueError("Unexpected demo dispatch")
+        seq = len(self.records) + 1
+        self.records[key] = dict(key=key, target=target, delivery=f"demo-{seq}",
+                                 status="done", seq=seq, report={"summary": "Simulated receipt"})
+
+    def lookup(self, key):
+        return self.records.get(key)
 
 
 def event(platform, number, text):
@@ -29,8 +48,10 @@ def work_chat(db, root, platform, identity):
 
 def session(db, root, platform, commands):
     drafts.initialize(db)
+    dispatch.initialize(db)
     (root / "report.md").write_bytes(b"# Demo\n")
     identity = ("demo", "w1", "Writer", "demo-instance")
+    queue = DemoQueue(identity)
     dual = platform == "both"
     names = ("qq", "weixin") if dual else (platform,)
     chats = {name: work_chat(db, root, name, identity) for name in names}
@@ -47,6 +68,29 @@ def session(db, root, platform, commands):
         if command == "quit":
             return
         if not command:
+            continue
+        # Local console controls are never parsed as private messages.
+        if command.split()[0] == ":simulate":
+            parts = command.split()
+            if len(parts) != 3 or parts[1] not in chats:
+                print("Usage: :simulate <qq|weixin> <confirmation ID>")
+                continue
+            _, name, confirmation = parts
+            local, _ = chats[name]
+            now = int(time.time())
+            try:
+                dispatch.approve_local(db, local.peer, local.binding, identity,
+                                       confirmation, now=now, queue=queue)
+                def receipt(payload):
+                    text = payload["text"] if name == "qq" else payload["msg"]["item_list"][0]["text_item"]["text"]
+                    print(f"[{name} simulation] {text}")
+                    return "accepted"
+                counts = tick(db, local, queue=queue, resolve=lambda *_: identity,
+                              submit=receipt, now=now)
+                if not counts:
+                    print("Already processed.")
+            except (ValueError, PermissionError) as exc:
+                print(f"Rejected: {exc}")
             continue
         if dual:
             platform, _, command = command.partition(" ")
@@ -89,6 +133,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", choices=["qq", "weixin", "both"])
     args = parser.parse_args()
+    print("Local simulation only after confirm: :simulate <qq|weixin> <confirmation ID>")
     if args.platform == "both":
         print("Prefix each command with qq or weixin, e.g. qq status demo. Use quit to exit.")
     print("Offline demo only | status demo | tasks demo | reviews demo | alerts demo | files demo | draft new.md Write report | confirm | quit")

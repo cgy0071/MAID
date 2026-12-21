@@ -121,6 +121,35 @@ class DraftContract(unittest.TestCase):
         self.assertEqual(re.findall(r"Draft (\w+) confirmed:", output), ids)
         self.assertEqual(output.count("No task dispatched."), 2)
 
+    def test_offline_local_receipts_return_to_origin_once(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from secretary_demo import session
+        output = StringIO()
+        ids = {}
+
+        def commands():
+            for name in ("qq", "weixin"):
+                yield name + " draft new.md Write a report"
+                yield name + " confirm"
+                ids[name] = output.getvalue().rsplit(" confirmed: ", 1)[1].split()[0]
+            yield ":simulate qq " + ids["weixin"]
+            yield "weixin :simulate qq " + ids["qq"]
+            self.assertNotIn("receipt received", output.getvalue())
+            self.assertEqual(db.execute("SELECT count(*) FROM direct_attempts").fetchone(), (0,))
+            for name in ("weixin", "qq"):
+                for _ in range(2):
+                    yield f":simulate {name} {ids[name]}"
+
+        with tempfile.TemporaryDirectory() as tmp, closing(sc.open_store(":memory:")) as db:
+            with redirect_stdout(output):
+                session(db, Path(tmp), "both", commands())
+            self.assertFalse((Path(tmp) / "new.md").exists())
+            self.assertEqual(db.execute("SELECT count(*) FROM direct_attempts").fetchone(), (2,))
+        for name, cid in ids.items():
+            self.assertEqual(output.getvalue().count(f"[{name} simulation] Task {cid}: receipt received"), 1)
+        self.assertEqual(output.getvalue().count("receipt received"), 2)
+
     def test_worker_loop_recovers_and_retires_terminal_attempts(self):
         class Stop:
             def __init__(self):

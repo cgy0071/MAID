@@ -166,6 +166,8 @@ quit
 
 The project and ledger are temporary. File queries return registered metadata only. `confirm` confirms the latest valid draft without dispatching it. Exiting removes the demo data. No login, platform connection or local host is required.
 
+To simulate local approval and a receipt, copy the ID after `confirmed:` and enter `:simulate qq <ID>` or `:simulate weixin <ID>` in the demo console. Do not add a platform prefix, even in dual mode. Only the original chat receives the simulated receipt, once. This does not execute the task, create its output or approve a review.
+
 > Enable this layer when you want **read-only knowledge study, draft-first approval gates, shared scheduling, and independent review with evidence IDs**. MAID and [AWO](https://github.com/cgy0071/agent-workflow-orchestrator) are separate projects with independent releases.
 
 ### Workflow overview
