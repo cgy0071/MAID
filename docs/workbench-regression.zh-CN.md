@@ -1,5 +1,9 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 干净检出与私聊审核降级
+
+MAID 0a1cf30 与 CI 固定的 AWO f05e95394cdb1eb1e6bcf847801abe3621894ef9 分别从 Git 检出到临时目录。Windows 下 D:/anaconda/python.exe 3.12.4、隔离 Python 3.10.11 各通过主测试 33/33、秘书 35/35。两种解释器另配 Rust secretary_channel_snapshot_contract 均通过：仅有宿主回执时 QQ、微信 reviews 都显示 accepted=0 unknown=1。该 AWO 提交不含 maid_bridge.py、maid_rpc.py 和 awo_agent.py，不能用这次结果代替本地 AWO 工作树的九项审核联调。未运行托管 CI。
+
 ## 2026-12-22 私聊单独授权的审核轮次
 
 端到端复测：Rust 测试宿主拒绝普通 PaperLead 的 workspace_status 请求，再由独立模拟秘书窗口取得真实测试账本快照。原审核端核验两轮证据后，QQ 与微信离线适配器分别接收 reviews demo，检查待发送正文仅含 demo 和四项计数（待审 0、返工 1、验收 1、未知 0）。同一事件重放不重复提交。D:/anaconda/python.exe 3.12.4 配本地 AWO 工作树，host::bridge::tests::awo_ 9/9 通过（43.09 秒），包括真实 Codex 回环模型及调度器重启。私聊提交使用测试回调，未接入平台网络。
