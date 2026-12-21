@@ -71,6 +71,7 @@ class WorkChat:
     peer: channel.Peer
     binding: str
     _context: tuple[str, str] | None = field(default=None, init=False, repr=False, compare=False)
+    _preview_context: tuple[str, str] | None = field(default=None, init=False, repr=False, compare=False)
 
     def _parse(self, raw):
         channel.check_peer(self.peer)
@@ -80,7 +81,7 @@ class WorkChat:
 
     def preview(self, db, raw, *, target, current, now):
         """Local preview only. Target and current instance come from the owner adapter."""
-        message, text, _ = self._parse(raw)
+        message, text, context = self._parse(raw)
         if not isinstance(text, str):
             raise ValueError("Expected a plain text request")
         parts = text.split("\n", 2)
@@ -90,8 +91,15 @@ class WorkChat:
             fields = dict(confirm=text[8:])
         else:
             raise ValueError("Expected draft, output and task on separate lines or confirm ID")
-        return drafts.record(db, self.peer, target, message, current=current, now=now,
-                             expected_binding=self.binding, **fields)
+        result, request, fresh = drafts.record_event(db, self.peer, target, message, current=current,
+                                                     now=now, expected_binding=self.binding, **fields)
+        if fresh and context is not None:
+            self.expire()
+            object.__setattr__(self, "_preview_context", (request, context))
+        return result
+
+    def pending_previews(self, db, *, current, now):
+        return [r[0] for r in drafts.pending(db, self.peer, self.binding, current, now)]
 
     def ingest(self, db, raw, snapshot):
         """Caller advances the inbound cursor only after this returns."""
@@ -100,11 +108,13 @@ class WorkChat:
                      eventId=message, text=text)
         request, fresh = channel.receive_event(db, self.peer, event, snapshot)
         if fresh and context is not None:
+            self.expire()
             object.__setattr__(self, "_context", (request, context))
         return request
 
     def expire(self):
         object.__setattr__(self, "_context", None)
+        object.__setattr__(self, "_preview_context", None)
 
     def pending(self, db, now):
         """Recover pending work even if the inbound cursor already advanced."""
@@ -119,7 +129,7 @@ class WorkChat:
               AND b.sender=? AND b.chat=? AND r.state='pending' AND r.retry_at<=?
             ORDER BY i.rowid""", (self.binding, p.channel, p.account, p.sender, p.chat, now))]
 
-    def deliver(self, db, request, submit, *, now):
+    def deliver(self, db, request, submit, *, now, current=None):
         """submit is a local test double. Exceptions never imply non-submission."""
         target = db.execute("SELECT event FROM inbox WHERE request=? AND binding=?",
                             (request, self.binding)).fetchone()
@@ -127,10 +137,14 @@ class WorkChat:
             raise PermissionError("Request belongs to another binding")
         channel.check_peer(self.peer)
         codec = _CODECS[self.peer.channel]
-        context_request, context = self._context or (None, None)
-        reply = channel.claim(db, self.peer, request, now=now,
-                              context_request=context_request,
-                              context_valid=not codec.requires_context or context is not None)
+        if current is not None:
+            context_request, context = self._preview_context or (None, None)
+            reply = drafts.claim(db, self.peer, self.binding, request, current, now, context_request)
+        else:
+            context_request, context = self._context or (None, None)
+            reply = channel.claim(db, self.peer, request, now=now,
+                                  context_request=context_request,
+                                  context_valid=not codec.requires_context or context is not None)
         if not reply:
             return None
         result = "not_submitted"

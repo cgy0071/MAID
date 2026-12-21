@@ -118,6 +118,65 @@ class Contract(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     chat.preview(self.db, confirm, **args)
 
+    def test_preview_reply_round_trip(self):
+        drafts.initialize(self.db)
+        for channel in ("qq", "weixin"):
+            with self.subTest(channel=channel):
+                chat = self.adapter(channel)
+                current = ("p", "w1", "draw", "instance")
+                target = drafts.allow_local(self.db, chat.binding, *current)
+                sent = []
+
+                def receive(event, text):
+                    if channel == "qq":
+                        raw = dict(scope="c2c", senderId="owner", peerId="owner", messageId=event, text=text)
+                    else:
+                        raw = dict(message_type=1, from_user_id="owner", message_id=event,
+                                   context_token=f"context-{event}",
+                                   item_list=[dict(type=1, text_item=dict(text=text))])
+                    return chat.preview(self.db, raw, target=target, current=current, now=10)
+
+                def submit(payload):
+                    if channel == "qq":
+                        self.assertEqual(payload["target"]["targetId"], "owner")
+                        sent.append(payload["text"])
+                    else:
+                        msg = payload["msg"]
+                        self.assertEqual(msg["context_token"], "context-1" if not sent else "context-3")
+                        sent.append(msg["item_list"][0]["text_item"]["text"])
+                    return "accepted"
+
+                task = "draft\nfigure.svg\n单位 10 ms\n保持颜色"
+                item = receive(1, task)
+                pending = lambda: chat.pending_previews(self.db, current=current, now=11)
+                request, = pending()
+                self.assertIsNone(chat.deliver(self.db, request, self.fail, now=610, current=current))
+                self.assertIsNone(chat.deliver(self.db, request, self.fail, now=11,
+                                               current=(*current[:3], "other")))
+                self.assertEqual(chat.deliver(self.db, request, submit, now=11, current=current), "accepted")
+                self.assertIn("p / draw [w1]", sent[0])
+                self.assertIn("figure.svg", sent[0])
+                self.assertIn("单位 10 ms\n保持颜色", sent[0])
+                command = "confirm " + item["preview"]
+                self.assertTrue(sent[0].endswith(command))
+                result = receive(2, command)
+                stale = chat
+                chat = WorkChat(chat.peer, chat.binding)
+                self.assertEqual(receive(3, command), result)
+                self.assertEqual(receive(1, task)["confirmation"], result["confirmation"])
+                confirmation, = pending()
+                if channel == "weixin":
+                    self.assertIsNone(stale.deliver(self.db, confirmation, self.fail, now=11, current=current))
+                self.assertEqual(chat.deliver(self.db, confirmation, submit, now=12, current=current), "accepted")
+                self.assertIn(result["confirmation"], sent[1])
+                self.assertIn("No task dispatched", sent[1])
+                self.assertFalse(pending())
+                receive(4, task)
+                expired, = pending()
+                sc.revoke(self.db, chat.binding)
+                self.assertFalse(pending())
+                self.assertIsNone(chat.deliver(self.db, expired, self.fail, now=13, current=current))
+
     def test_encoding_failure_before_submission_survives_restart(self):
         chat = self.adapter("qq")
         raw = dict(scope="c2c", senderId="owner", peerId="owner", messageId="42", text="tasks p")

@@ -40,8 +40,12 @@ def allow_local(db, binding, project, window, role, generation):
     return target
 
 
-def record(db, peer, target, event, *, current, now, body=None, output=None, confirm=None,
-           expected_binding=None):
+def record(db, peer, target, event, **fields):
+    return record_event(db, peer, target, event, **fields)[0]
+
+
+def record_event(db, peer, target, event, *, current, now, body=None, output=None, confirm=None,
+                 expected_binding=None):
     """current is the trusted (project, window, role, generation), never chat input."""
     check_peer(peer)
     validate(target, event)
@@ -84,18 +88,75 @@ def record(db, peer, target, event, *, current, now, body=None, output=None, con
         if not saved or (not saved[3] and now >= saved[2]):
             raise ValueError("Unknown or expired preview")
         receipt = saved[3]
+        new_reply = not prior and not receipt
         if confirm and not receipt:
             receipt = uuid4().hex
             db.execute("UPDATE previews SET confirmation=? WHERE id=?", (receipt, preview))
         if not prior:
             # Reserve the platform event in the same namespace as queries.
-            # No body or reply is placed in the outbound queue.
+            request = uuid4().hex
             if db.execute("SELECT 1 FROM inbox WHERE binding=? AND event=?", (binding, event)).fetchone():
                 raise ValueError("Event already used for a query")
             db.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,?)",
-                       (peer.channel, binding, peer.chat, event, kind, uuid4().hex, row[1]))
+                       (peer.channel, binding, peer.chat, event, kind, request, row[1]))
             if peer.channel == "weixin":
-                db.execute("DELETE FROM context_heads WHERE binding=?", (binding,))
+                db.execute("INSERT OR REPLACE INTO context_heads VALUES(?,?)", (binding, request))
             db.execute("INSERT INTO preview_events VALUES(?,?,?,?)", (binding, event, kind, preview))
-        return dict(preview=preview, project=row[1], window=row[2], role=row[3],
-                    body=saved[0], output=saved[1], expires=saved[2], confirmation=receipt)
+            if new_reply:
+                # Render from the immutable preview only after the final grant check.
+                db.execute("INSERT INTO replies(reply,request,body) VALUES(?,?,'')",
+                           (uuid4().hex, request))
+        else:
+            request = db.execute("SELECT request FROM inbox WHERE binding=? AND event=?",
+                                 (binding, event)).fetchone()[0]
+        result = dict(preview=preview, project=row[1], window=row[2], role=row[3],
+                      body=saved[0], output=saved[1], expires=saved[2], confirmation=receipt)
+        return result, request, not prior
+
+
+def pending(db, peer, binding, current, now, *, request=None):
+    """Filter by trusted window identity, including after a worker restart."""
+    check_peer(peer)
+    if type(now) is not int or now < 0:
+        raise ValueError("Invalid local clock")
+    return db.execute("""
+        SELECT i.request
+        FROM inbox i JOIN replies r USING(request)
+        JOIN preview_events e USING(binding,event)
+        JOIN previews p ON p.id=e.preview
+        JOIN draft_targets t ON t.id=p.target AND t.binding=i.binding
+        JOIN bindings b ON b.binding=i.binding
+        WHERE t.active=1 AND b.active=1 AND b.binding=? AND b.channel=?
+          AND b.account=? AND b.sender=? AND b.chat=?
+          AND (t.project,t.window,t.role,t.generation)=(?,?,?,?)
+          AND r.state='pending' AND r.retry_at<=? AND (? IS NULL OR i.request=?)
+          AND ((e.kind='draft' AND p.confirmation IS NULL AND p.expires>?)
+               OR (e.kind='confirm' AND p.confirmation IS NOT NULL))
+        ORDER BY i.rowid""", (binding, peer.channel, peer.account, peer.sender, peer.chat,
+                              *current, now, request, request, now))
+
+
+def claim(db, peer, binding, request, current, now, context_request):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        validate(request)
+        if not pending(db, peer, binding, current, now, request=request).fetchone():
+            return None
+        if peer.channel == "weixin" and not db.execute(
+                "SELECT 1 FROM context_heads WHERE binding=? AND request=?",
+                (binding, context_request)).fetchone():
+            return None
+        kind, preview, body, output, confirmation = db.execute("""
+            SELECT e.kind,p.id,p.body,p.output,p.confirmation FROM inbox i
+            JOIN preview_events e USING(binding,event) JOIN previews p ON p.id=e.preview
+            WHERE i.request=?""", (request,)).fetchone()
+        project, window, role, _ = current
+        header = f"{project} / {role} [{window}]"
+        if kind == "draft":
+            text = (f"Draft only: {header}\nOutput: {output}\nTask:\n{body}\n"
+                    f"To confirm this draft only: confirm {preview}")
+        else:
+            text = f"{header}\nDraft {preview} confirmed: {confirmation}\nNo task dispatched."
+        reply, attempt = db.execute("""UPDATE replies SET state='sending',attempt=attempt+1
+            WHERE request=? AND state='pending' RETURNING reply,attempt""", (request,)).fetchone()
+        return dict(requestId=request, replyId=reply, attempt=attempt, text=text)
