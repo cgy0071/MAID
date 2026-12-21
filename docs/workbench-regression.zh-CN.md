@@ -1,5 +1,9 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 客户端阻塞提示统一
+
+预览和进入对话两态下核对 AGY 资格失败、主题、数据授权、Codex 更新菜单和证书错误。150 列对话底栏最初截断证书错误，改为先显示原因后通过。Rust 默认 299 通过、37 忽略；单独运行 agy_clean_startup_gate，真实洁净 AGY 120×36、84×24、160×48 均为 agy_theme_setup / Needs input。新 rc.20 隔离试包 SHA-256 64f25e0ceecb355e14e13c3a357173008d0bd70e52c483a47c47387adebcc51c，打包路径检查与解包冒烟 5/5 通过。历史双包验收不覆盖该指纹。
+
 ## 2026-12-22 私聊提示查询
 
 单独授予 alerts，旧库迁移不追加授权。D:/anaconda/python.exe 3.12.4 和隔离 Python 3.10.11 各通过 32 项秘书测试，覆盖撤权、旧库升级、异常序号和两种渠道演示。两版均通过 secretary_channel_snapshot_contract：Rust 测试宿主识别合成 Working→Idle，随后清屏，QQ、微信各查询到一次历史空闲提示而当前活动为 Unknown。未连接真实平台。

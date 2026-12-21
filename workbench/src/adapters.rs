@@ -15,7 +15,7 @@ type Blocker = fn(&[String]) -> Option<DeliveryIssue>;
 pub enum GrantEffect { Hold, Reset }
 
 macro_rules! issues {
-    ($($case:ident => ($code:literal, $effect:ident, $help:expr)),+ $(,)?) => {
+    ($($case:ident => ($code:literal, $effect:ident, $activity:literal, $help:expr)),+ $(,)?) => {
         pub(super) enum DeliveryIssue { $($case),+ }
         impl DeliveryIssue {
             pub fn code(self) -> &'static str {
@@ -25,6 +25,9 @@ macro_rules! issues {
         pub fn grant_effect(code: &str) -> Option<GrantEffect> {
             match code { $($code => Some(GrantEffect::$effect),)+ _ => None }
         }
+        pub fn issue_activity(code: &str) -> &'static str {
+            match code { $($code => $activity,)+ _ => "Error" }
+        }
         pub fn delivery_help(code: &str) -> Option<&'static str> {
             match code { $($code => Some($help),)+ _ => None }
         }
@@ -32,19 +35,56 @@ macro_rules! issues {
 }
 
 issues! {
-    GrokSignIn => ("grok_sign_in", Reset, "Finish Grok sign-in in the target window, then check Receiving."),
-    Trust => ("project_trust", Reset, "Review project trust in the target window, then allow the task."),
-    Update => ("update_available", Reset, "Choose Skip in the Codex update menu, then allow the task."),
-    Occupied => ("codex_occupied", Reset, crate::occupied::GUIDE),
-    Approval => ("approval_prompt", Hold, "Review the approval in the target window."),
-    Eligibility => ("agy_eligibility_failed", Hold, "Check the AGY account and network."),
-    Theme => ("agy_theme_setup", Hold, "Choose a color scheme in AGY."),
-    Consent => ("agy_data_consent", Hold, "Review the data consent prompt in AGY."),
-    NoModels => ("pi_no_models", Reset, "Pi has no models. Check /login before allowing delivery."),
-    MissingModel => ("model_error", Reset, "Pi reports model_not_found. Choose an available model with /model before allowing delivery."),
-    Setup => ("dsh_setup", Reset, "Finish DSH provider setup with /provider or /auth before allowing delivery."),
-    MissingProvider => ("dsh_provider", Reset, "Finish DSH provider setup with /provider or /auth before allowing delivery."),
-    Starting => ("dsh_startup", Reset, "Wait for DSH to finish starting before allowing delivery."),
+    GrokSignIn => ("grok_sign_in", Reset, "Needs input", "Finish Grok sign-in in the target window, then check Receiving."),
+    Trust => ("project_trust", Reset, "Needs input", "Review project trust in the target window, then allow the task."),
+    Update => ("update_available", Reset, "Needs input", "Choose Skip in the Codex update menu, then allow the task."),
+    Occupied => ("codex_occupied", Reset, "Occupied", crate::occupied::GUIDE),
+    Approval => ("approval_prompt", Hold, "Approval", "Review the approval in the target window."),
+    Eligibility => ("agy_eligibility_failed", Hold, "Error", "Check the AGY account and network."),
+    Theme => ("agy_theme_setup", Hold, "Needs input", "Choose a color scheme in AGY."),
+    Consent => ("agy_data_consent", Hold, "Needs input", "Review the data consent prompt in AGY."),
+    NoModels => ("pi_no_models", Reset, "Error", "Pi has no models. Check /login before allowing delivery."),
+    MissingModel => ("model_error", Reset, "Error", "Pi reports model_not_found. Choose an available model with /model before allowing delivery."),
+    Setup => ("dsh_setup", Reset, "Needs input", "Finish DSH provider setup with /provider or /auth before allowing delivery."),
+    MissingProvider => ("dsh_provider", Reset, "Error", "Finish DSH provider setup with /provider or /auth before allowing delivery."),
+    Starting => ("dsh_startup", Reset, "Needs input", "Wait for DSH to finish starting before allowing delivery."),
+}
+
+// Keep diagnostics separate from grant policy: they describe a sent task,
+// but do not by themselves invalidate a user's receiving grant.
+pub fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
+    delivery_blocker(kind, rows).or_else(|| {
+        let (needle, code) = match kind {
+            "opencode" => ("unknown certificate verification error", "provider_certificate"),
+            "dsh" => ("no maid window credential in this tool shell", "missing_receipt_credential"),
+            _ => return None,
+        };
+        recent(rows).iter().any(|s| s.to_ascii_lowercase().contains(needle)).then_some(code)
+    })
+}
+
+pub fn delivery_notice(status: &str, code: &str, dst: &str) -> Option<String> {
+    let prefix = match status {
+        "queued" => "Queued",
+        "sent" => "No receipt",
+        _ => return None,
+    };
+    let help = match code {
+        "provider_certificate" => "Check certificate verification error.",
+        "missing_receipt_credential" => "Receipt authentication failed.",
+        "agy_eligibility_failed" => return Some(format!(
+            "{prefix}: AGY eligibility check failed. Open {dst} and check its connection or sign-in.")),
+        "approval_prompt" if status == "sent" => return Some(format!(
+            "Sent. Open {dst} to review the approval request. No need to resend.")),
+        "project_trust" if status == "sent" => "Review the folder trust prompt.",
+        "update_available" if status == "sent" => "Check the Codex update menu.",
+        "pi_no_models" if status == "sent" => "Pi has no models. Check /login.",
+        "model_error" if status == "sent" => "Pi reports model_not_found. Check /model.",
+        "dsh_setup" | "dsh_provider" if status == "sent" => "Check DSH setup with /provider or /auth.",
+        "dsh_startup" if status == "sent" => "Wait for DSH to finish starting.",
+        _ => delivery_help(code)?,
+    };
+    Some(format!("{prefix}: {help} ({dst})"))
 }
 
 fn clean_menu_row(row: &str) -> &str {

@@ -1105,37 +1105,16 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         let relevant=a.envelopes.iter().filter(|t|t["to"]==a.wins[i].id || t["from"]==a.wins[i].id);
         for t in incoming.into_iter().chain(relevant.filter(|t|incoming.is_none_or(|row|row["task_id"]!=t["task_id"]))).take(2){
             let label=if t["from"]==a.wins[i].id && t["status"]=="done" && t["auto"]==true{format!("Reply: {}",t["summary"].as_str().unwrap_or(""))}
-            else{match t["status"].as_str(){
+            else if let Some(notice)=t["target_hint"].as_str().filter(|_|t["submitting"]!=true)
+                .and_then(|hint|crate::adapters::delivery_notice(t["status"].as_str()?,hint,
+                    &destination(a,t["to"].as_str().unwrap_or("")))){
+                notice
+            }else{match t["status"].as_str(){
                 Some("delivered")=>format!("Message delivered to {}.",destination(a,t["to"].as_str().unwrap_or(""))),
                 Some("queued") if t["submitting"]==true=>format!("Submitting to {}. No need to resend.",destination(a,t["to"].as_str().unwrap_or(""))),
-                Some("queued") if t["target_hint"]=="codex_occupied"=>format!("Queued for {}. {}",destination(a,t["to"].as_str().unwrap_or("")),crate::occupied::GUIDE),
-                Some("queued") if t["target_hint"]=="update_available"=>format!("Queued: choose Skip in the Codex update menu in {}, then check Receiving.",destination(a,t["to"].as_str().unwrap_or(""))),
-                Some(status @ ("queued" | "sent")) if t["target_hint"]=="agy_eligibility_failed"=>{
-                    let dst=destination(a,t["to"].as_str().unwrap_or(""));
-                    if status=="queued"{
-                        format!("Queued: AGY eligibility check failed. Open {dst} and check its connection or sign-in before allowing delivery.")
-                    }else{
-                        format!("No receipt: AGY eligibility check failed. Open {dst} and check its connection or sign-in before retrying.")
-                    }
-                },
-                Some("queued"|"sent") if t["target_hint"]=="grok_sign_in"=>format!("Open {}: finish Grok sign-in, then check Receiving.",destination(a,t["to"].as_str().unwrap_or(""))),
-                Some("queued") if t["target_hint"]=="project_trust"=>{
-                    let dst=destination(a,t["to"].as_str().unwrap_or(""));
-                    format!("Queued: resolve project trust in {dst}, then check Receiving.")
-                },
-                Some("queued") if t["target_hint"]=="model_error"=>format!("Queued: choose an available Pi model with /model in {}.",destination(a,t["to"].as_str().unwrap_or(""))),
-                Some("queued"|"sent") if t["target_hint"]=="pi_no_models"=>format!("Open {}: Pi has no available models. Check /login.",destination(a,t["to"].as_str().unwrap_or(""))),
-                Some("queued"|"sent") if t["target_hint"]=="dsh_setup"=>format!("Open {} and finish DSH account setup.",destination(a,t["to"].as_str().unwrap_or(""))),
-                Some("queued"|"sent") if t["target_hint"]=="dsh_startup"=>format!("Check DSH startup in {} before delivery.",destination(a,t["to"].as_str().unwrap_or(""))),
-                Some("queued"|"sent") if t["target_hint"]=="dsh_provider"=>format!("Open {}: DSH needs provider credentials. Check /provider or /auth.",destination(a,t["to"].as_str().unwrap_or(""))),
-                Some("queued") if t["target_hint"]=="agy_theme_setup"=>format!(
-                    "Queued: choose a color scheme in {}, then allow delivery.",destination(a,t["to"].as_str().unwrap_or(""))),
-                Some("queued") if t["target_hint"]=="agy_data_consent"=>format!(
-                    "Queued: review the data-use choice in {} before allowing delivery.",destination(a,t["to"].as_str().unwrap_or(""))),
                 Some("queued")=>{let dst=destination(a,t["to"].as_str().unwrap_or(""));
                     if t["target_hint"]=="disabled"{format!("Receiving disabled in {dst}. Open Receiving to resume.")}
                     else if t["target_hint"]=="previous_receipt"{format!("Queued for {dst}: waiting for the previous task's receipt.")}
-                    else if t["target_hint"]=="approval_prompt"{format!("Queued for {dst}: resolve the current client approval before delivery.")}
                     else if t["target_hint"]=="waiting_for_editor"{format!("Queued for {dst}: waiting for an empty DSH input box. No need to resend.")}
                     else if t["target_hint"]=="waiting_for_prompt"{format!("Queued for {dst}: waiting for an empty, idle prompt. Finish or clear any draft before allowing delivery.")}
                     else if t["target_hint"]=="input_held"{format!("Queued for {dst}: input is in use. Wait for its release.")}
@@ -1143,16 +1122,11 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                     else if t["failure_reason"]=="submission_deferred"{format!("Queued for {dst}: no text was sent. Check the target and check Receiving again.")}
                     else{format!("Queued for {dst}. When the target prompt is empty and idle, check Receiving in that window.")}},
 
-                Some("sent")=>{let dst=a.wins.iter().find(|w|t["to"]==w.id).map(|w|destination(a,&w.id)).unwrap_or_else(||"target window".into());match t["target_hint"].as_str(){
-                    Some("project_trust")=>format!("Open {dst}: the client is asking whether to trust this folder."),
-                    Some("provider_certificate")=>format!("Open {dst}: the client reports a certificate verification error."),
-                    Some("missing_receipt_credential")=>format!("Open {dst}: the tool shell could not authenticate its receipt."),
-                    Some("approval_prompt")=>format!("Sent. Open {dst} to review the approval request. No need to resend."),
-                    Some("model_error")=>format!("Open {dst}: the client reports model_not_found."),
-                    _=>if let Some(age)=t["sent_age_secs"].as_u64().filter(|&age|age>=60){
+                Some("sent")=>{let dst=a.wins.iter().find(|w|t["to"]==w.id).map(|w|destination(a,&w.id)).unwrap_or_else(||"target window".into());
+                    if let Some(age)=t["sent_age_secs"].as_u64().filter(|&age|age>=60){
                         format!("Awaiting receipt from {dst} ({}m). Check the target before retrying.",age/60)
                     }else{format!("Awaiting receipt from {dst}.")}
-                }},
+                },
                 Some("failed") if t["failure_reason"]=="receipt_wait_closed"=>"Unconfirmed: stopped waiting for the receipt.".into(),
                 Some("failed")=>{let reason=match t["failure_reason"].as_str(){
                     Some("target_closed")=>"Target window was closed before a receipt arrived.",
@@ -4333,13 +4307,19 @@ mod tests{
         let mut terminal=Terminal::new(TestBackend::new(150,24))?;
         for page in [Page::Home,Page::Conversation] {
             a.page=page;
-            for (status,label) in [("queued","Queued: AGY eligibility check failed"),
-                ("sent","No receipt: AGY eligibility check failed")] {
+            for (status,hint,label) in [
+                ("queued","agy_eligibility_failed","Queued: AGY eligibility check failed"),
+                ("sent","agy_eligibility_failed","No receipt: AGY eligibility check failed"),
+                ("sent","agy_theme_setup","Choose a color scheme in AGY"),
+                ("sent","agy_data_consent","Review the data consent prompt"),
+                ("sent","update_available","Check the Codex update menu"),
+                ("queued","provider_certificate","certificate verification error"),
+            ] {
                 a.envelopes=vec![serde_json::json!({"task_id":"fixture","to":"test",
-                    "status":status,"target_hint":"agy_eligibility_failed"})];
+                    "status":status,"target_hint":hint})];
                 terminal.draw(|f|{draw(f,&mut a);})?;
                 let text=terminal.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
-                assert!(text.contains(label));
+                assert!(text.contains(label),"{status} {hint}: {}",text.split_whitespace().collect::<Vec<_>>().join(" "));
                 assert!(!text.contains("Awaiting receipt"));
             }
         }

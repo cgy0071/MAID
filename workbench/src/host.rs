@@ -443,12 +443,8 @@ fn agy_cancel_footer_overrides_empty_editor_until_idle(){
 
 pub(crate) fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
     let rows=prompt_rows(kind,screen);
-    match prompt_hint(kind,&rows) {
-        Some("codex_occupied")=>return "Occupied",
-        Some("approval_prompt")=>return "Approval",
-        Some("pi_no_models"|"dsh_provider"|"model_error"|"agy_eligibility_failed"|"provider_certificate"|"missing_receipt_credential")=>return "Error",
-        Some(_)=>return "Needs input",
-        None=>{}
+    if let Some(issue)=prompt_hint(kind,&rows) {
+        return crate::adapters::issue_activity(issue)
     }
     let rows=&rows[rows.len().saturating_sub(20)..];
     if let Some(activity)=crate::adapters::activity(kind,rows){return activity}
@@ -509,14 +505,7 @@ fn grant_blocker(kind:&str,screen:&vt100::Screen)->Option<&'static str>{
         crate::adapters::grant_effect(hint)==Some(crate::adapters::GrantEffect::Reset))
 }
 
-fn prompt_hint(kind: &str, rows: &[String]) -> Option<&'static str> {
-    if let Some(issue)=crate::adapters::delivery_blocker(kind,rows){return Some(issue)}
-    let tail = rows.iter().rev().take(20);
-    let has=|needle:&str| tail.clone().any(|s|s.to_ascii_lowercase().contains(needle));
-    if kind=="opencode" && has("unknown certificate verification error") {Some("provider_certificate")}
-    else if kind=="dsh" && has("no maid window credential in this tool shell") {Some("missing_receipt_credential")}
-    else {None}
-}
+use crate::adapters::prompt_hint;
 pub(crate) fn client_blocks_submission(kind: &str, screen: &vt100::Screen) -> bool {
     target_hint(kind,screen).is_some_and(blocks_submission)
 }
