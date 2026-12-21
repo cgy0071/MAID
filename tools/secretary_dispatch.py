@@ -48,6 +48,13 @@ def approve_local(db, peer, binding, current, confirmation, *, now, queue):
             key = uuid4().hex
             # Commit before contacting the queue. A crash here requires reconciliation.
             db.execute("INSERT INTO direct_attempts VALUES(?,?,NULL)", (confirmation, key))
+            # Do not send a delayed "No task dispatched" after local approval.
+            db.execute("""UPDATE replies SET state='superseded'
+                WHERE state='pending' AND request IN (
+                  SELECT i.request FROM inbox i JOIN preview_events e USING(binding,event)
+                  JOIN previews p ON p.id=e.preview
+                  WHERE i.binding=? AND e.kind='confirm' AND p.confirmation=?)""",
+                       (binding, confirmation))
     if fresh:
         queue.enqueue(key=key, target=current, body=body, output=output)
     return reconcile(db, peer, binding, current, confirmation, queue=queue)

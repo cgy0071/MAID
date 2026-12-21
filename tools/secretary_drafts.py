@@ -116,11 +116,20 @@ def record_event(db, peer, target, event, *, current, now, body=None, output=Non
 
 def pending(db, peer, binding, current, now, *, request=None):
     """Filter by trusted window identity, including after a worker restart."""
+    return _pending(db, peer, binding, now, current=tuple(current), request=request)
+
+
+def candidates(db, peer, binding, now):
+    """The worker must resolve each candidate before claim checks it again."""
+    return _pending(db, peer, binding, now).fetchall()
+
+
+def _pending(db, peer, binding, now, *, current=None, request=None):
     check_peer(peer)
     if type(now) is not int or now < 0:
         raise ValueError("Invalid local clock")
     return db.execute("""
-        SELECT i.request
+        SELECT i.request,t.project,t.window,t.role,t.generation
         FROM inbox i JOIN replies r USING(request)
         JOIN preview_events e USING(binding,event)
         JOIN previews p ON p.id=e.preview
@@ -128,12 +137,13 @@ def pending(db, peer, binding, current, now, *, request=None):
         JOIN bindings b ON b.binding=i.binding
         WHERE t.active=1 AND b.active=1 AND b.binding=? AND b.channel=?
           AND b.account=? AND b.sender=? AND b.chat=?
-          AND (t.project,t.window,t.role,t.generation)=(?,?,?,?)
+          AND (? OR (t.project,t.window,t.role,t.generation)=(?,?,?,?))
           AND r.state='pending' AND r.retry_at<=? AND (? IS NULL OR i.request=?)
           AND ((e.kind='draft' AND p.confirmation IS NULL AND p.expires>?)
                OR (e.kind='confirm' AND p.confirmation IS NOT NULL))
         ORDER BY i.rowid""", (binding, peer.channel, peer.account, peer.sender, peer.chat,
-                              *current, now, request, request, now))
+                              current is None, *(current if current is not None else (None,) * 4),
+                              now, request, request, now))
 
 
 def claim(db, peer, binding, request, current, now, context_request):

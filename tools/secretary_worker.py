@@ -5,6 +5,7 @@ from collections import Counter
 
 import secretary_channel as channel
 import secretary_dispatch as dispatch
+import secretary_drafts as drafts
 
 
 def tick(db, chat, *, queue, resolve, submit, now):
@@ -60,13 +61,38 @@ def tick(db, chat, *, queue, resolve, submit, now):
     return dict(counts)
 
 
+def reply_pending(db, chat, *, resolve, submit, now):
+    """Drain authorized private queries and draft replies without a dispatch handle."""
+    counts = Counter()
+    queries = chat.pending(db, now)
+    previews = drafts.candidates(db, chat.peer, chat.binding, now)
+    for request, *identity in [(q,) for q in queries] + previews:
+        try:
+            current = None
+            if identity:
+                current = resolve(*identity[:2])
+                if current != tuple(identity):
+                    counts["identity_changed"] += 1
+                    continue
+            outcome = chat.deliver(db, request, submit, now=now, current=current)
+            counts[outcome or "waiting"] += 1
+        except PermissionError:
+            counts["denied"] += 1
+        except (ValueError, sqlite3.IntegrityError):
+            counts["unverified"] += 1
+        except OSError:
+            counts["unknown"] += 1
+    return counts
+
+
 def serve(db, chat, *, queue, resolve, submit, stop, clock=time.time):
     """One local binding per loop. The caller owns the connection and stop event."""
     totals = Counter()
     delay = 1
     while not stop.is_set():
         try:
-            counts = tick(db, chat, queue=queue, resolve=resolve, submit=submit, now=int(clock()))
+            counts = Counter(tick(db, chat, queue=queue, resolve=resolve, submit=submit, now=int(clock())))
+            counts.update(reply_pending(db, chat, resolve=resolve, submit=submit, now=int(clock())))
         except sqlite3.OperationalError as exc:
             # Retry the scan only after transaction cleanup. Never reset a claimed
             # reply: submission may have succeeded before the ledger was locked.

@@ -424,6 +424,55 @@ class Contract(unittest.TestCase):
         peer = replace(self.peer, channel=channel, chat="owner")
         return WorkChat(peer, sc.bind(self.db, peer, {"p": ["w1"]}, queries={"p": ["status", "tasks"]}))
 
+    def test_worker_replies_without_dispatching(self):
+        class Once:
+            def is_set(self):
+                return False
+
+            def wait(self, delay):
+                return True
+
+        drafts.initialize(self.db)
+        dispatch.initialize(self.db)
+        doc = self.path.parent / "result.md"
+        doc.write_bytes(b"private")
+        self.snapshot["windows"][0]["progress"]["recent_incoming"] = [dict(mode="awo", status="done")]
+        for platform in ("qq", "weixin"):
+            peer = replace(self.peer, channel=platform, chat="owner")
+            binding = sc.bind(self.db, peer, {"p": ["w1"]}, queries={"p": ["status", "tasks"]},
+                              catalogs={"p": (doc.parent, [doc.name])})
+            chat = WorkChat(peer, binding)
+            current = ("p", "w1", "draw", "original")
+            target = drafts.allow_local(self.db, binding, *current)
+            sent = []
+
+            def event(n, text):
+                if platform == "qq":
+                    return dict(scope="c2c", senderId="owner", peerId="owner", messageId=n, text=text)
+                return dict(message_type=1, from_user_id="owner", message_id=n, context_token=str(n),
+                            item_list=[dict(type=1, text_item=dict(text=text))])
+
+            def poll(identity=current):
+                return serve(self.db, chat, queue=object(), resolve=lambda *a: identity,
+                             submit=lambda p: sent.append(p) or "accepted", stop=Once(), clock=lambda: 10)
+
+            for n, command in enumerate(("status p", "tasks p", "files p"), 1):
+                chat.ingest(self.db, event(n, command), self.snapshot)
+                self.assertEqual(poll(), {"accepted": 1})
+            self.assertIn("done=1", str(sent[1]))
+            self.assertIn("result.md", str(sent[2]))
+            self.assertNotIn("private", str(sent))
+            args = dict(target=target, current=current, now=5)
+            draft = chat.preview(self.db, event(4, "draft\nnew.svg\n10 ms"), **args)
+            self.assertEqual(poll((*current[:3], "different")), {"identity_changed": 1})
+            self.assertEqual(poll(), {"accepted": 1})
+            chat.preview(self.db, event(5, "confirm " + draft["preview"]), **args)
+            self.assertEqual(poll(), {"accepted": 1})
+            self.assertIn("No task dispatched", str(sent[-1]))
+            self.assertEqual(poll(), {})
+            self.assertEqual(len(sent), 5)
+            self.assertEqual(self.db.execute("SELECT count(*) FROM direct_attempts").fetchone(), (0,))
+
     def test_private_task_previews_use_platform_event_identity(self):
         drafts.initialize(self.db)
         for channel in ("qq", "weixin"):
