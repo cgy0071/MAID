@@ -31,6 +31,7 @@ macro_rules! issues {
 }
 
 issues! {
+    GrokSignIn => ("grok_sign_in", Reset, "Finish Grok sign-in in the target window, then check Receiving."),
     Trust => ("project_trust", Reset, "Review project trust in the target window, then allow the task."),
     Update => ("update_available", Reset, "Choose Skip in the Codex update menu, then allow the task."),
     Occupied => ("codex_occupied", Reset, crate::occupied::GUIDE),
@@ -176,7 +177,7 @@ adapters! {
     ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, launch=ClaudeConfig, blocker=claude::blocker),
     ("agy", None, Some(Resume::Id("--conversation")), false, Managed, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity),
     ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, launch=DshPatch, blocker=dsh::blocker),
-    ("grok", None, Some(Resume::Id("--resume")), false, Managed, activity=grok::activity),
+    ("grok", None, Some(Resume::Id("--resume")), false, Managed, blocker=grok::blocker, activity=grok::activity),
     ("opencode", None, None, false, None),
     ("pi", None, Some(Resume::PiLog("--session")), false, ManualResume, launch=PiExtension, blocker=pi::blocker),
     ("gemini", Some("@google/gemini-cli"), None, false, None),

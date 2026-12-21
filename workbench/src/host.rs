@@ -519,6 +519,18 @@ pub(crate) fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
 }
 
 #[test]
+fn grok_sign_in_stops_delivery_only_while_visible() {
+    let mut p=vt100::Parser::new(20,120,0);
+    p.process("Approve in your browser to finish signing in.\r\nShow full URL\r\nWaiting for approval…\r\nctrl+q  quit".as_bytes());
+    assert_eq!(activity_label("grok",p.screen()),"Needs input");
+    assert_eq!(grant_blocker("grok",p.screen()),Some("grok_sign_in"));
+    assert!(client_blocks_submission("grok",p.screen()));
+    p.process("\r\n┌────┐\r\n│ >  │\r\n└────┘\r\nShift+Tab:mode │ Ctrl+x:shortcuts".as_bytes());
+    assert_eq!(activity_label("grok",p.screen()),"Idle");
+    assert!(!client_blocks_submission("grok",p.screen()));
+}
+
+#[test]
 fn grok_footer_distinguishes_activity_from_history_and_drafts() {
     let status = |input: &str, keys: &str| {
         let mut p = vt100::Parser::new(12, 90, 0);

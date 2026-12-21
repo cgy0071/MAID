@@ -584,7 +584,13 @@ mod tests {
             let w=writer.resume(project,&key,30,120)?;
             let wait_idle=|h:&Host|->Result<()> {
                 for _ in 0..100 {
-                    if grok_prompt(&h.snapshot(&w.id,0)?,false){return Ok(())}
+                    let shot=h.snapshot(&w.id,0)?;
+                    if grok_prompt(&shot,false){return Ok(())}
+                    let mut parser=vt100::Parser::new(shot.rows,shot.cols,0);
+                    parser.process(&shot.data);
+                    if activity_label("grok",parser.screen())=="Needs input" {
+                        anyhow::bail!("Grok requires user input. Check sign-in in the isolated test profile.");
+                    }
                     sleep(Duration::from_millis(150));
                 }
                 anyhow::bail!("Grok prompt unavailable")

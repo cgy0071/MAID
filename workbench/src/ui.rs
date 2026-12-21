@@ -1118,6 +1118,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                         format!("No receipt: AGY eligibility check failed. Open {dst} and check its connection or sign-in before retrying.")
                     }
                 },
+                Some("queued"|"sent") if t["target_hint"]=="grok_sign_in"=>format!("Open {}: finish Grok sign-in, then check Receiving.",destination(a,t["to"].as_str().unwrap_or(""))),
                 Some("queued") if t["target_hint"]=="project_trust"=>{
                     let dst=destination(a,t["to"].as_str().unwrap_or(""));
                     format!("Queued: resolve project trust in {dst}, then check Receiving.")

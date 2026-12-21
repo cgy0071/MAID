@@ -1,3 +1,15 @@
+pub(super) fn blocker(rows: &[String]) -> Option<super::DeliveryIssue> {
+    let mut tail = rows.iter().rev().map(|s| s.trim()).filter(|s| !s.is_empty());
+    if !tail.next()?.split_whitespace().eq(["ctrl+q", "quit"]) {
+        return None;
+    }
+    if !matches!(tail.next()?, "Waiting for approval…" | "Waiting for approval...") {
+        return None;
+    }
+    tail.take(8).any(|line| line == "Approve in your browser to finish signing in.")
+        .then_some(super::DeliveryIssue::GrokSignIn)
+}
+
 // Only the current footer can establish readiness. Ignore older shortcut text.
 pub(super) fn activity(rows: &[String]) -> Option<&'static str> {
     let mut tail = rows.iter().rev().map(|s| s.trim()).filter(|s| !s.is_empty());
