@@ -294,6 +294,10 @@ awo_codex_continuous_contract 的三轮首次回执均由真实 Codex CLI 调用
 - rc.20 与 0.12.0 试包各通过 Rust 默认测试 298 项，默认跳过 35 项；各通过解包冒烟 5 项。从 rc.19 分别升级，均恢复 2 个 Codex 绑定，无额外窗口。隔离渠道切换、损坏包拒绝、自定义索引保留、预览版阅读器分屏模拟退出与鼠标恢复通过。
 - 本地试包 SHA-256：rc.20 为 `72da6f412b06a79f58702dbe18783daf8e5efd83d33adc15be80ad11186c1612`；0.12.0 为 `96143860d1e7d7dfbbd41830bd0e335ee04f1121cd39763f33419c08d4fbe4dc`。未发布。
 
+## 2026-12-22 开发分支：通知声音筛选
+
+live_preferences_filter_before_priority 覆盖同时审批与结束、单独静音、全局静音及恢复。Rust 默认 303 通过、41 默认忽略；另跑 secretary_channel_snapshot_contract 与 codex_approval_notification_offline 均通过。cue-policy-1222 内部 ZIP SHA-256 568ec41cc961e37f474196675dc50a336a3170d10e97e3fad18e48c59692bbc1，解包冒烟与三轮分屏恢复通过。声音验证使用事件回调，未验证扬声器听感。
+
 ## 2026-12-22 开发分支：阅读器定位
 
 preview_tracks_source_after_equations_and_resize 通过模拟终端检查中文长段落、多行公式后同一目标行在源码与预览间切换、宽度 9–40 列重排时仍可见。公式块定位到起始行，长行内按相对进度近似恢复，不保证同一字符。未闭合公式按原始行分别索引。默认 Rust 302 通过、41 忽略。reader-anchor-1222 开发试包通过 Windows 解包冒烟、分屏实时刷新、Ctrl+C 和鼠标新建三轮。实机远程阅读位置未复核。
@@ -334,6 +338,8 @@ Python 3.12.4，快照 SHA-256 333f6dc7aff4981be0f70e4b332adafb1f5748dfd2374c230
 验收时用两个前端连接同一隔离宿主。首次空闲无声，Working 后稳定 Idle 只响一次；重复刷新审批框只响一次，继续工作后再次审批应再响。登录错误、退出、恢复 Shell 不触发完成音。静音期间触发事件，取消静音后不补播。
 
 宿主默认在工作转为稳定空闲时播放系统信息音，明确需要审批时播放警告音。依据客户端画面判断，停止工作不代表任务验收成功。多个前端共享提醒。在项目索引旁的 native-workbench-state/host-*/ 下对应宿主目录创建空文件 mute-sounds 即可静音，移除后恢复，无需重启。
+
+只想听审批提示时，在同一目录创建空文件 `mute-sounds.finished`；只想听工作结束提示时，创建 `mute-sounds.approval`。全局静音优先。多个窗口同时触发时，未静音的审批优先。静音不影响秘书的提醒记录，取消静音后不会补响。
 
 ## 2026-12-22 · rc.20 Windows 隔离复核（300314c）
 

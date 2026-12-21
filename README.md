@@ -260,3 +260,5 @@ Report the check results and the next command, then wait for my decision.
 ## Windows sounds
 
 The host plays the system information sound when work settles to idle and the warning sound for an approval prompt. These reflect visible client activity, not verified success. All frontends share alerts. To mute, create an empty mute-sounds file in the matching native-workbench-state/host-* folder beside the project index. Remove it to unmute without restarting.
+
+For approval sounds only, create an empty `mute-sounds.finished` file in the same folder. For completion sounds only, use `mute-sounds.approval`. Global mute overrides both. Simultaneous alerts play at most one sound, prioritizing unmuted approvals. Muting preserves the secretary’s alert history and unmuting never replays it.

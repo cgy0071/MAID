@@ -2,7 +2,7 @@ use super::{activity_label, Entry};
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy, PartialOrd, Ord, serde::Serialize)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Cue { Finished, Approval }
 
