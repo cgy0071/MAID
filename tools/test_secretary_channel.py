@@ -148,6 +148,11 @@ class DraftContract(unittest.TestCase):
                              {"identity_changed": 1})
             self.assertEqual(queue.reads, [queue.keys[0], queue.keys[2]])
             self.assertEqual(dispatch.pending_receipts(db, owner, binding, current), [cid])
+            drafts.revoke_local(db, binding, target)
+            self.assertEqual(tick(db, chats[2], resolve=self.fail, **args), {})
+            self.assertEqual(queue.reads, [queue.keys[0], queue.keys[2]])
+            with self.assertRaises(PermissionError):
+                chats[2].deliver_receipt(db, cid, self.fail, current=current, now=4)
 
     def test_receipt_outbound_retry_and_interrupted_worker(self):
         class Queue:
@@ -256,6 +261,11 @@ class DraftContract(unittest.TestCase):
                 queue.row.update(seq=5)
                 with self.assertRaises(ValueError):
                     dispatch.reconcile(db, *args, queue=queue)
+                for stale in ("queued", "sent", "failed", "cancelled"):
+                    queue.row = dict(key=queue.row["key"], target=current, delivery="delivery", status=stale)
+                    with self.assertRaises(ValueError):
+                        dispatch.reconcile(db, *args, queue=queue)
+                self.assertEqual(db.execute("SELECT count(*) FROM terminal_attempts").fetchone(), (0,))
             with closing(sc.open_store(path)) as db:
                 self.assertEqual(dispatch.pending_receipts(db, *args[:3]), [args[-1]])
                 self.assertEqual(dispatch.pending_receipts(db, peer, binding,
@@ -316,6 +326,24 @@ class DraftContract(unittest.TestCase):
                 states = dispatch.sweep_revoked(db, queue=queue)
                 self.assertEqual(states[keys[1]], "unverified")
                 self.assertEqual(len(queue.calls), 2)
+                # Another worker settles the same key while this lookup is in flight.
+                queue.rows[keys[1]]["delivery"] = "1"
+
+                def delayed_lookup(key):
+                    if key == keys[1]:
+                        stale = queue.rows[key].copy()
+                        queue.rows[key]["status"] = "cancelled"
+                        with closing(sc.open_store(path)) as other:
+                            dispatch.cancellation_intent(other, key, queue=queue)
+                        return stale
+                    return queue.lookup(key)
+
+                class SlowQueue:
+                    lookup = staticmethod(delayed_lookup)
+                    cancel_queued = self.fail
+
+                self.assertEqual(dispatch.sweep_revoked(db, queue=SlowQueue())[keys[1]], "unverified")
+                self.assertNotIn(keys[1], dispatch.revoked_keys(db))
 
     def test_lost_dispatch_ack_only_reconciles_after_restart(self):
         class Queue:

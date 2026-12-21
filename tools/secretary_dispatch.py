@@ -74,6 +74,7 @@ def reconcile(db, peer, binding, current, confirmation, *, queue):
         if status is None:
             return dict(key=key, delivery=delivery, status="unknown")
         identifier = _validate(status, key, current, delivery)
+        _check_outcome(db, identifier, status["status"])
         db.execute("UPDATE direct_attempts SET delivery=? WHERE confirmation=?",
                    (identifier, confirmation))
         result = dict(key=key, delivery=identifier, status=status["status"])
@@ -94,6 +95,15 @@ def reconcile(db, peer, binding, current, confirmation, *, queue):
         if status["status"] in ("cancelled", "failed"):
             _settle(db, identifier, status["status"])
         return result
+
+
+def _check_outcome(db, delivery, observed):
+    """Under the ledger write lock, reject stale snapshots after a terminal observation."""
+    outcomes = db.execute("""
+        SELECT outcome FROM terminal_attempts WHERE delivery=?
+        UNION ALL SELECT 'done' FROM receipt_events WHERE delivery=?""", (delivery, delivery))
+    if any(outcome != observed for (outcome,) in outcomes):
+        raise ValueError("Conflicting terminal delivery state")
 
 
 def _settle(db, delivery, outcome):
@@ -170,6 +180,7 @@ def revoked_keys(db, *, binding=None):
         JOIN bindings b USING(binding)
         WHERE (b.active=0 OR t.active=0)
           AND NOT EXISTS (SELECT 1 FROM terminal_attempts z WHERE z.delivery=a.delivery)
+          AND NOT EXISTS (SELECT 1 FROM receipt_events r WHERE r.delivery=a.delivery)
           AND (? IS NULL OR b.binding=?)""", (binding, binding))]
 
 
@@ -189,6 +200,8 @@ def cancellation_intent(db, key, *, queue):
     # A lost acknowledgement may make this the first verified host observation.
     # Pin it before cancellation, including when the cancellation reply is lost.
     with db:
+        db.execute("BEGIN IMMEDIATE")
+        _check_outcome(db, identifier, status["status"])
         changed = db.execute("""UPDATE direct_attempts SET delivery=?
             WHERE dispatch_key=? AND (delivery IS NULL OR delivery=?)""",
             (identifier, key, identifier)).rowcount
