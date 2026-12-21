@@ -72,7 +72,7 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 ## 2026-12-22 · rc.20 Windows 隔离复核
 
-- ZIP SHA-256：`cca2f0cf4ea63966525d0b025afe00c5c93e60c60d761c31b12e6a8b9311e975`。解包冒烟 5 项通过；rc.19 → rc.20 两个 Codex 窗口恢复，绑定 2/2，无额外窗口。
+- ZIP SHA-256：`eba672c33e06aaebba41fc53de66cc43cc63aad57b370ee50f5159695cbe6e02`。解包冒烟 5 项通过；rc.19 → rc.20 两个 Codex 窗口恢复，绑定 2/2，无额外窗口。
 - 源码专项：真实 Codex + 本地模拟服务，新建与恢复会话迁移、打断后重启原对话均通过。真实 Pi 离线验证退出回 Shell、拒绝错误 ID、按原 ID 恢复、/new 未保存时拒绝继承旧 ID。首次身份测试失败：宿主测试进程未使用子进程的临时历史目录；隔离修正后两项通过。
 - 复现 Pi：将 MAID_PI_TEST_ROOT 设为系统临时目录下尚不存在的绝对路径（每次换新），在仓库根目录运行 `cargo test --locked --manifest-path workbench/Cargo.toml live_pi_ -- --ignored --test-threads=1`。
 - 64×24 模拟终端三秒差分输出：空闲 0、常规活动 21196、低流量 3441 字节。未测 UU 真机网络流量。提示音实际听感、已登录 Grok 迁移仍待验证。
@@ -85,3 +85,7 @@ AWO ee68122，D:/anaconda/python.exe 3.12.4，独立临时目录。设置 AWO_RO
 `cargo test --locked --manifest-path workbench/Cargo.toml host::bridge::tests::awo_ -- --ignored --nocapture`，5/5 通过。
 
 除常规两轮、图与 caption、调度器和已确认入队后重启外，另在宿主写入队列但尚未向调度进程返回确认时终止该进程。重启后只查原键，投递 ID 和任务 ID 不变，未再次调用 queue_checked，caption 仍等待。重新打开宿主账本后旧控制方被拒，唯一任务未开始投递，失败原因为 binding_changed。使用真实 AWO 调度进程、测试宿主和模拟终端，未验证真实客户端长时间无人值守。
+
+### 2026-12-22 · 正式版隔离试构建（未发布）
+
+从 fa9ed1d 导出源文件，包含本次 build.rs 宿主子目录指纹修复，仅在隔离副本中将 Cargo.toml 和 Cargo.lock 的版本改为 0.12.0。只改 ui.rs 时宿主指纹不变；只改 host/sounds.rs 时指纹变化。试包 SHA-256：`a86be6a5586393fb99ff5c71e0b538a59ed681dd3c0077e0b8e65875ddd974fc`。不含预览或演示启动器，包含项目文件技能。Rust 289 通过、28 默认跳过，解包冒烟 5/5，rc.19 至试包的真实 Codex 离线升级核对 2 个绑定、0 个额外窗口。正式发版时须按最终提交重新构建及校验。
