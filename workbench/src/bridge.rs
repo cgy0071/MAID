@@ -173,19 +173,32 @@ fn role(state:&str,e:&Entry)->Result<String>{
 }
 
 fn blocker(db:&Connection,e:&Entry,message:bool)->Result<&'static str>{
-    if !e.session.alive(){return Ok("exited")}
-    if !supported(e){return Ok("unsupported_client")}
-    if e.quit.in_progress(){return Ok("upgrading")}
-    if e.writer.is_some(){return Ok("input_held")}
-    if e.delivery.is_some() || e.session.submitting(){return Ok("submitting")}
-    if !message && db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=? AND status='sent' AND mode='awo')",[&e.info.id],|r|r.get::<_,bool>(0))?{return Ok("awaiting_receipt")}
+    if let Some(reason)=window_blocker(db,e,message,e.session.alive())?{return Ok(reason)}
+    let parser=e.session.parser.try_lock().ok();
+    let screen=parser.as_ref().map(|p|p.screen());
+    let info=info_from_screen(e,screen);
+    blocker_from_screen(e,message,&info,screen)
+}
+
+fn window_blocker(db:&Connection,e:&Entry,message:bool,alive:bool)->Result<Option<&'static str>>{
+    if !alive{return Ok(Some("exited"))}
+    if !supported(e){return Ok(Some("unsupported_client"))}
+    if e.quit.in_progress(){return Ok(Some("upgrading"))}
+    if e.writer.is_some(){return Ok(Some("input_held"))}
+    if e.delivery.is_some() || e.session.submitting(){return Ok(Some("submitting"))}
+    if !message && db.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=? AND status='sent' AND mode='awo')",[&e.info.id],|r|r.get::<_,bool>(0))?{return Ok(Some("awaiting_receipt"))}
+    Ok(None)
+}
+
+fn blocker_from_screen(e:&Entry,message:bool,info:&Info,screen:Option<&vt100::Screen>)->Result<&'static str>{
+    if !info.alive{return Ok("exited")}
     if e.info.policy==Policy::Disabled{return Ok("disabled")}
-    if !(message && e.info.policy.automatic(&e.info.kind)) && getinfo(e).receive_left==0{return Ok("awaiting_grant")}
-    let Ok(parser)=e.session.parser.try_lock() else{return Ok("refreshing_screen")};
-    if let Some(reason)=target_hint(&e.info.kind,parser.screen()){return Ok(reason)}
+    if !(message && e.info.policy.automatic(&e.info.kind)) && info.receive_left==0{return Ok("awaiting_grant")}
+    let Some(screen)=screen else{return Ok("refreshing_screen")};
+    if let Some(reason)=target_hint(&e.info.kind,screen){return Ok(reason)}
     if !e.session.manual_input_observed(){return Ok("waiting_for_input_echo")}
-    if !empty_dispatch_prompt(&e.info.kind,parser.screen()){
-        return Ok(if activity_label(&e.info.kind,parser.screen())=="Working"{"busy"}else{"waiting_for_prompt"})
+    if !empty_dispatch_prompt(&e.info.kind,screen){
+        return Ok(if info.activity=="Working"{"busy"}else{"waiting_for_prompt"})
     }
     Ok("")
 }
@@ -474,7 +487,16 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
             let mut windows=Vec::new();
             let details=q["progress"]==true;
             for entry in h.entries.values(){
-                let info=getinfo(entry);
+                // Activity and the screen blocker must describe the same PTY frame.
+                let (info,message_blocker)={
+                    let parser=entry.session.parser.try_lock().ok();
+                    let screen=parser.as_ref().map(|p|p.screen());
+                    let info=info_from_screen(entry,screen);
+                    let reason=if !details {""} else if let Some(reason)=window_blocker(db,entry,true,info.alive)? {
+                        reason
+                    } else {blocker_from_screen(entry,true,&info,screen)?};
+                    (info,reason)
+                };
                 let (queued,sent):(i64,i64)=db.query_row(
                     "SELECT count(CASE WHEN status='queued' THEN 1 END),count(CASE WHEN status='sent' THEN 1 END) FROM tasks WHERE to_window=?1",
                     [&info.id],|row|Ok((row.get(0)?,row.get(1)?)))?;
@@ -487,7 +509,7 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
                     let mut stmt=db.prepare_cached("SELECT task_id,status,failure_reason,mode FROM tasks WHERE to_window=? ORDER BY rowid DESC LIMIT 5")?;
                     let recent=stmt.query_map([&info.id],|r|Ok(json!({"id":r.get::<_,String>(0)?,"status":r.get::<_,String>(1)?,"reason":r.get::<_,String>(2)?,"mode":r.get::<_,String>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
                     row["progress"]=json!({"window":info.id,"task":task,"handoff":handoff,"recent_incoming":recent,
-                        "recent_alerts":h.notifications.recent(entry),"message_blocker":blocker(db,entry,true)?});
+                        "recent_alerts":h.notifications.recent(entry),"message_blocker":message_blocker});
                 }
                 windows.push(row);
             }

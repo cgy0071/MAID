@@ -47,6 +47,27 @@
         h.op(1,envelope)
     }
     #[test]
+    fn secretary_progress_uses_one_screen_frame()->Result<()> {
+        let (mut h,agy,codex)=fixture("screen-frame")?;
+        h.entries.get_mut(codex["session_id"].as_str().unwrap()).unwrap().info.secretary=true;
+        let id=agy["session_id"].as_str().unwrap();
+        let entry=h.entries.get_mut(id).unwrap();
+        entry.info.policy=Policy::Automatic;
+        let parser=entry.session.parser.clone();
+        let mut frame=parser.lock().unwrap();
+        frame.process(b"\x1b[2J\x1b[HWelcome to Antigravity CLI!\r\nChoose your color scheme:\r\nterminal");
+        let mut check=|activity:&str,reason:&str|->Result<()>{
+            let status=call(&mut h,&codex,json!({"op":"workspace_status","progress":true}))?;
+            let row=status["windows"].as_array().unwrap().iter().find(|w|w["progress"]["window"]==id).unwrap();
+            assert_eq!(row["activity"],activity);
+            assert_eq!(row["progress"]["message_blocker"],reason);
+            Ok(())
+        };
+        check("Unknown","refreshing_screen")?;
+        drop(frame);
+        check("Needs input","agy_theme_setup")
+    }
+    #[test]
     #[ignore = "requires AWO_ROOT and AWO_PYTHON"]
     fn awo_two_round_contract() -> Result<()> {
         run_awo_contract(false,None)

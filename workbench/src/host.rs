@@ -383,10 +383,14 @@ fn read_frame(f:&mut impl Read)->Result<Value>{let mut n=[0;4];f.read_exact(&mut
 fn send(f:&mut impl Write,v:&Value)->Result<()>{let b=serde_json::to_vec(v)?;ensure!(b.len()<=MAX,"Frame too large");f.write_all(&(b.len() as u32).to_le_bytes())?;f.write_all(&b)?;Ok(())}
 fn dims(v:&Value)->Result<(u16,u16)>{let r=v["rows"].as_u64().unwrap_or(0);let c=v["cols"].as_u64().unwrap_or(0);ensure!((1..=200).contains(&r)&&(1..=500).contains(&c),"Unsupported terminal dimensions");Ok((r as u16,c as u16))}
 fn getinfo(e:&Entry)->Info{
+    let parser=e.session.parser.try_lock().ok();
+    info_from_screen(e,parser.as_ref().map(|p|p.screen()))
+}
+fn info_from_screen(e:&Entry,screen:Option<&vt100::Screen>)->Info{
     let alive=e.session.alive();
     let receive_left=e.grant.as_ref().filter(|g|alive && g.explicit).map_or(0,|g|g.left(Instant::now()));
     let activity=if !alive {"Exited"} else if e.info.kind.starts_with("recovery-") {"Shell"} else {
-        e.session.parser.try_lock().ok().map_or("Unknown",|p| activity_label(&e.info.kind,p.screen()))
+        screen.map_or("Unknown",|s| activity_label(&e.info.kind,s))
     }.to_owned();
     Info{alive,receive_left,activity,starts_new:!alive && e.history.is_none() && e.info.kind!="shell",..e.info.clone()}
 }
