@@ -144,14 +144,14 @@ def claim_outbound(db, peer, binding, current, confirmation, *, now, context_req
             return dict(event=event[0], replyId=row[0], attempt=row[1], text=row[2])
 
 
-def revoked_keys(db):
+def revoked_keys(db, *, binding=None):
     """Local recovery scan. A lost enqueue response may leave delivery unset."""
     return [row[0] for row in db.execute("""
         SELECT a.dispatch_key FROM direct_attempts a
         JOIN previews p USING(confirmation)
         JOIN draft_targets t ON p.target=t.id
         JOIN bindings b USING(binding)
-        WHERE b.active=0 OR t.active=0""")]
+        WHERE (b.active=0 OR t.active=0) AND (? IS NULL OR b.binding=?)""", (binding, binding))]
 
 
 def cancellation_intent(db, key, *, queue):
@@ -180,10 +180,10 @@ def cancellation_intent(db, key, *, queue):
     return dict(status="cancel_requested", task=identifier, window=row[1])
 
 
-def sweep_revoked(db, *, queue):
+def sweep_revoked(db, *, queue, binding=None):
     """One offline recovery pass. Only host lookup establishes the outcome."""
     results = {}
-    for key in revoked_keys(db):
+    for key in revoked_keys(db, binding=binding):
         try:
             intent = cancellation_intent(db, key, queue=queue)
             if intent["status"] == "cancel_requested":

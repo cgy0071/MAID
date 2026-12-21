@@ -16,9 +16,57 @@ from secretary_adapters import QQ, WorkChat
 
 import secretary_drafts as drafts
 import secretary_dispatch as dispatch
+from secretary_worker import tick
 
 
 class DraftContract(unittest.TestCase):
+    def test_worker_scopes_revocations_and_rechecks_live_identity(self):
+        current = ("p", "w", "draw", "original")
+        peer = sc.Peer("qq", "work", "owner", "owner", True)
+
+        class Queue:
+            def __init__(self):
+                self.keys = []
+                self.reads = []
+
+            def enqueue(self, **packet):
+                self.keys.append(packet["key"])
+                raise TimeoutError
+
+            def lookup(self, key):
+                self.reads.append(key)
+                return dict(key=key, delivery=key, target=current, seq=7, status="done",
+                            report={"summary": "internal"})
+
+        queue = Queue()
+        with closing(sc.open_store(":memory:")) as db:
+            drafts.initialize(db)
+            dispatch.initialize(db)
+            chats = []
+            for account in ("one", "two", "three"):
+                owner = replace(peer, account=account)
+                binding = sc.bind(db, owner, {"p": ["w"]}, queries={"p": ["tasks"]})
+                chats.append(WorkChat(owner, binding))
+                target = drafts.allow_local(db, binding, *current)
+                preview = drafts.record(db, owner, target, "1", current=current, now=0,
+                                        body="test", output="file")
+                cid = drafts.record(db, owner, target, "2", current=current, now=1,
+                                    confirm=preview["preview"])["confirmation"]
+                with self.assertRaises(TimeoutError):
+                    dispatch.approve_local(db, owner, binding, current, cid, now=2, queue=queue)
+                if account != "three":
+                    sc.revoke(db, binding)
+            args = dict(queue=queue, submit=self.fail, now=3)
+            with self.assertRaises(PermissionError):
+                tick(db, WorkChat(peer, binding), resolve=self.fail, **args)
+            self.assertEqual(tick(db, chats[0], resolve=self.fail, **args), {"revoked_done": 1})
+            self.assertEqual(queue.reads, queue.keys[:1])
+            identities = iter([current, (*current[:3], "other")])
+            self.assertEqual(tick(db, chats[2], resolve=lambda *a: next(identities), **args),
+                             {"identity_changed": 1})
+            self.assertEqual(queue.reads, [queue.keys[0], queue.keys[2]])
+            self.assertEqual(dispatch.pending_receipts(db, owner, binding, current), [cid])
+
     def test_receipt_outbound_retry_and_interrupted_worker(self):
         class Queue:
             def enqueue(self, **packet):

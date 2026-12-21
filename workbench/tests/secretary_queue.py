@@ -5,6 +5,8 @@ from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from secretary_adapters import WorkChat
+from secretary_worker import tick
 import secretary_channel as channel
 import secretary_dispatch as dispatch
 import secretary_drafts as drafts
@@ -57,14 +59,30 @@ with closing(channel.open_store(Path(data["store"]))) as db:
         binding, confirmation = db.execute(
             "SELECT binding,confirmation FROM draft_targets JOIN previews ON target=draft_targets.id"
         ).fetchone()
+        chat = WorkChat(peer, binding)
+        payloads = []
+
+        def process():
+            return tick(db, chat, queue=queue, resolve=lambda *args: current,
+                        submit=lambda payload: payloads.append(payload) or "accepted", now=601)
+
         if data["revoke"]:
             channel.revoke(db, binding)
-            key, = dispatch.revoked_keys(db)
-            state = dispatch.sweep_revoked(db, queue=queue)[key]
+            state, = process().keys()
             print(json.dumps(dict(status=state, **(queue.cancellation or {}))))
+            sys.exit(0)
+        if record["status"] == "done":
+            if data["claim"] and peer.channel == "weixin":
+                allowed, = db.execute("SELECT target FROM previews").fetchone()
+                chat.preview(db, dict(message_type=1, from_user_id="owner", message_id=3,
+                                      context_token="local", item_list=[dict(type=1, text_item=dict(
+                                          text="draft\nother.svg\nother"))]),
+                             target=allowed, current=current, now=601)
+            stats = process()
+            if "private" in json.dumps(payloads):
+                raise AssertionError("Report content leaked")
+            print(json.dumps(dict(stats=stats, notifications=len(payloads))))
             sys.exit(0)
         result = dispatch.approve_local(db, peer, binding, current, confirmation,
                                         now=601, queue=queue)
-        if data["claim"]:
-            result["notification"] = dispatch.claim_receipt(db, peer, binding, current, confirmation)
         print(json.dumps(result))

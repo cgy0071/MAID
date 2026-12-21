@@ -1388,7 +1388,7 @@ mod tests{
             assert_eq!(held["reason"],"input_held");
             if revoke {
                 let intent=run(held,false)?;
-                assert_eq!(intent["status"],"pending");
+                assert_eq!(intent["status"],"revoked_pending");
                 assert_eq!(intent["task"],first["id"]);
                 let cancel=json!({"op":"cancel-queued","id":intent["window"],"task":intent["task"]});
                 // Simulate a writer winning the race after the adapter read queued.
@@ -1401,7 +1401,7 @@ mod tests{
                 h.op(3,json!({"op":"release","id":dst}))?;
                 h.op(1,json!({"op":"receive-grant","id":dst,"count":1,"minutes":5}))?;
                 h.pump()?;
-                assert_eq!(run(call(&mut h,&a,lookup)?,false)?["status"],"cancelled");
+                assert_eq!(run(call(&mut h,&a,lookup)?,false)?["status"],"revoked_cancelled");
                 assert_eq!(getinfo(&h.entries[dst]).receive_left,1);
                 continue;
             }
@@ -1414,11 +1414,18 @@ mod tests{
                 let ack=call(&mut h,&b,report.clone())?;
                 assert_eq!(call(&mut h,&b,report)?,ack);
                 let done=call(&mut h,&a,lookup)?;
-                assert_eq!(run(done.clone(),false)?["receipt"],ack["seq"]);
-                let notice=run(done.clone(),true)?;
-                assert_eq!(notice["notification"]["status"],"receipt_received");
-                assert!(!notice.to_string().contains("private"));
-                assert!(run(done,true)?["notification"].is_null());
+                let initial=run(done.clone(),false)?;
+                if channel=="weixin" {
+                    assert_eq!(initial["stats"],json!({"waiting":1}));
+                    assert_eq!(initial["notifications"],0);
+                    let resumed=run(done.clone(),true)?;
+                    assert_eq!(resumed["stats"],json!({"accepted":1}));
+                    assert_eq!(resumed["notifications"],1);
+                }else{
+                    assert_eq!(initial["stats"],json!({"accepted":1}));
+                    assert_eq!(initial["notifications"],1);
+                }
+                assert_eq!(run(done,false)?,json!({"stats":{},"notifications":0}));
                 continue;
             }
             frame("gpt-b");
