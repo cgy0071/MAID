@@ -226,6 +226,21 @@
         let mut input = child.stdin.take().unwrap();
         for line in BufReader::new(child.stdout.take().unwrap()).lines() {
             let q: Value = serde_json::from_str(&line?)?;
+            if q["op"]=="fixture_secretary_snapshot" {
+                let request=json!({"op":"workspace_status","progress":true});
+                assert!(call(&mut h,&lead,request.clone()).is_err());
+                let dir=root.join("secretary");
+                std::fs::create_dir(&dir)?;
+                let row=h.op(1,json!({"op":"create","kind":"shell","cwd":dir,"rows":12,"cols":80}))?;
+                let id=field(&row,"id")?;
+                let e=h.entries.get_mut(id).unwrap();
+                e.info.kind="codex".into();
+                e.info.secretary=true;
+                let snapshot=call(&mut h,&json!({"session_id":id}),request)?;
+                writeln!(input,"{snapshot}")?;
+                input.flush()?;
+                continue
+            }
             if recovery && q["op"]=="fixture_restart" {
                 h.db=Some(reopen()?);
                 h.pump()?;

@@ -2,6 +2,8 @@
 
 ## 2026-12-22 私聊单独授权的审核轮次
 
+端到端复测：Rust 测试宿主拒绝普通 PaperLead 的 workspace_status 请求，再由独立模拟秘书窗口取得真实测试账本快照。原审核端核验两轮证据后，QQ 与微信离线适配器分别接收 reviews demo，检查待发送正文仅含 demo 和四项计数（待审 0、返工 1、验收 1、未知 0）。同一事件重放不重复提交。D:/anaconda/python.exe 3.12.4 配本地 AWO 工作树，host::bridge::tests::awo_ 9/9 通过（43.09 秒），包括真实 Codex 回环模型及调度器重启。私聊提交使用测试回调，未接入平台网络。
+
 QQ 和微信离线演示输入 `reviews demo`。正式接口格式为 `reviews PROJECT_ID`，授权与 tasks 分离。旧权限库升级不自动授权；撤权后拒绝发送排队摘要。只统计每个授权窗口最近五条入站记录中的已回复 AWO 轮次。同一轮去重，退回和后续验收分开计数，不代表整个计划已验收。
 
 审核端用 secretary_review.review_snapshot 将本地 (窗口, 投递) 到任务的映射与已验证证据匹配，结果留在进程内。私聊只收到 pending_review、repair、accepted、unknown 计数。无映射、投递或窗口不匹配时不推断结论。D:/anaconda/python.exe 3.12.4 与隔离 Python 3.10.11 各 35/35；Rust 隔离双轮和图注专项各通过，核对 repair=1 accepted=1 及跨轮错配拒绝。演示使用合成数据，未登录社交账号。
