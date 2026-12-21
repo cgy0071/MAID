@@ -776,6 +776,16 @@ mod tests {
 fn live_pi_identity_switch() -> Result<()> {
     let root=std::path::PathBuf::from(std::env::var("MAID_PI_TEST_ROOT")?);
     ensure!(root.is_absolute() && root.starts_with(std::env::temp_dir()) && !root.exists(),"Need fresh isolated root");
+    // discover_pi reads the host environment, not the child PTY overrides.
+    // Run the host side in a private process so sibling tests keep their roots.
+    if std::env::var_os("PI_CODING_AGENT_SESSION_DIR").as_deref() != Some(root.as_os_str()) {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "session::live_pi_identity_switch", "--ignored", "--nocapture"])
+            .env("PI_CODING_AGENT_SESSION_DIR", &root)
+            .status()?;
+        ensure!(status.success(), "Isolated Pi identity check failed");
+        return Ok(());
+    }
     std::fs::create_dir(&root)?;
     let dir=root.to_str().unwrap();
     let agent=root.join("agent");
