@@ -29,6 +29,7 @@ Windows 打包后执行 `python -B tools/verify_windows_package.py dist/MAID-<�
 - 2026-12-22 补测：上述双解释器渠道各 20/20，secretary_private_queue_contract 各 1/1。QQ、微信模拟撤权后按原键恢复丢失的入队回执，测试端在输入权释放前调用 cancel-queued，回查 cancelled 且额度保留。模拟 delivery_started=1 时撤回被拒；无结果、编号不符或已完成不生成撤回请求。这里只验证隔离端主动扫描和宿主条件撤销，未实现跨库原子撤权或在线监听。
 - 2026-12-22：离线 sweep_revoked 单轮恢复扫描，先持久化核实的投递编号，撤回响应丢失后回查原键。混合批次覆盖异常记录、待确认和已取消，重启后更换投递编号不得再撤回。Python 3.12.4 与 3.10.11 各 21/21，Rust secretary_private_queue_contract 各 1/1。由隔离测试驱动调用，未部署常驻监听。
 - 2026-12-22：离线回执按投递编号与宿主序号去重，done 单独出现不产生通知。重启后可列出未领取的确认号；重新检查 tasks 授权与目标实例，拒绝撤权、换实例和序号冲突。Python 3.12.4、3.10.11 各 22/22，Rust secretary_private_queue_contract 各 1/1。QQ、微信均模拟客户端已接收，调用 Rust report 两次，经不同 Python 进程核对只领取一次。通知仅含确认号、事件号和收到回执状态，不代表审核通过。未验证真实平台送达或领取后崩溃恢复。
+- 2026-12-22：WorkChat.deliver_receipt 将领取和发送记录放在同一事务。确定未提交才延迟重试；微信重启后等待新上下文，复用原通知编号。模拟 QQ 领取后进程退出，按渠道与工作账号恢复为 unknown，不自动重发。Windows Python 3.12.4、3.10.11 各 23/23，Rust secretary_private_queue_contract 配 3.12.4 通过。发送端为本机模拟，未联网。
 - tools/secretary_channel.py 是离线模块。可信适配器负责验证工作账号、私聊发送者及回复上下文，本机配置绑定与项目窗口白名单。`status PROJECT_ID` 分列在线数、排队数、已发送数及在线客户端活动。例如 `p: live=1/1 queued=1 sent=2 approval=1` 表示一个窗口在线并等待审批；sent 不代表正在执行或审核通过。只显示非零活动计数，未知文本归入 unknown，离线窗口不沿用退出前的活动。平台登录、真实收发、文件外发、任务派发均未启用。
 - `tasks PROJECT_ID` 从各授权窗口最近 5 条收到的记录中统计 legacy 和 AWO 任务。普通消息与提醒占用记录名额但不计入任务数，不能用此结果推断全部历史或审核通过数。仅返回状态计数，未知状态归入 other，不返回任务 ID、失败详情或正文。重复事件返回首次快照。QQ 和微信均用 Rust 测试宿主中的一条完成任务及一条提醒验证，完成数应为 1。
 

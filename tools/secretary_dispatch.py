@@ -84,7 +84,7 @@ def reconcile(db, peer, binding, current, confirmation, *, queue):
         return result
 
 
-def pending_receipts(db, peer, binding, current):
+def pending_receipts(db, peer, binding, current, *, now=0):
     """Recover unclaimed confirmations for this verified window after restart."""
     if current[1] not in authorize(db, peer, binding, current[0], "tasks"):
         raise PermissionError("Task updates not authorized")
@@ -92,9 +92,11 @@ def pending_receipts(db, peer, binding, current):
         SELECT a.confirmation FROM receipt_events r JOIN direct_attempts a USING(delivery)
         JOIN previews p USING(confirmation) JOIN draft_targets t ON t.id=p.target
         JOIN bindings b USING(binding) JOIN query_permissions q USING(binding,project)
-        WHERE r.claimed=0 AND b.active=1 AND t.active=1 AND b.binding=?
+        LEFT JOIN receipt_routes x ON x.confirmation=a.confirmation AND x.binding=b.binding
+        LEFT JOIN replies y ON y.reply=x.reply
+        WHERE (r.claimed=0 OR (y.state='pending' AND y.retry_at<=?)) AND b.active=1 AND t.active=1 AND b.binding=?
           AND t.project=? AND t.window=? AND t.role=? AND t.generation=?
-          AND q.action='tasks' ORDER BY r.rowid""", (binding, *current))]
+          AND q.action='tasks' ORDER BY r.rowid""", (now, binding, *current))]
 
 
 def claim_receipt(db, peer, binding, current, confirmation):
@@ -110,6 +112,36 @@ def claim_receipt(db, peer, binding, current, confirmation):
             return None
         db.execute("UPDATE receipt_events SET claimed=1 WHERE delivery=?", (delivery,))
         return dict(confirmation=confirmation, event=row[0], status="receipt_received")
+
+
+def claim_outbound(db, peer, binding, current, confirmation, *, now, context_request):
+    """Atomically route a receipt or claim a definitely unsubmitted retry."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        _, _, _, _, delivery = _verified(db, peer, binding, current, confirmation)
+        if current[1] not in authorize(db, peer, binding, current[0], "tasks"):
+            raise PermissionError("Task updates not authorized")
+        if peer.channel == "weixin" and not db.execute(
+                "SELECT 1 FROM context_heads WHERE binding=? AND request=?",
+                (binding, context_request)).fetchone():
+            return None
+        event = db.execute("""SELECT e.event FROM preview_events e JOIN previews p ON e.preview=p.id
+            WHERE e.binding=? AND p.confirmation=? AND e.kind='confirm' ORDER BY e.rowid LIMIT 1""",
+            (binding, confirmation)).fetchone()
+        if not event:
+            return None
+        if db.execute("UPDATE receipt_events SET claimed=1 WHERE delivery=? AND claimed=0",
+                      (delivery,)).rowcount:
+            reply = uuid4().hex
+            db.execute("INSERT INTO replies(reply,body) VALUES(?,?)",
+                       (reply, f"Task {confirmation}: receipt received. Review not verified."))
+            db.execute("INSERT INTO receipt_routes VALUES(?,?,?)", (reply, binding, confirmation))
+        row = db.execute("""UPDATE replies SET state='sending',attempt=attempt+1
+            WHERE reply=(SELECT reply FROM receipt_routes WHERE binding=? AND confirmation=?)
+              AND state='pending' AND retry_at<=? RETURNING reply,attempt,body""",
+            (binding, confirmation, now)).fetchone()
+        if row:
+            return dict(event=event[0], replyId=row[0], attempt=row[1], text=row[2])
 
 
 def revoked_keys(db):

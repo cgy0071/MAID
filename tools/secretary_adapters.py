@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 
 import secretary_channel as channel
 import secretary_drafts as drafts
+import secretary_dispatch as dispatch
 
 
 def event_id(value):
@@ -147,9 +148,20 @@ class WorkChat:
                                   context_valid=not codec.requires_context or context is not None)
         if not reply:
             return None
+        return self._submit(db, submit, target[0], reply, context, now)
+
+    def deliver_receipt(self, db, confirmation, submit, *, current, now):
+        context_request, context = self._preview_context or self._context or (None, None)
+        reply = dispatch.claim_outbound(db, self.peer, self.binding, current, confirmation,
+                                        now=now, context_request=context_request)
+        if reply:
+            return self._submit(db, submit, reply["event"], reply, context, now)
+
+    def _submit(self, db, submit, event, reply, context, now):
+        codec = _CODECS[self.peer.channel]
         result = "not_submitted"
         try:
-            payload = codec.encode(self.peer, target[0], reply, context)
+            payload = codec.encode(self.peer, event, reply, context)
             result = "uncertain"
             outcome = submit(payload)
             if outcome in ("accepted", "rejected", "not_submitted"):

@@ -19,6 +19,66 @@ import secretary_dispatch as dispatch
 
 
 class DraftContract(unittest.TestCase):
+    def test_receipt_outbound_retry_and_interrupted_worker(self):
+        class Queue:
+            def enqueue(self, **packet):
+                self.row = dict(key=packet["key"], target=packet["target"], delivery="id",
+                                status="done", seq=7, report={"summary": "private"})
+
+            def lookup(self, key):
+                return self.row
+
+        for channel in ("qq", "weixin"):
+            with self.subTest(channel=channel), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "worker.db"
+                peer = sc.Peer(channel, "work", "owner", "owner", True)
+                current = ("p", "w", "draw", "original")
+                with closing(sc.open_store(path)) as db:
+                    drafts.initialize(db)
+                    dispatch.initialize(db)
+                    binding = sc.bind(db, peer, {"p": ["w"]}, queries={"p": ["tasks"]})
+                    chat = WorkChat(peer, binding)
+                    target = drafts.allow_local(db, binding, *current)
+
+                    def receive(n, text):
+                        if channel == "qq":
+                            raw = dict(scope="c2c", senderId="owner", peerId="owner", messageId=n, text=text)
+                        else:
+                            raw = dict(message_type=1, from_user_id="owner", message_id=n,
+                                       context_token="local", item_list=[dict(type=1, text_item=dict(text=text))])
+                        return chat.preview(db, raw, target=target, current=current, now=n)
+
+                    preview = receive(1, "draft\nnew.svg\ndraw")
+                    confirm = "confirm " + preview["preview"]
+                    cid = receive(2, confirm)["confirmation"]
+                    dispatch.approve_local(db, peer, binding, current, cid, now=3, queue=Queue())
+                    payloads = []
+                    result = chat.deliver_receipt(db, cid, lambda p: payloads.append(p) or "not_submitted",
+                                                  current=current, now=4)
+                    self.assertEqual(result, "not_submitted")
+                    self.assertNotIn("private", str(payloads))
+                    self.assertEqual(dispatch.pending_receipts(db, peer, binding, current, now=5), [])
+                with closing(sc.open_store(path)) as db:
+                    chat = WorkChat(peer, binding)
+                    self.assertEqual(dispatch.pending_receipts(db, peer, binding, current, now=6), [cid])
+                    if channel == "weixin":
+                        self.assertIsNone(chat.deliver_receipt(db, cid, self.fail, current=current, now=6))
+                        receive(7, confirm)
+                        chat.deliver_receipt(db, cid, lambda p: payloads.append(p) or "accepted",
+                                             current=current, now=8)
+                        self.assertEqual(payloads[0], payloads[1])
+                    else:
+                        attempt = dispatch.claim_outbound(db, peer, binding, current, cid,
+                                                          now=8, context_request=None)
+                        self.assertEqual(attempt["attempt"], 2)
+                with closing(sc.open_store(path)) as db:
+                    self.assertEqual(sc.recover_after_worker_exit(db, channel=channel, account="other"), 0)
+                    self.assertEqual(sc.recover_after_worker_exit(db, channel=channel, account="work"),
+                                     int(channel == "qq"))
+                    state = db.execute("SELECT state FROM replies JOIN receipt_routes USING(reply)").fetchone()
+                    self.assertEqual(state[0], "unknown" if channel == "qq" else "accepted")
+                    self.assertIsNone(chat.deliver_receipt(db, cid, self.fail, current=current, now=30))
+
     def test_receipt_recovery_checks_sequence_and_current_permissions(self):
         current = ("p", "w", "draw", "instance")
         peer = sc.Peer("qq", "work", "owner", "private", True)

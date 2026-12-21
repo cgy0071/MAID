@@ -41,6 +41,9 @@ def open_store(path):
             reply TEXT PRIMARY KEY, request TEXT UNIQUE REFERENCES inbox(request), body TEXT NOT NULL,
             state TEXT NOT NULL DEFAULT 'pending', attempt INTEGER NOT NULL DEFAULT 0,
             retry_at INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS receipt_routes (
+            reply TEXT PRIMARY KEY REFERENCES replies,
+            binding TEXT NOT NULL REFERENCES bindings, confirmation TEXT UNIQUE NOT NULL);
         CREATE TABLE IF NOT EXISTS context_heads (
             binding TEXT PRIMARY KEY REFERENCES bindings,
             request TEXT NOT NULL REFERENCES inbox(request));
@@ -264,6 +267,8 @@ def recover_after_worker_exit(db, *, channel, account):
     with db:
         # Include revoked bindings: an in-flight submission can still be uncertain.
         return db.execute("""UPDATE replies SET state='unknown'
-            WHERE state='sending' AND request IN (
+            WHERE state='sending' AND (request IN (
                 SELECT i.request FROM inbox i JOIN bindings b USING(binding)
-                WHERE b.channel=? AND b.account=?)""", (channel, account)).rowcount
+                WHERE b.channel=? AND b.account=?) OR reply IN (
+                SELECT r.reply FROM receipt_routes r JOIN bindings b USING(binding)
+                WHERE b.channel=? AND b.account=?))""", (channel, account, channel, account)).rowcount
