@@ -290,3 +290,13 @@ Background host
   maid --diagnose             Check installed version and host status
   maid --upgrade-host --check Preview blockers without switching
   maid --upgrade-host         Switch a pending host and reopen saved chats";
+
+#[cfg(test)]
+fn test_run_id() -> &'static str {
+    // Windows can recycle a PID while a previous run's fixture is still on disk.
+    static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RUN.get_or_init(|| {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        format!("{}-{}", std::process::id(), stamp.as_nanos())
+    })
+}

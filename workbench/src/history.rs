@@ -1223,7 +1223,7 @@ mod tests {
         fn new() -> Result<Self> {
             static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let base = std::env::temp_dir().join(format!("maid history {} {n}", std::process::id()));
+            let base = std::env::temp_dir().join(format!("maid history {} {n}", crate::test_run_id()));
             fs::create_dir(&base)?;
             let roots = Roots { pi:base.join("pi"),dsh:base.join(".dsh"),home:base.clone(), grok:base.join("grok"), codex: base.join("codex"), claude: base.join("claude"), agy: base.join("antigravity-cli") };
             let project = base.join("app one");

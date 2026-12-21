@@ -2517,7 +2517,7 @@ mod tests {
  #[test]
  #[cfg(windows)]
  fn messages_bypass_receipts_but_not_locks_or_shell_permission()->Result<()>{
-    let dir=std::env::temp_dir().join(format!("maid-messages-{}",std::process::id()));
+    let dir=std::env::temp_dir().join(format!("maid-messages-{}",crate::test_run_id()));
     std::fs::create_dir(&dir)?;
     let db=rusqlite::Connection::open_in_memory()?;
     init_task_ledger(&db)?;
@@ -2569,7 +2569,7 @@ mod tests {
  #[cfg(windows)]
  #[test]
  fn receiving_limits_serialize_tasks_and_stop_without_draining() -> Result<()> {
-    let dir=std::env::temp_dir().join(format!("maid-receive-grant-{}",std::process::id()));
+    let dir=std::env::temp_dir().join(format!("maid-receive-grant-{}",crate::test_run_id()));
     std::fs::create_dir(&dir)?;
     let db=rusqlite::Connection::open_in_memory()?;
     init_task_ledger(&db)?;
@@ -2900,7 +2900,7 @@ mod tests {
  fn a_host_restart_does_not_retry_a_reserved_submission() -> Result<()> {
     struct Guard(std::process::Child);
     impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
-    let state=std::env::temp_dir().join(format!("maid-inflight-restart-{}",std::process::id()));
+    let state=std::env::temp_dir().join(format!("maid-inflight-restart-{}",crate::test_run_id()));
     std::fs::create_dir_all(&state)?;
     let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
     init_task_ledger(&db)?;
@@ -3027,7 +3027,7 @@ mod tests {
     struct Guard(std::process::Child);
     impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
     let identity=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
-    let base=std::env::temp_dir().join(format!("maid-resume-race-{}-{identity}",std::process::id()));
+    let base=std::env::temp_dir().join(format!("maid-resume-race-{}-{identity}",crate::test_run_id()));
     let project=base.join("project");let home=base.join("profile");
     let first=base.join("state-a");let second=base.join("state-b");
     let logs=home.join("sessions/2026/12/11");
@@ -3374,7 +3374,7 @@ mod tests {
  fn installer_does_not_retire_a_sibling_index_host() -> Result<()> {
     struct Guard(std::process::Child);
     impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
-    let base=std::env::temp_dir().join(format!("maid-install-scope-{}",std::process::id()));
+    let base=std::env::temp_dir().join(format!("maid-install-scope-{}",crate::test_run_id()));
     std::fs::create_dir_all(&base)?;
     let primary=crate::startup::installed_host_state(&base.join("projects.json"))?;
     let sibling=crate::startup::installed_host_state(&base.join("second-index.json"))?;
@@ -3406,7 +3406,7 @@ mod tests {
  #[test]
  fn upgrade_preflight_preserves_lease_and_queued_task() -> Result<()> {
     use UpgradeBlocker::*;
-    let state = std::env::temp_dir().join(format!("maid-preflight-{}", std::process::id()));
+    let state = std::env::temp_dir().join(format!("maid-preflight-{}", crate::test_run_id()));
     std::fs::create_dir_all(&state)?;
     let mut process = fixture(&state, true);
     let host = ready(&state);
@@ -3677,7 +3677,7 @@ wire_api = "responses"
     Ok(key)
  }
  fn run_upgrade_fixture(automatic:bool,real:bool,fresh:bool,interrupt:bool)->Result<()> {
-    let base=std::env::temp_dir().join(format!("maid-exit-resume-{}-{:?}", std::process::id(),
+    let base=std::env::temp_dir().join(format!("maid-exit-resume-{}-{:?}", crate::test_run_id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
     let state=base.join("state");
     let (home,project,key)=upgrade_history(&base,real,fresh)?;
@@ -3903,7 +3903,7 @@ wire_api = "responses"
  }
  #[test]
  fn legacy_054_host_is_replaced_only_after_read_only_task_check() -> Result<()> {
-    let state=std::env::temp_dir().join(format!("maid-legacy-upgrade-{}",std::process::id()));
+    let state=std::env::temp_dir().join(format!("maid-legacy-upgrade-{}",crate::test_run_id()));
     std::fs::create_dir_all(&state)?;
     let mut old=compatible_legacy_protocol_fixture(&state);
     drop(ready(&state));
@@ -3924,7 +3924,7 @@ wire_api = "responses"
  }
  #[test]
  fn legacy_host_with_unfinished_task_is_not_retired() -> Result<()> {
-    let state=std::env::temp_dir().join(format!("maid-legacy-pending-{}",std::process::id()));
+    let state=std::env::temp_dir().join(format!("maid-legacy-pending-{}",crate::test_run_id()));
     std::fs::create_dir_all(&state)?;
     let mut old=compatible_legacy_protocol_fixture(&state);
     drop(ready(&state));
@@ -3952,7 +3952,7 @@ wire_api = "responses"
  }
  #[test]
  fn stop_if_idle_preserves_unfinished_tasks_without_live_sessions() -> Result<()> {
-    let state=std::env::temp_dir().join(format!("maid-idle-pending-{}",std::process::id()));
+    let state=std::env::temp_dir().join(format!("maid-idle-pending-{}",crate::test_run_id()));
     std::fs::create_dir_all(&state)?;
     let mut process=fixture(&state,false);
     let host=ready(&state);
@@ -3977,7 +3977,7 @@ wire_api = "responses"
  }
  #[test]
  fn stop_if_idle_refuses_a_stale_input_lease_on_an_exited_entry() -> Result<()> {
-    let state=std::env::temp_dir().join(format!("maid-dead-lease-{}",std::process::id()));
+    let state=std::env::temp_dir().join(format!("maid-dead-lease-{}",crate::test_run_id()));
     std::fs::create_dir_all(&state)?;
     let db=rusqlite::Connection::open(state.join("lease-fixture.sqlite3"))?;
     db.execute_batch("CREATE TABLE tasks(task_id TEXT PRIMARY KEY,from_window TEXT,to_window TEXT,body TEXT,auto_return INTEGER,status TEXT,reply_summary TEXT);")?;
@@ -4001,7 +4001,7 @@ wire_api = "responses"
  }
  #[test]
  fn idle_timeout_keeps_unfinished_tasks_until_they_are_settled() -> Result<()> {
-    let state=std::env::temp_dir().join(format!("maid-timeout-pending-{}",std::process::id()));
+    let state=std::env::temp_dir().join(format!("maid-timeout-pending-{}",crate::test_run_id()));
     std::fs::create_dir_all(&state)?;
     let mut process=fixture(&state,false);
     let host=ready(&state);
@@ -4018,7 +4018,7 @@ wire_api = "responses"
     Ok(())
  }
  #[test] fn skew_keeps_live_child_then_upgrades_empty_host(){
-    let state=std::env::temp_dir().join(format!("maid-skew-test-{}",std::process::id()));
+    let state=std::env::temp_dir().join(format!("maid-skew-test-{}",crate::test_run_id()));
     std::fs::create_dir_all(&state).unwrap();let mut old=legacy_protocol_fixture(&state);
     let admin=ready(&state);let info=admin.rpc(json!({"op":"create","kind":"shell","secretary":false,"cwd":state,"rows":16,"cols":60})).unwrap();
     let view=Host::connect_with(&state,|_|panic!("must retain live host")).unwrap();
@@ -4041,7 +4041,7 @@ wire_api = "responses"
     upgraded.stop_if_idle().unwrap();assert!(replacement.unwrap().wait().unwrap().success());
  }
  #[test] fn idle_host_exits_only_after_last_session_and_frontend(){
-    let state=std::env::temp_dir().join(format!("maid-idle-test-{}",std::process::id()));
+    let state=std::env::temp_dir().join(format!("maid-idle-test-{}",crate::test_run_id()));
     std::fs::create_dir_all(&state).unwrap();let mut child=fixture(&state,false);let h=ready(&state);
     thread::sleep(Duration::from_millis(900));assert!(child.try_wait().unwrap().is_none());
     let session=h.create(&state,"shell",false,16,60).unwrap();drop(h);
