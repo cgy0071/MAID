@@ -90,6 +90,8 @@ Run `maid --diagnose` again and look for `Host: compatible`. Verify each origina
 
 ## A message is queued or waiting for a receipt
 
+If a queued message shows `project_trust`, ask the user to inspect the folder in the client first. Once resolved, look up the same key. If it shows `awaiting_grant`, the recipient can allow receipt. Do not resend.
+
 - Look up a queued message by its original key. If target_activity is Idle and reason is input_held, a window holds input even though the client is idle. For refreshing_screen, check again later. For binding_changed, verify contacts and identities again; activity is withheld. checked_at is the lookup time, not the delivery time. Do not resend under a new key.
 - queued means delivery is pending. Check whether the target is online, has a draft, needs approval or sign-in, or restricts incoming messages. Automatic waits for a supported client to become idle. Manual requires permission. Disabled pauses delivery. A queued message may go through immediately when allowed. Avoid sending it twice.
 - sent means MAID has delivered the task and is waiting for a receipt. Check the task ID and target window first. To acknowledge the task, the recipient can run `maid reply TASK_ID "result summary"` inside the receiving session, replacing TASK_ID with the original ID.

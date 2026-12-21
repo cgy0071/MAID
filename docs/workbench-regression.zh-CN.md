@@ -2,6 +2,8 @@
 
 ## Claude 普通消息与工作流分离
 
+2026-12-22 Windows Claude Code 2.1.348.0：运行 `cargo test --locked --manifest-path workbench/Cargo.toml claude_trust_offline -- --ignored`。隔离空项目、临时配置、无效回环端点，不批准信任、不提交输入。首测识别信任页但查询返回 awaiting_grant；修正优先级后 120×36、84×24、160×48 均拒绝接收授权，原消息保持 queued，查询返回 project_trust。未验证登录后模型回复。
+
 开发树运行 `claude_message_access_does_not_enable_workflow`。隔离 Shell 模拟 Claude：未授权时普通消息显示 awaiting_grant，目录信任提示显示 project_trust 并清除额度；清除提示并重新授权后，原键查到 delivered。前后均拒绝 AWO 派发。此项覆盖宿主队列和模拟画面，不代表真实 Claude 已处理消息。
 
 ## 2026-12-22 渠道启动入口及私聊模块独立检出

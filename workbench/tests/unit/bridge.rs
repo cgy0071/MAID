@@ -1573,6 +1573,57 @@ env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
         Ok(())
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore="requires Claude Code, isolated profile, no input or remote model"]
+    fn claude_trust_offline()->Result<()>{
+        let (mut h,a,b)=fixture("claude-trust")?;
+        let id=field(&b,"session_id")?;
+        let base=Path::new(&h.state);
+        let project=base.join("empty-project");
+        let profile=base.join("profile");
+        std::fs::create_dir(&project)?;
+        std::fs::create_dir(&profile)?;
+        std::fs::write(profile.join(".claude.json"),json!({
+            "hasCompletedOnboarding":true,"theme":"dark","lastOnboardingVersion":"2.1.348",
+            "customApiKeyResponses":{"approved":["offline-fixture"],"rejected":[]}
+        }).to_string())?;
+        let home=profile.to_str().context("Invalid profile")?;
+        let local="http://127.0.0.1:1";
+        let s=crate::session::Session::spawn_with_args(&project,"claude",36,120,Some(true),
+            &[("HOME",home),("USERPROFILE",home),("APPDATA",home),("LOCALAPPDATA",home),
+              ("CLAUDE_CONFIG_DIR",home),("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC","1"),
+              ("ANTHROPIC_BASE_URL",local),("ANTHROPIC_API_KEY","offline-fixture"),
+              ("ANTHROPIC_AUTH_TOKEN",""),("CLAUDE_CODE_OAUTH_TOKEN",""),
+              ("HTTP_PROXY",local),("HTTPS_PROXY",local)],&["--strict-mcp-config"])?;
+        let entry=h.entries.get_mut(id).unwrap();
+        entry.info.kind="claude".into();
+        entry.info.cwd=project.display().to_string();
+        entry.history=None;
+        entry.session=s;
+        h.entries.get_mut(field(&a,"session_id")?).unwrap().info.secretary=true;
+        let to=recipient(&call(&mut h,&a,json!({"op":"contacts"}))?,"draw")?;
+        let queued=call(&mut h,&a,json!({"op":"message","key":"trust","to":to,"body":"fixture"}))?;
+        for (rows,cols) in [(36,120),(24,84),(48,160)] {
+            let s=&h.entries[id].session;
+            s.resize(rows,cols)?;
+            let until=Instant::now()+Duration::from_secs(12);
+            loop {
+                thread::sleep(Duration::from_millis(300));
+                let p=s.parser.lock().unwrap();
+                if target_hint("claude",p.screen())==Some("project_trust"){break}
+                let text=p.screen().contents().to_lowercase();
+                ensure!(s.alive() && Instant::now()<until,
+                    "No trust probe at {cols}: markers {:?}",["trust","onboarding","login","api key","theme","error","exit","confirm","cancel"].iter().filter(|m|text.contains(**m)).collect::<Vec<_>>());
+            }
+            assert!(h.op(1,json!({"op":"receive-grant","id":id,"count":1,"minutes":5})).is_err());
+            let row=call(&mut h,&a,json!({"op":"lookup","key":"trust"}))?;
+            assert_eq!(row["id"],queued["id"]);
+            assert_eq!(row["status"],"queued");
+            assert_eq!(row["reason"],"project_trust");
+        }
+        Ok(())
+    }
     #[test]
     fn claude_message_access_does_not_enable_workflow()->Result<()>{
         let (mut h,a,b)=fixture("claude-msg")?;
@@ -1598,7 +1649,9 @@ env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
         assert_eq!(blocked["id"],queued["id"]);
         h.pump()?;
         assert!(h.entries[id].grant.is_none());
+        assert_eq!(call(&mut h,&a,json!({"op":"lookup","key":"claude-manual"}))?["reason"],"project_trust");
         parser.lock().unwrap().process(b"\x1b[2J\x1b[H");
+        assert_eq!(call(&mut h,&a,json!({"op":"lookup","key":"claude-manual"}))?["reason"],"awaiting_grant");
         h.op(1,json!({"op":"receive-grant","id":id,"count":1,"minutes":5}))?;
         for _ in 0..100 {
             h.pump()?;

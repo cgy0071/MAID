@@ -194,9 +194,17 @@ fn window_blocker(db:&Connection,e:&Entry,message:bool,alive:bool)->Result<Optio
 fn blocker_from_screen(e:&Entry,message:bool,info:&Info,screen:Option<&vt100::Screen>)->Result<&'static str>{
     if !info.alive{return Ok("exited")}
     if e.info.policy==Policy::Disabled{return Ok("disabled")}
+    // A startup prompt can prevent the user from granting receipt at all.
+    // Surface that prerequisite even after the host has cleared the grant.
+    let hint=screen.and_then(|s|target_hint(&e.info.kind,s));
+    if message {
+        if let Some(reason)=hint.filter(|code|crate::adapters::grant_effect(code)==Some(crate::adapters::GrantEffect::Reset)){
+            return Ok(reason)
+        }
+    }
     if !(message && e.info.policy.automatic(&e.info.kind)) && info.receive_left==0{return Ok("awaiting_grant")}
     let Some(screen)=screen else{return Ok("refreshing_screen")};
-    if let Some(reason)=target_hint(&e.info.kind,screen){return Ok(reason)}
+    if let Some(reason)=hint{return Ok(reason)}
     // Manual-only clients without an editor probe follow the host pump's
     // explicit grant and startup checks, not an impossible prompt test.
     if !needs_empty_dispatch_prompt(&e.info.kind) && !e.info.policy.automatic(&e.info.kind){
