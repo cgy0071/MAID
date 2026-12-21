@@ -913,6 +913,78 @@ mod tests{
     fn secretary_cross_project_delivers_once_after_input_release()->Result<()>{
         check_message_delivery("msg-secretary",false,true)
     }
+    #[cfg(windows)]
+    #[test]
+    #[ignore="requires installed Codex; synthetic resume and loopback-only provider"]
+    fn secretary_resumed_codex_offline()->Result<()> {
+        let (mut h,a,b)=fixture("secretary-resume")?;
+        let src=a["session_id"].as_str().unwrap();
+        let dst=b["session_id"].as_str().unwrap();
+        h.entries.get_mut(src).unwrap().info.secretary=true;
+        let base=Path::new(&h.state).join("isolated");
+        let (home,project,key)=super::super::tests::upgrade_history(&base,true,true)?;
+        let session=crate::session::Session::spawn_with_args(&project,"codex",36,160,Some(true),
+            &[("CODEX_HOME",&home.to_string_lossy()),("CODEX_CI","1"),
+              ("MAID_FIXTURE_API_KEY","test-fixture")],&["resume",&key.id])?;
+        let entry=h.entries.get_mut(dst).unwrap();
+        entry.session=session;
+        entry.info.cwd=project.to_string_lossy().into_owned();
+        entry.history=Some(key.clone());
+        entry.info.policy=Policy::Automatic;
+        let deadline=Instant::now()+Duration::from_secs(18);
+        loop {
+            let parser=entry.session.parser.lock().unwrap();
+            if parser.screen().contents().contains("Synthetic history marker")
+                && empty_dispatch_prompt("codex",parser.screen()){break}
+            ensure!(Instant::now()<deadline,"Isolated Codex did not resume to an idle prompt");
+            drop(parser);
+            thread::sleep(Duration::from_millis(60));
+        }
+        let to=recipient(&call(&mut h,&a,json!({"op":"contacts"}))?,"draw")?;
+        assert_eq!(to["conversation_id"],key.id);
+        h.op(3,json!({"op":"acquire","id":dst}))?;
+        let q=json!({"op":"message","key":"resume-probe","to":to,"body":"Offline secretary check"});
+        let row=call(&mut h,&a,q.clone())?;
+        assert_eq!(row["reason"],"input_held");
+        h.pump()?;
+        assert_eq!(call(&mut h,&a,q.clone())?["status"],"queued");
+        h.op(3,json!({"op":"release","id":dst}))?;
+        loop {
+            h.pump()?;
+            let status=call(&mut h,&a,json!({"op":"lookup","key":"resume-probe"}))?;
+            assert_eq!(status["id"],row["id"]);
+            if status["status"]=="delivered" && h.entries[dst].session.parser.lock().unwrap()
+                .screen().contents().contains("Offline fixture reply"){break}
+            ensure!(Instant::now()<deadline,"No offline reply: {} {} {}",status["status"],status["reason"],
+                h.entries[dst].session.parser.lock().unwrap().screen().contents().lines()
+                    .filter(|s|s.contains("Reconnecting") || s.contains("error") || s.contains("Working"))
+                    .map(|s|s.chars().take(55).collect::<String>()).collect::<Vec<_>>().join(" "));
+            thread::sleep(Duration::from_millis(60));
+        }
+        assert_eq!(call(&mut h,&a,q)?["id"],row["id"]);
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,1);
+        let log=home.join("sessions").join(key.log.context("Missing synthetic log")?);
+        loop {
+            let events=std::fs::read_to_string(&log)?;
+            let mut submitted=0;
+            let mut answered=false;
+            for line in events.lines() {
+                let Ok(event)=serde_json::from_str::<Value>(line) else {continue};
+                if event["type"]!="event_msg" {continue}
+                let payload=&event["payload"];
+                if payload["type"]=="user_message" && line.contains("Offline secretary check"){
+                    submitted+=1;
+                }
+                if submitted>0 && payload["type"]=="agent_message" && line.contains("Offline fixture reply"){
+                    answered=true;
+                }
+            }
+            if answered {assert_eq!(submitted,1);break}
+            ensure!(Instant::now()<deadline,"No persisted response after the secretary message");
+            thread::sleep(Duration::from_millis(80));
+        }
+        Ok(())
+    }
     fn check_message_delivery(name:&str,fresh_target:bool,secretary:bool)->Result<()>{
         let(mut h,a,b)=fixture(name)?;
         let src=a["session_id"].as_str().unwrap();

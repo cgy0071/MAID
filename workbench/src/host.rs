@@ -3494,7 +3494,8 @@ mod tests {
                     json!({"type":"response.completed","response":{"id":"resp_fixture","status":"completed","output":[item]}})
                 ].iter().map(|v|format!("event: {}\ndata: {v}\n\n",v["type"].as_str().unwrap())).collect::<String>();
                 let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
-                break
+                // A resumed client can issue auxiliary requests. Keep the local
+                // provider available for the whole bounded fixture interval.
             }
         });
         Ok(port)
@@ -3638,7 +3639,7 @@ wire_api = "responses"
  }
     struct ChildGuard(std::process::Child);
     impl Drop for ChildGuard { fn drop(&mut self) { let _=self.0.kill(); let _=self.0.wait(); } }
- fn upgrade_history(base:&Path,real:bool,fresh:bool)->Result<(std::path::PathBuf,std::path::PathBuf,crate::history::Key)>{
+ pub(super) fn upgrade_history(base:&Path,real:bool,fresh:bool)->Result<(std::path::PathBuf,std::path::PathBuf,crate::history::Key)>{
     let state=base.join("state");
     let home=base.join("codex");
     let project=base.join("project");
@@ -3781,13 +3782,19 @@ wire_api = "responses"
         crate::ledger::edit_fields(&roles,&blank.id,&Default::default(),&fields)?;
         let wait_empty=||->Result<()>{
             let until=Instant::now()+Duration::from_secs(10);
+            let mut ready_since=None;
             loop {
                 let snap=settled_frame(&old_writer,&blank.id)?;
                 let mut parser=vt100::Parser::new(snap.rows,snap.cols,0);
                 parser.process(&snap.data);
-                if parser.screen().contents().contains("Ask Codex to do anything"){
+                if parser.screen().contents().contains("Ask Codex to do anything") &&
+                    empty_dispatch_prompt("codex",parser.screen()){
                     ensure!(!parser.screen().contents().contains(marker),"Inherited previous chat");
-                    return Ok(())
+                    if ready_since.get_or_insert_with(Instant::now).elapsed()>=Duration::from_millis(500){
+                        return Ok(())
+                    }
+                } else {
+                    ready_since=None;
                 }
                 ensure!(Instant::now()<until,"Missing new conversation {:?}",parser.screen().contents());
                 thread::sleep(Duration::from_millis(50));
