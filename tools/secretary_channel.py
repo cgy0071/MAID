@@ -34,6 +34,9 @@ def open_store(path):
             reply TEXT PRIMARY KEY, request TEXT UNIQUE REFERENCES inbox(request), body TEXT NOT NULL,
             state TEXT NOT NULL DEFAULT 'pending', attempt INTEGER NOT NULL DEFAULT 0,
             retry_at INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS context_heads (
+            binding TEXT PRIMARY KEY REFERENCES bindings,
+            request TEXT NOT NULL REFERENCES inbox(request));
     """)
     return db
 
@@ -131,12 +134,15 @@ def receive_event(db, peer, event, snapshot):
                     f"queued={sum(counts[::2])} sent={sum(counts[1::2])}")
         request = uuid4().hex
         db.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,?)", (*key, text, request, project))
+        if channel == "weixin":
+            db.execute("""INSERT INTO context_heads VALUES(?,?)
+                ON CONFLICT(binding) DO UPDATE SET request=excluded.request""", (binding, request))
         db.execute("INSERT INTO replies(reply,request,body) VALUES(?,?,?)",
                    (uuid4().hex, request, body))
         return request, True
 
 
-def claim(db, peer, request, *, now, context_valid):
+def claim(db, peer, request, *, now, context_valid, context_request=None):
     """Channel retains reply context. Recheck the verified peer before submission."""
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -144,6 +150,10 @@ def claim(db, peer, request, *, now, context_valid):
                                       (request,)).fetchone() or (None, None)
         authorize(db, peer, binding, project)
         if context_valid is not True:
+            return None
+        if peer.channel == "weixin" and not db.execute(
+                "SELECT 1 FROM context_heads WHERE binding=? AND request=?",
+                (binding, context_request)).fetchone():
             return None
         row = db.execute("""UPDATE replies SET state='sending',attempt=attempt+1
             WHERE request=? AND state='pending' AND retry_at<=?

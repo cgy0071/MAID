@@ -69,7 +69,7 @@ _CODECS = {"qq": QQ, "weixin": Weixin}
 class WorkChat:
     peer: channel.Peer
     binding: str
-    _context: str | None = field(default=None, init=False, repr=False, compare=False)
+    _context: tuple[str, str] | None = field(default=None, init=False, repr=False, compare=False)
 
     def ingest(self, db, raw, snapshot):
         """Caller advances the inbound cursor only after this returns."""
@@ -80,8 +80,8 @@ class WorkChat:
         event = dict(channel=self.peer.channel, bindingId=self.binding, chatId=self.peer.chat,
                      eventId=message, text=text)
         request, fresh = channel.receive_event(db, self.peer, event, snapshot)
-        if fresh:
-            object.__setattr__(self, "_context", context)
+        if fresh and context is not None:
+            object.__setattr__(self, "_context", (request, context))
         return request
 
     def expire(self):
@@ -106,8 +106,9 @@ class WorkChat:
             raise PermissionError("Request belongs to another binding")
         channel.check_peer(self.peer)
         codec = _CODECS[self.peer.channel]
-        context = self._context
+        context_request, context = self._context or (None, None)
         reply = channel.claim(db, self.peer, request, now=now,
+                              context_request=context_request,
                               context_valid=not codec.requires_context or context is not None)
         if not reply:
             return None

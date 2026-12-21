@@ -108,6 +108,25 @@ class Contract(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 chat.deliver(db, second, self.fail, now=8)
 
+    def test_weixin_old_instance_cannot_claim_after_new_context(self):
+        old = self.adapter("weixin")
+        current = WorkChat(old.peer, old.binding)
+        raw = dict(message_type=1, from_user_id="owner", message_id="a",
+                   context_token="old-token", item_list=[dict(type=1, text_item=dict(text="status p"))])
+        first = old.ingest(self.db, raw, self.snapshot)
+        with closing(sc.open_store(self.path)) as db:
+            second = current.ingest(db, raw | dict(message_id="b", context_token="new-token"),
+                                    self.snapshot)
+            self.assertEqual(old.ingest(self.db, raw, self.snapshot), first)
+            for request in (first, second):
+                self.assertIsNone(old.deliver(self.db, request, self.fail, now=1))
+            self.assertEqual(db.execute("SELECT sum(attempt) FROM replies").fetchone(), (0,))
+            sent = []
+            for request in (first, second):
+                current.deliver(db, request, lambda p: sent.append(p) or "accepted", now=2)
+            self.assertEqual([p["msg"]["context_token"] for p in sent], ["new-token"] * 2)
+            self.assertNotIn("-token", "".join(db.iterdump()))
+
     def test_concurrent_replay_and_single_claim(self):
         def run(request):
             with closing(sc.open_store(self.path)) as db:
@@ -161,7 +180,8 @@ class Contract(unittest.TestCase):
         request = self.receive()
         with closing(sc.open_store(self.path)) as db:
             def claim(now, valid=True):
-                return sc.claim(db, self.peer, request, now=now, context_valid=valid)
+                return sc.claim(db, self.peer, request, now=now, context_valid=valid,
+                                context_request=request)
 
             self.assertIsNone(claim(0, False))
             reply = claim(0)["replyId"]
@@ -170,7 +190,8 @@ class Contract(unittest.TestCase):
             self.assertEqual(claim(2)["replyId"], reply)
             self.assertEqual(sc.finish(db, reply, 1, "accepted", now=3), 0)
         self.assertEqual(sc.recover_after_worker_exit(self.db, channel="weixin", account="work"), 1)
-        self.assertIsNone(sc.claim(self.db, self.peer, request, now=99, context_valid=True))
+        self.assertIsNone(sc.claim(self.db, self.peer, request, now=99, context_valid=True,
+                                   context_request=request))
         self.assertEqual(self.db.execute("SELECT state FROM replies").fetchone(), ("unknown",))
 
     def test_worker_exit_is_scoped_to_platform_and_work_account(self):
@@ -185,7 +206,7 @@ class Contract(unittest.TestCase):
             binding = sc.bind(self.db, peer, {"p": ["w1"]})
             event = dict(self.event, channel=platform, bindingId=binding, chatId=peer.chat)
             request = sc.receive(self.db, peer, event, self.snapshot)
-            reply = sc.claim(self.db, peer, request, now=0, context_valid=True)
+            reply = sc.claim(self.db, peer, request, now=0, context_valid=True, context_request=request)
             pending.append((binding, reply["replyId"]))
         # Exit inside the transport callback, after the claim has committed but
         # before deliver() can persist any result. Never contact a platform.
