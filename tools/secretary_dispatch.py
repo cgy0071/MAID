@@ -59,12 +59,45 @@ def reconcile(db, peer, binding, current, confirmation, *, queue):
             raise ValueError("Unexpected dispatch key")
         if status is None:
             return dict(key=key, delivery=delivery, status="unknown")
-        identifier = status.get("delivery")
-        if (status.get("key") != key or status.get("target") != current
-                or not isinstance(identifier, str) or not identifier.strip()
-                or (delivery is not None and delivery != identifier)
-                or status.get("status") not in ("queued", "sent", "done", "failed", "cancelled")):
-            raise ValueError("Unverified queue record")
+        identifier = _validate(status, key, current, delivery)
         db.execute("UPDATE direct_attempts SET delivery=? WHERE confirmation=?",
                    (identifier, confirmation))
         return dict(key=key, delivery=identifier, status=status["status"])
+
+
+def revoked_keys(db):
+    """Local recovery scan. A lost enqueue response may leave delivery unset."""
+    return [row[0] for row in db.execute("""
+        SELECT a.dispatch_key FROM direct_attempts a
+        JOIN previews p USING(confirmation)
+        JOIN draft_targets t ON p.target=t.id
+        JOIN bindings b USING(binding)
+        WHERE b.active=0 OR t.active=0""")]
+
+
+def cancellation_intent(db, key, *, queue):
+    """Local only. Host must atomically reject cancellation after delivery starts."""
+    row = db.execute("""
+        SELECT t.project,t.window,t.role,t.generation,a.delivery
+        FROM direct_attempts a JOIN previews p USING(confirmation)
+        JOIN draft_targets t ON p.target=t.id JOIN bindings b USING(binding)
+        WHERE a.dispatch_key=? AND (b.active=0 OR t.active=0)""", (key,)).fetchone()
+    if not row:
+        raise PermissionError("No revoked attempt")
+    status = queue.lookup(key)
+    if status is None:
+        return dict(status="unknown")
+    identifier = _validate(status, key, row[:4], row[4])
+    if status["status"] != "queued":
+        return dict(status=status["status"])
+    return dict(status="cancel_requested", task=identifier, window=row[1])
+
+
+def _validate(status, key, current, delivery):
+    identifier = status.get("delivery")
+    if (status.get("key") != key or status.get("target") != current
+            or not isinstance(identifier, str) or not identifier.strip()
+            or (delivery is not None and delivery != identifier)
+            or status.get("status") not in ("queued", "sent", "done", "failed", "cancelled")):
+        raise ValueError("Unverified queue record")
+    return identifier

@@ -66,7 +66,18 @@ class DraftContract(unittest.TestCase):
                     dispatch.reconcile(db, *args, queue=queue)
                 queue.status.update(delivery="a", status="done")
                 self.assertEqual(dispatch.approve_local(db, *args, now=602, queue=queue)["status"], "done")
+                key = queue.packet["key"]
+                self.assertEqual(dispatch.revoked_keys(db), [])
+                with self.assertRaises(PermissionError):
+                    dispatch.cancellation_intent(db, key, queue=queue)
                 sc.revoke(db, binding)
+                self.assertEqual(dispatch.revoked_keys(db), [key])
+                self.assertEqual(dispatch.cancellation_intent(db, key, queue=queue), {"status": "done"})
+                queue.status.update(delivery="other", status="queued")
+                with self.assertRaises(ValueError):
+                    dispatch.cancellation_intent(db, key, queue=queue)
+                queue.status = None
+                self.assertEqual(dispatch.cancellation_intent(db, key, queue=queue), {"status": "unknown"})
                 with self.assertRaises(PermissionError):
                     dispatch.reconcile(db, *args, queue=queue)
 

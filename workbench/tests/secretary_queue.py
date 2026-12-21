@@ -50,5 +50,10 @@ with closing(channel.open_store(Path(data["store"]))) as db:
         binding, confirmation = db.execute(
             "SELECT binding,confirmation FROM draft_targets JOIN previews ON target=draft_targets.id"
         ).fetchone()
+        if data["revoke"]:
+            channel.revoke(db, binding)
+            key, = dispatch.revoked_keys(db)
+            print(json.dumps(dispatch.cancellation_intent(db, key, queue=queue)))
+            sys.exit(0)
         print(json.dumps(dispatch.approve_local(db, peer, binding, current, confirmation,
                                                 now=601, queue=queue)))

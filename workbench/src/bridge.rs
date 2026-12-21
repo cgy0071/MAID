@@ -1348,13 +1348,13 @@ mod tests{
     #[ignore = "requires MAID_TEST_PYTHON"]
     fn secretary_private_queue_contract()->Result<()> {
         use std::{io::Write, process::{Command,Stdio}};
-        for channel in ["qq","weixin"] {
+        for (channel,revoke) in [("qq",false),("weixin",false),("qq",true),("weixin",true)] {
             let (mut h,a,b)=fixture("private-queue")?;
             let dst=field(&b,"session_id")?;
             let parser=h.entries[dst].session.parser.clone();
             let frame=|model:&str| parser.lock().unwrap().process(
                 format!("\x1b[2J\x1b[H\u{203a} Ask Codex to do anything\r\n{model} high \u{b7} 80% left").as_bytes());
-            let context=json!({"channel":channel,"source":a,"target":b,"launch":h.entries[dst].launch_id,
+            let context=json!({"channel":channel,"revoke":revoke,"source":a,"target":b,"launch":h.entries[dst].launch_id,
                 "store":Path::new(&h.state).join("private.sqlite")});
             let run=|record:Value|->Result<Value>{
                 let mut input=context.clone();
@@ -1383,6 +1383,25 @@ mod tests{
             h.pump()?;
             let held=call(&mut h,&a,lookup.clone())?;
             assert_eq!(held["reason"],"input_held");
+            if revoke {
+                let intent=run(held)?;
+                assert_eq!(intent["status"],"cancel_requested");
+                assert_eq!(intent["task"],first["id"]);
+                let cancel=json!({"op":"cancel-queued","id":intent["window"],"task":intent["task"]});
+                // Simulate a writer winning the race after the adapter read queued.
+                let task=field(&intent,"task")?;
+                h.db()?.execute("UPDATE tasks SET delivery_started=1 WHERE task_id=?",[task])?;
+                assert!(h.op(1,cancel.clone()).is_err());
+                h.db()?.execute("UPDATE tasks SET delivery_started=0 WHERE task_id=?",[task])?;
+                h.op(1,cancel.clone())?;
+                assert!(h.op(1,cancel).is_err());
+                h.op(3,json!({"op":"release","id":dst}))?;
+                h.op(1,json!({"op":"receive-grant","id":dst,"count":1,"minutes":5}))?;
+                h.pump()?;
+                assert_eq!(run(call(&mut h,&a,lookup)?)?["status"],"cancelled");
+                assert_eq!(getinfo(&h.entries[dst]).receive_left,1);
+                continue;
+            }
             assert_eq!(run(held)?["delivery"],first["id"]);
             frame("gpt-b");
             h.op(3,json!({"op":"release","id":dst}))?;
