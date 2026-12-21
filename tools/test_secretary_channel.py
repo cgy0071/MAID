@@ -17,7 +17,7 @@ from secretary_adapters import QQ, WorkChat
 
 import secretary_drafts as drafts
 import secretary_dispatch as dispatch
-from secretary_worker import serve, tick
+from secretary_worker import receive_and_reply, serve, tick
 
 
 class DraftContract(unittest.TestCase):
@@ -640,6 +640,46 @@ class Contract(unittest.TestCase):
             self.assertEqual(chat.pending(db, 7), [])
             with self.assertRaises(PermissionError):
                 chat.deliver(db, second, self.fail, now=8)
+
+    def test_weixin_mixed_backlog_after_restart(self):
+        drafts.initialize(self.db)
+        dispatch.initialize(self.db)
+        current = ("p", "w1", "draw", "original")
+        old = self.adapter("weixin")
+        target = drafts.allow_local(self.db, old.binding, *current)
+
+        def event(n, preview):
+            text = "draft\nresult.md\nreview" if preview else "status p"
+            return dict(message_type=1, from_user_id="owner", message_id=n,
+                        context_token=f"mixed-{n}", item_list=[dict(type=1, text_item=dict(text=text))])
+
+        sent = []
+
+        def process(chat, n, preview):
+            kwargs = dict(target=target) if preview else dict(snapshot=self.snapshot)
+            return receive_and_reply(self.db, chat, event(n, preview), resolve=lambda *a: current,
+                                     submit=lambda p: sent.append(p["msg"]) or "accepted",
+                                     now=10, **kwargs)[1]
+
+        for n, first in [(1, True), (4, False)]:
+            if first:
+                old.preview(self.db, event(n, first), target=target, current=current, now=n)
+            else:
+                old.ingest(self.db, event(n, first), self.snapshot)
+            resumed = WorkChat(old.peer, old.binding)
+            waiting = "waiting_preview_context" if first else "waiting_query_context"
+            self.assertEqual(process(resumed, n + 1, not first), {"accepted": 1, waiting: 1})
+            self.assertEqual(process(old, n, first), {waiting: 1})
+            self.assertEqual(process(resumed, n + 2, first), {"accepted": 2})
+            self.assertEqual([p["context_token"] for p in sent[-3:]],
+                             [f"mixed-{n + 1}", f"mixed-{n + 2}", f"mixed-{n + 2}"])
+            self.assertEqual(process(resumed, n, first), {})
+            old = resumed
+        for n in range(7, 11):
+            self.assertEqual(process(old, n, n % 2 == 0), {"accepted": 1})
+        self.assertEqual(len({p["client_id"] for p in sent}), 10)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM direct_attempts").fetchone(), (0,))
+        self.assertNotIn("mixed-", "".join(self.db.iterdump()))
 
     def test_weixin_old_instance_cannot_claim_after_new_context(self):
         old = self.adapter("weixin")

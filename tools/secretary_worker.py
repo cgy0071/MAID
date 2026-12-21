@@ -75,6 +75,11 @@ def reply_pending(db, chat, *, resolve, submit, now):
                     counts["identity_changed"] += 1
                     continue
             outcome = chat.deliver(db, request, submit, now=now, current=current)
+            if outcome is None and chat.peer.channel == "weixin":
+                pending = db.execute("SELECT 1 FROM replies WHERE request=? AND state='pending' "
+                                     "AND retry_at<=?", (request, now)).fetchone()
+                if pending:
+                    outcome = "waiting_preview_context" if identity else "waiting_query_context"
             counts[outcome or "waiting"] += 1
         except PermissionError:
             counts["denied"] += 1
@@ -83,6 +88,30 @@ def reply_pending(db, chat, *, resolve, submit, now):
         except OSError:
             counts["unknown"] += 1
     return counts
+
+
+def receive_and_reply(db, chat, event, *, resolve, submit, now, snapshot=None, target=None):
+    """Process one verified event before consuming the next one for this binding.
+
+    The local caller supplies either a host snapshot or an approved target ID.
+    The event cannot select a window or dispatch a task.
+    """
+    channel.check_peer(chat.peer)
+    if (snapshot is None) == (target is None):
+        raise ValueError("Expected one local snapshot or target")
+    if target is None:
+        result = chat.ingest(db, event, snapshot)
+    else:
+        row = db.execute("""SELECT t.project,t.window,t.role,t.generation
+            FROM draft_targets t JOIN bindings b USING(binding)
+            WHERE t.id=? AND t.active=1 AND b.active=1 AND t.binding=?
+              AND b.channel=? AND b.account=? AND b.sender=? AND b.chat=?""",
+                         (target, chat.binding, chat.peer.channel, chat.peer.account,
+                          chat.peer.sender, chat.peer.chat)).fetchone()
+        if not row or resolve(*row[:2]) != row:
+            raise PermissionError("Target unavailable or changed")
+        result = chat.preview(db, event, target=target, current=row, now=now)
+    return result, dict(reply_pending(db, chat, resolve=resolve, submit=submit, now=now))
 
 
 def serve(db, chat, *, queue, resolve, submit, stop, clock=time.time):
@@ -104,7 +133,8 @@ def serve(db, chat, *, queue, resolve, submit, stop, clock=time.time):
             counts = {"store_busy": 1}
         totals.update(counts)
         # Keep receipt checks responsive; back off on empty or unavailable queues.
-        if counts.keys() - {"unknown", "revoked_unknown", "identity_changed", "waiting", "store_busy"}:
+        if counts.keys() - {"unknown", "revoked_unknown", "identity_changed", "waiting", "store_busy",
+                            "waiting_query_context", "waiting_preview_context"}:
             delay = 1
         if stop.wait(delay):
             break
