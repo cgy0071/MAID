@@ -1,4 +1,5 @@
 """Offline direct-task contract. No live transport, credentials or terminal input."""
+import sqlite3
 from uuid import uuid4
 
 from secretary_channel import check_peer
@@ -88,12 +89,43 @@ def cancellation_intent(db, key, *, queue):
     if status is None:
         return dict(status="unknown")
     identifier = _validate(status, key, row[:4], row[4])
+    # A lost acknowledgement may make this the first verified host observation.
+    # Pin it before cancellation, including when the cancellation reply is lost.
+    with db:
+        changed = db.execute("""UPDATE direct_attempts SET delivery=?
+            WHERE dispatch_key=? AND (delivery IS NULL OR delivery=?)""",
+            (identifier, key, identifier)).rowcount
+        if changed != 1:
+            raise ValueError("Delivery changed during lookup")
     if status["status"] != "queued":
         return dict(status=status["status"])
     return dict(status="cancel_requested", task=identifier, window=row[1])
 
 
+def sweep_revoked(db, *, queue):
+    """One offline recovery pass. Only host lookup establishes the outcome."""
+    results = {}
+    for key in revoked_keys(db):
+        try:
+            intent = cancellation_intent(db, key, queue=queue)
+            if intent["status"] == "cancel_requested":
+                try:
+                    queue.cancel_queued(task=intent["task"], window=intent["window"])
+                except (TimeoutError, ConnectionError):
+                    pass  # A lost response can still mean the host cancelled it.
+                intent = cancellation_intent(db, key, queue=queue)
+            state = intent["status"]
+            results[key] = "pending" if state == "cancel_requested" else state
+        except (ValueError, sqlite3.IntegrityError):
+            results[key] = "unverified"
+        except OSError:
+            results[key] = "unknown"
+    return results
+
+
 def _validate(status, key, current, delivery):
+    if not isinstance(status, dict):
+        raise ValueError("Invalid queue response")
     identifier = status.get("delivery")
     if (status.get("key") != key or status.get("target") != current
             or not isinstance(identifier, str) or not identifier.strip()

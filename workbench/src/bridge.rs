@@ -1385,7 +1385,7 @@ mod tests{
             assert_eq!(held["reason"],"input_held");
             if revoke {
                 let intent=run(held)?;
-                assert_eq!(intent["status"],"cancel_requested");
+                assert_eq!(intent["status"],"pending");
                 assert_eq!(intent["task"],first["id"]);
                 let cancel=json!({"op":"cancel-queued","id":intent["window"],"task":intent["task"]});
                 // Simulate a writer winning the race after the adapter read queued.

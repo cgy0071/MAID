@@ -19,6 +19,57 @@ import secretary_dispatch as dispatch
 
 
 class DraftContract(unittest.TestCase):
+    def test_revoked_batch_recovers_lost_cancel_and_isolates_bad_records(self):
+        class Queue:
+            def __init__(self):
+                self.rows = {}
+                self.calls = []
+
+            def enqueue(self, *, key, target, **fields):
+                self.rows[key] = dict(key=key, target=target, delivery=str(len(self.rows)),
+                                      status="queued")
+                raise TimeoutError
+
+            def lookup(self, key):
+                return self.rows[key]
+
+            def cancel_queued(self, *, task, window):
+                self.calls.append((task, window))
+                if task == "2":
+                    self.rows[keys[2]]["status"] = "cancelled"
+                raise TimeoutError
+
+        queue = Queue()
+        current = ("p", "w", "draw", "original")
+        peer = sc.Peer("qq", "work", "owner", "private", True)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "batch.db"
+            with closing(sc.open_store(path)) as db:
+                drafts.initialize(db)
+                dispatch.initialize(db)
+                binding = sc.bind(db, peer, {"p": ["w"]})
+                target = drafts.allow_local(db, binding, *current)
+                for n in range(3):
+                    preview = drafts.record(db, peer, target, f"d{n}", current=current,
+                                            now=0, body="test", output="new.svg")
+                    receipt = drafts.record(db, peer, target, f"c{n}", current=current,
+                                            now=1, confirm=preview["preview"])
+                    with self.assertRaises(TimeoutError):
+                        dispatch.approve_local(db, peer, binding, current,
+                                               receipt["confirmation"], now=2, queue=queue)
+                keys = list(queue.rows)
+                drafts.allow_local(db, binding, "p", "w", "draw", "replacement")
+            with closing(sc.open_store(path)) as db:
+                queue.rows[keys[0]] = []
+                states = dispatch.sweep_revoked(db, queue=queue)
+                self.assertEqual([states[k] for k in keys], ["unverified", "pending", "cancelled"])
+                self.assertCountEqual(queue.calls, [("1", "w"), ("2", "w")])
+            with closing(sc.open_store(path)) as db:
+                queue.rows[keys[1]]["delivery"] = "changed"
+                states = dispatch.sweep_revoked(db, queue=queue)
+                self.assertEqual(states[keys[1]], "unverified")
+                self.assertEqual(len(queue.calls), 2)
+
     def test_lost_dispatch_ack_only_reconciles_after_restart(self):
         class Queue:
             packet = None

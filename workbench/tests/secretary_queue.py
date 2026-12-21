@@ -17,6 +17,12 @@ class Queue:
         self.packet = packet
         raise TimeoutError("Simulated lost acknowledgement")
 
+    cancellation = None
+
+    def cancel_queued(self, *, task, window):
+        self.cancellation = dict(task=task, window=window)
+        raise TimeoutError("Rust driver applies the request after process exit")
+
     def lookup(self, key):
         if record["to"] != target or record["from"] != source:
             raise AssertionError("Wrong bridge endpoints")
@@ -53,7 +59,8 @@ with closing(channel.open_store(Path(data["store"]))) as db:
         if data["revoke"]:
             channel.revoke(db, binding)
             key, = dispatch.revoked_keys(db)
-            print(json.dumps(dispatch.cancellation_intent(db, key, queue=queue)))
+            state = dispatch.sweep_revoked(db, queue=queue)[key]
+            print(json.dumps(dict(status=state, **(queue.cancellation or {}))))
             sys.exit(0)
         print(json.dumps(dispatch.approve_local(db, peer, binding, current, confirmation,
                                                 now=601, queue=queue)))
