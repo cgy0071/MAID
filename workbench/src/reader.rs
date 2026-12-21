@@ -88,12 +88,10 @@ impl View {
         if let Some((name,text))=&self.document{
             if self.width!=r.width{
                 self.width=r.width;
-                let anchor=self.jump.take().or_else(||self.source.then(||
-                    self.starts.partition_point(|&row|row<=self.offset).saturating_sub(1)));
+                let anchor=self.jump.take().map(|line|(line,0,1)).unwrap_or_else(||
+                    renderer::anchor(&self.starts,self.rows.len(),self.offset));
                 self.rows=renderer::indexed(text,self.source,color,r.width,&mut self.starts);
-                if let Some(index)=anchor {
-                    self.offset=self.starts.get(index).or(self.starts.last()).copied().unwrap_or(0);
-                }
+                self.offset=renderer::restore(&self.starts,self.rows.len(),anchor);
             }
             self.limit=self.rows.len().saturating_sub(body.height as usize);
             self.offset=self.offset.min(self.limit);
@@ -309,7 +307,7 @@ pub(super) fn handle(a:&mut App,k:KeyEvent,page:usize)->Result<bool>{
             else{a.page=Page::Home}
         }
         K::Enter if v.document.is_none()=>v.open(v.index)?,
-        K::Char('v'|'V') if v.document.is_some() && v.format.preview()=>{v.source=!v.source;v.jump=None;v.width=0;}
+        K::Char('v'|'V') if v.document.is_some() && v.format.preview()=>{v.source=!v.source;v.width=0;}
         K::Up|K::Down=>v.shift(k.code==K::Down,1),
         K::PageUp|K::PageDown=>v.shift(k.code==K::PageDown,page),
         K::Home|K::End=>v.shift(k.code==K::End,usize::MAX),
@@ -368,6 +366,23 @@ mod tests{
         assert_eq!(view.document.unwrap().0,"page.html");
         fs::remove_dir_all(root)?;
         Ok(())
+    }
+    #[test]
+    fn preview_tracks_source_after_equations_and_resize(){
+        use ratatui::backend::TestBackend;
+        let mut v=View::new(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        v.document=Some(("notes.md".into(),"中文".repeat(50)+"\n$$\nx=y\n$$\ntarget\n4\n5\n6\n7\n8"));
+        let mut term=Terminal::new(TestBackend::new(48,10)).unwrap();
+        v.jump=Some(4);
+        for (source,w) in [(true,12),(false,12),(false,40),(false,9),(true,30)] {
+            if v.source!=source {v.width=0;v.source=source;}
+            term.draw(|f|v.draw(f,Rect::new(0,0,w,5),Rect::new(0,9,48,1),true,&mut vec![])).unwrap();
+            assert_eq!(v.rows[v.offset].to_string(),"target");
+        }
+        let mut starts=vec![];
+        let rows=renderer::indexed("1234567890\n$$\nx=y\n$$\nend",false,true,5,&mut starts);
+        assert_eq!(renderer::anchor(&starts,rows.len(),starts[3]).0,1);
+        assert_eq!(renderer::restore(&[0,4],5,renderer::anchor(&starts,rows.len(),1)),2);
     }
     #[test]
     fn source_links_follow_wrapping(){

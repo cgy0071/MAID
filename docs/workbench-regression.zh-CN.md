@@ -294,6 +294,10 @@ awo_codex_continuous_contract 的三轮首次回执均由真实 Codex CLI 调用
 - rc.20 与 0.12.0 试包各通过 Rust 默认测试 298 项，默认跳过 35 项；各通过解包冒烟 5 项。从 rc.19 分别升级，均恢复 2 个 Codex 绑定，无额外窗口。隔离渠道切换、损坏包拒绝、自定义索引保留、预览版阅读器分屏模拟退出与鼠标恢复通过。
 - 本地试包 SHA-256：rc.20 为 `72da6f412b06a79f58702dbe18783daf8e5efd83d33adc15be80ad11186c1612`；0.12.0 为 `96143860d1e7d7dfbbd41830bd0e335ee04f1121cd39763f33419c08d4fbe4dc`。未发布。
 
+## 2026-12-22 开发分支：阅读器定位
+
+preview_tracks_source_after_equations_and_resize 通过模拟终端检查中文长段落、多行公式后同一目标行在源码与预览间切换、宽度 9–40 列重排时仍可见。公式块定位到起始行，长行内按相对进度近似恢复，不保证同一字符。未闭合公式按原始行分别索引。默认 Rust 302 通过、41 忽略。reader-anchor-1222 开发试包通过 Windows 解包冒烟、分屏实时刷新、Ctrl+C 和鼠标新建三轮。实机远程阅读位置未复核。
+
 ## 2026-12-22 开发分支：秘书启动参数
 
 适配器注册表声明秘书启动限制和提示词参数。secretary_brief_is_interactive 核对 Codex、AGY、Claude、Pi、OpenCode 新建及恢复参数：仅新建添加提示词，恢复保留既有客户端限制。Pi、OpenCode 没有新增文件系统限制。未注册项、Shell、恢复 Shell 不注入提示词。参数断言不等于实机权限验证。

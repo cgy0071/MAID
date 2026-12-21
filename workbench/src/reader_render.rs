@@ -71,7 +71,8 @@ pub(super) fn indexed(text:&str,source:bool,color:bool,width:u16,starts:&mut Vec
     let mut pending=String::new();
     let mut opening=0;
     for (index,line) in text.lines().enumerate(){
-        if source { starts.push(rows.len()); }
+        // All lines of a display equation point to its first rendered row.
+        starts.push(rows.len());
         let normalized;
         let line=if !source && !code && !line.contains('\x60') && line.contains('\\'){
             normalized=line.replace("\\(","$").replace("\\)","$").replace("\\[","$$").replace("\\]","$$");
@@ -84,7 +85,7 @@ pub(super) fn indexed(text:&str,source:bool,color:bool,width:u16,starts:&mut Vec
         let formula=themed(color,EQUATION);
         let mono=themed(color,Color::Rgb(164,198,165));
         if source{spans.push(Span::raw(line.to_owned()))}
-        else if t.starts_with("~~~") || t.starts_with("\x60\x60\x60"){
+        else if !display && (t.starts_with("~~~") || t.starts_with("\x60\x60\x60")){
             code=!code;
             spans.push(Span::styled(t[3..].to_owned(),mono));
         }else if code{spans.push(Span::styled(line.to_owned(),mono))}
@@ -144,11 +145,28 @@ pub(super) fn indexed(text:&str,source:bool,color:bool,width:u16,starts:&mut Vec
     // A file can be opened while an agent is still writing its equation.
     // Preserve the original delimiters and line breaks until the block closes.
     if display {
-        for line in text.lines().skip(opening) {
+        for (index,line) in text.lines().enumerate().skip(opening) {
+            starts[index]=rows.len();
             wrap(&mut rows,vec![Span::raw(line.to_owned())],"",Style::default(),width);
         }
     }
     rows
+}
+
+// Reflow a viewport by source line, retaining progress inside long paragraphs.
+pub(super) fn anchor(starts:&[usize], height:usize, offset:usize)->(usize,usize,usize) {
+    let end=starts.partition_point(|&row| row<=offset);
+    if end==0 {return (0,0,1)}
+    let first=starts[end-1];
+    let index=starts.partition_point(|&row| row<first);
+    (index,offset-first,starts.get(end).copied().unwrap_or(height).saturating_sub(first).max(1))
+}
+
+pub(super) fn restore(starts:&[usize], height:usize, (index,part,total):(usize,usize,usize))->usize {
+    let Some(&first)=starts.get(index).or(starts.last()) else{return 0};
+    let end=starts.partition_point(|&row|row<=first);
+    let size=starts.get(end).copied().unwrap_or(height).saturating_sub(first);
+    first+part.saturating_mul(size)/total
 }
 
 fn wrap(rows:&mut Vec<Line<'static>>, spans:Vec<Span<'static>>, prefix:&str, rail:Style, width:u16) {
