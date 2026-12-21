@@ -1,4 +1,4 @@
-# Exercise only the host guidance, without installing anything or contacting a host.
+# Exercise host guidance and release selection without installation or network access.
 $ErrorActionPreference = 'Stop'
 $tokens = $null
 $errors = $null
@@ -33,3 +33,41 @@ foreach ($NoPath in @($true, $false)) {
     }
 }
 Write-Output 'PASS: installer host guidance (4 cases)'
+
+$assetFunction = $tree.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Get-ReleaseAsset'
+}, $true)
+. ([scriptblock]::Create($assetFunction.Extent.Text))
+
+function Get-MaidReleaseMetadata($Uri, $Method) {
+    if ($Uri -ceq "$base.atom") { return @{Content=$feedBody} }
+    if ($Uri -ceq "$base/download/v$expected/MAID-$expected-windows-x64.sha256") {
+        return @{Content=("a" * 64 + "  MAID-$expected-windows-x64.zip")}
+    }
+    throw "Unexpected metadata request: $Uri"
+}
+
+$base = 'https://github.com/cgy0071/MAID/releases'
+$expected = '0.12.0-rc.20'
+$entries = foreach ($v in @('0.12.0', '0.12.0-rc.9', $expected, '0.11.9-rc.99', '0.13.0-beta.1')) {
+    "<entry><link href='$base/tag/v$v'/></entry>"
+}
+$feedXml = "<feed xmlns='http://www.w3.org/2005/Atom'>$($entries -join '')</feed>"
+foreach ($bytes in @($false, $true)) {
+    $feedBody = $feedXml
+    if ($bytes) { $feedBody = [Text.Encoding]::UTF8.GetBytes(([char]0xfeff).ToString() + $feedXml) }
+    $asset = Get-ReleaseAsset '' 'preview'
+    if ($asset.Version -cne $expected -or $asset.Url -cne "$base/download/v$expected/MAID-$expected-windows-x64.zip") {
+        throw 'Incorrect preview asset'
+    }
+}
+$feedBody = "<feed><entry><link href='$base/tag/v0.12.0'/></entry></feed>"
+try {
+    Get-ReleaseAsset '' 'preview'
+    throw 'Unexpected stable fallback'
+} catch {
+    if ($_.Exception.Message -notlike 'No preview release found.*') { throw }
+}
+Write-Output 'PASS: preview selection (text, bytes, no RC)'

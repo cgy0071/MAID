@@ -68,7 +68,12 @@ function Get-ReleaseAsset([string]$Tag, [string]$Track) {
         # Public feed avoids the anonymous GitHub API quota. Ignore drafts,
         # stable tags and non-RC builds. Never silently fall back to stable.
         $feed = Get-MaidReleaseMetadata "$releaseRoot.atom"
-        $xml = [xml]$feed.Content
+        $content = if ($feed.Content -is [byte[]]) {
+            [Text.Encoding]::UTF8.GetString($feed.Content)
+        } else {
+            [string]$feed.Content
+        }
+        $xml = [xml]$content.TrimStart([char]0xfeff)
         $latest = [version]'0.0.0.0'
         foreach ($entry in $xml.feed.entry) {
             if ($entry.link.href -cmatch '^https://github\.com/cgy0071/MAID/releases/tag/v(\d+\.\d+\.\d+)-rc\.(\d+)$') {
