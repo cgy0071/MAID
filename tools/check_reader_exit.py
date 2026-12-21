@@ -63,7 +63,9 @@ def exercise(base):
             if not screen.returncode and label in screen.stdout:
                 return screen.stdout
             time.sleep(0.1)
-        raise TimeoutError(label)
+        # Only include the isolated fixture's title and footer for diagnostics.
+        rows = screen.stdout.splitlines()
+        raise TimeoutError(f"{label}: rc={screen.returncode}, title={rows[:1]}, footer={rows[-1:]}")
 
     def tap(label):
         for y, line in enumerate(until(label).splitlines(), 1):
