@@ -82,7 +82,7 @@ def verify(archive, *, reader_exit=False):
                 raise SystemExit(f"{probe} smoke failed ({error.returncode}): {detail}") from None
         if reader_exit:
             probe = Path(__file__).resolve().with_name("check_reader_exit.py")
-            subprocess.run([sys.executable, "-B", "-X", "utf8", probe, exe],
+            subprocess.run([sys.executable, "-B", "-X", "utf8", probe, exe, "--cycles", "3"],
                            cwd=root, env=env, check=True, timeout=180)
     print(f"Verified {archive.name} {digest}")
 

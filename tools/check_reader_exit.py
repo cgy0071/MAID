@@ -1,4 +1,5 @@
 """ConPTY mouse recovery check. Requires Windows, rustc, pywinpty and psutil."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -31,7 +32,7 @@ for i in range(b[6],b[8]+1):
 """
 
 
-def exercise(base):
+def exercise(base, cycles):
     project = base / "work"
     project.mkdir()
     document = ("中" * 100 + "\n\n") * 20 + "before\n**TARGET42**\n" + "after\n" * 100
@@ -121,16 +122,25 @@ def exercise(base):
         tap("[New chat]")
         restarted = client(234)
         assert restarted != original
-        tap("prompt")
-        until("TYPING")
-        term.write("\x03")
-        screen = until("CLIENT EXITED")
-        assert "READ ONLY" not in screen.upper() and "TYPING" not in screen
-        # The fixture has no saved conversation. Ctrl+C recovery must
-        # distinguish a new chat from resuming a verified history.
-        assert "No verified history" in screen and "[S Use Shell]" in screen
-        tap("[R New chat]")
-        assert client(234) != restarted
+        for cycle in range(1, cycles + 1):
+            process = psutil.Process(int(restarted))
+            assert Path(process.exe()) == base / "codex.exe"
+            tap("prompt")
+            until("TYPING")
+            term.write("\x03")
+            try:
+                screen = until("CLIENT EXITED")
+            except TimeoutError as exc:
+                state = "still running" if process.is_running() else "terminated"
+                raise TimeoutError(f"Ctrl+C cycle {cycle}: client {state}; {exc}") from exc
+            assert not process.is_running(), "Recovery displayed for a live client"
+            assert "READ ONLY" not in screen.upper() and "TYPING" not in screen
+            # The fixture has no saved conversation. Ctrl+C recovery must
+            # distinguish a new chat from resuming a verified history.
+            assert "No verified history" in screen and "[S Use Shell]" in screen
+            tap("[R New chat]")
+            previous, restarted = restarted, client(234)
+            assert restarted != previous
     finally:
         if term.isalive():
             term.close(force=True)
@@ -144,13 +154,19 @@ def exercise(base):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("--cycles", type=int, default=1)
+    args = parser.parse_args()
+    if args.cycles < 1:
+        parser.error("--cycles must be positive")
     folder = tempfile.TemporaryDirectory(prefix="maid-reader-")
     root = Path(folder.name)
     try:
-        shutil.copy2(sys.argv[1], root / "maid.exe")
+        shutil.copy2(args.exe, root / "maid.exe")
         subprocess.run(["rustc", str(Path(__file__).with_name("reader_exit_fixture.rs").resolve()),
                         "-o", "codex.exe"], cwd=root, check=True)
-        exercise(root)
+        exercise(root, args.cycles)
     finally:
         # ConPTY can hold its working directory briefly after the client exits.
         deadline = time.monotonic() + 5
@@ -162,7 +178,7 @@ def main():
                 if exc.winerror != 32 or time.monotonic() >= deadline:
                     raise
                 time.sleep(0.1)
-    print("PASS: live reader updates, split restart, Ctrl+C and mouse New chat")
+    print(f"PASS: live reader updates, split restart, Ctrl+C and mouse New chat ({args.cycles} cycles)")
 
 
 if __name__ == "__main__":
