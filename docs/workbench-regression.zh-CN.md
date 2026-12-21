@@ -1,5 +1,9 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 分屏自动刷新与 Ctrl+C 恢复
+
+用 D:/anaconda/python.exe 3.12.4 运行 tools/check_reader_exit.py，分别传入 06c5e3c 的 rc.20 与正式候选解包程序。Windows ConPTY 双包通过：文档分屏时由模拟客户端主动输出，无键鼠操作即可读到更新。模拟自行退出后点击分屏 Restart 得到新进程；再点击提示符进入 TYPING，向终端发送 Ctrl+C，恢复页显示 CLIENT EXITED、No verified history 和 Use Shell，不再标为只读或输入中。点击 New chat 再次得到新进程。模拟客户端不产生历史，未核验真实 Codex 的退出次数或对话续接。自行退出与 Ctrl+C 两条路径的按钮文案仍不同。
+
 ## 2026-12-22 不依赖 AWO 检出的审核回归
 
 AWO 远端裸副本 HEAD d08874b13685e92ad0e996861936cf39d735e98e，检查全部本地可见引用的历史，未找到 scripts/maid_bridge.py、scripts/maid_rpc.py、scripts/awo_agent.py。保留 CI 固定版本。现有秘书测试发现命令包含 ReviewContract。仅复制 tools 下秘书 Python 文件到临时目录，使用 Python -I -B 运行 ReviewContract，3.12.4、3.10.11 各 2/2；完整秘书测试各 36/36。合成两轮序号 5、9 允许穿插其他任务；倒序、重复、越界、父任务或窗口错配均不得显示通过。QQ 和微信分别核对一退回一通过、撤权后排队回复拒绝。另用本地 AWO 工作树复跑 awo_figure_caption_contract 通过。未运行托管 CI。

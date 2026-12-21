@@ -11,6 +11,7 @@ extern "system" {
 fn main() {
     print!("\x1b[?1049h");
     let mut last = 0;
+    let mut refreshed = false;
     for _ in 0..500 {
         if Path::new("exit-test").exists() {
             return;
@@ -20,6 +21,11 @@ fn main() {
         let ok = unsafe { GetConsoleScreenBufferInfo(GetStdHandle(-11), info.as_mut_ptr()) };
         assert_ne!(ok, 0);
         let width = info[0];
+        if !refreshed && Path::new("refresh-test").exists() {
+            print!("\x1b[8;1HREAD-ONLY-UPDATE");
+            std::io::stdout().flush().unwrap();
+            refreshed = true;
+        }
         if last != width {
             last = width;
             print!("\x1b[H\x1b[2Jdemo.html:42:8\r\nnotes.md#L42\r\nWidth={width} PID={}\r\n{}\r\nprompt\r\n",

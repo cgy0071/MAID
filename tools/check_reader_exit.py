@@ -107,13 +107,28 @@ def exercise(base):
         tap(":42:8")
         verify_source("demo.html")
         assert client(104) == original
+        refresh = project / "refresh-test"
+        refresh.touch()
+        assert "demo.html" in until("READ-ONLY-UPDATE")
+        refresh.unlink()
         flag = project / "exit-test"
         flag.touch()
         screen = until("Open recovery")
         flag.unlink()
         assert "CLIENT EXITED" in screen and "Read only" not in screen and "demo.html" in screen
         tap("[Restart]")
-        assert client(234) != original
+        restarted = client(234)
+        assert restarted != original
+        tap("prompt")
+        until("TYPING")
+        term.write("\x03")
+        screen = until("CLIENT EXITED")
+        assert "READ ONLY" not in screen.upper() and "TYPING" not in screen
+        # The fixture has no saved conversation. Ctrl+C recovery must
+        # distinguish a new chat from resuming a verified history.
+        assert "No verified history" in screen and "[S Use Shell]" in screen
+        tap("[R New chat]")
+        assert client(234) != restarted
     finally:
         if term.isalive():
             term.close(force=True)
@@ -145,7 +160,7 @@ def main():
                 if exc.winerror != 32 or time.monotonic() >= deadline:
                     raise
                 time.sleep(0.1)
-    print("PASS: reader split, simulated exit, mouse recovery and new client")
+    print("PASS: live reader updates, split restart, Ctrl+C and mouse New chat")
 
 
 if __name__ == "__main__":
