@@ -78,6 +78,14 @@ If the sender says the target client is asking for approval, open the target con
 
 If a task has no receipt and you have checked the target, select **Review receipt** in that target conversation (or Alt+R in read-only mode). **Keep waiting** is the default. **Stop waiting** records no verified completion, keeps the conversation open and sends no input. Review the target prompt and choose **Allow next task** again before sending any queued work.
 
+## Recover a conversation after exit
+
+The client handles Ctrl+C. When **CLIENT EXITED** appears, click **Restart** in the chat pane. In a document split, click **Open recovery** or press Esc for more options. **New chat** means the original history could not be verified. A new chat keeps the role, task and handoff. Check History first if you need the original messages. **Close** removes the window.
+
+## Notification sounds
+
+The host plays the Windows information sound when work settles to idle and the warning sound for an approval prompt. Idle does not mean the task passed review. Run `maid --secretary-guide en` for mute instructions.
+
 ## Review project changes
 
 Select a repository root or its conversation and press Alt+D. R refreshes the tracked diff. Untracked files appear by name only. W and Enter create a new branch and worktree at HEAD next to the project index. Existing edits stay in the original folder.

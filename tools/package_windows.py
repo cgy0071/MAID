@@ -38,6 +38,10 @@ def release_environment(roots):
 
 
 def verify_content(data, name, roots):
+    if name.startswith(("START-HERE", "secretary-guide")) and name.endswith(".md"):
+        text = data.decode("utf-8")
+        if "???" in text or "\ufffd" in text:
+            raise SystemExit(f"Refusing to package {name}: damaged guide text")
     data = data.lower()
     for label, path, _ in roots:
         for value in path_spellings(path):
@@ -55,9 +59,9 @@ def package_contents(exe, app, dependencies):
             b'"%~dp0maid.exe" %*\r\nexit /b %errorlevel%\r\n'
         )
         yield "MAID-Demo.cmd", preview + b'"%~dp0maid.exe" --demo\r\n'
-        for name in ("docs/roadmap.zh-CN.md", "docs/project-skills.zh-CN.md",
-                     "skills/maid-project-files/SKILL.md", "skills/maid-project-files/agents/openai.yaml"):
-            yield name, (ROOT / name).read_bytes()
+    for name in ("docs/roadmap.zh-CN.md", "docs/project-skills.zh-CN.md",
+                 "skills/maid-project-files/SKILL.md", "skills/maid-project-files/agents/openai.yaml"):
+        yield name, (ROOT / name).read_bytes()
     for source, name in (
         (exe, "maid.exe"),
         (ROOT / "skills/maid-workbench/SKILL.md", "skills/maid-workbench/SKILL.md"),
@@ -68,7 +72,14 @@ def package_contents(exe, app, dependencies):
         (ROOT / "docs/windows-workbench.md", "START-HERE.md"),
         (ROOT / "docs/windows-workbench.zh-CN.md", "START-HERE.zh-CN.md"),
     ):
-        yield name, source.read_bytes()
+        data = source.read_bytes()
+        if name.startswith("START-HERE"):
+            # These documents move from docs/ to the ZIP root, without the repository.
+            base = b"https://github.com/cgy0071/MAID/blob/main/"
+            data = data.replace(b"](../install.ps1)", b"](" + base + b"install.ps1)")
+            for doc in (b"roadmap.zh-CN.md", b"project-skills.zh-CN.md"):
+                data = data.replace(b"](" + doc + b")", b"](docs/" + doc + b")")
+        yield name, data
     for package in dependencies:
         if package["id"] == app["id"]:
             continue

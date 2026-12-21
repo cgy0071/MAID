@@ -2,6 +2,10 @@
 
 ## v0.12.0-rc.20 - Preview candidate
 
+- Restart an exited client directly from the document split. Open recovery still offers additional actions.
+- Play distinct Windows system sounds for work returning to idle and for approval prompts. See the secretary guide for workspace mute instructions.
+- Restore the Chinese project review and client discovery instructions in the portable guide.
+
 - Show CLIENT EXITED and clickable recovery shortcuts after client exit. Refresh the first frame after restarting in the same window.
 - Fit local fullscreen clients beside documents and keep centered composer borders intact on narrow displays.
 - Recognize the Codex composer border when checking the pinned model after a long paste.
