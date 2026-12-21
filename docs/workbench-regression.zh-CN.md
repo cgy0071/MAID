@@ -102,6 +102,8 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 ## 2026-12-22 双包与 MCP 复验
 
+新增专项 `packaged_codex_context_offline`（沿用 packaged_codex_upgrade_offline 的环境变量，单独加 --ignored 运行）。使用下列已解包的两个目标程序分别从 rc.19 升级；Codex CLI 0.179.0 恢复两个合成会话后，通过 Reviewer 的 ConPTY 输入触发本机回环模型指定的 window_context 工具调用。验证客户端实际回传的项目、角色、任务、交接、非秘书身份及 verified_resume=true。两条路径各通过一次。未验证在线模型自主选择工具、审批或主动报告。两份测试树默认 Rust 各 298 通过、36 跳过。新增测试修改了 host.rs，最终发版须重建并复验指纹。
+
 保持宿主指纹检查开启。bridge.rs 即使仅改内联测试也会改变宿主指纹；遇到 Old host differs from test build 时，先核对源码并重新构建、解包两个目标，再运行下文双向切换专项。
 
 - 隔离 Shell 从自身环境启动解包程序的 --receipt-tool，通过 JSONL 调用 set_role 和 window_context，回读中文角色“审核员”、项目及非秘书身份；workspace_status 和不存在的投递 awo_report 均返回错误。双向切换均保留原输入权与草稿。此项由测试驱动，不代表模型自主调用。

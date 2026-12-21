@@ -3526,6 +3526,9 @@ mod tests {
     run_upgrade_fixture(true,true,true,true)
  }
  fn offline_codex_provider(lifetime:Duration)->Result<u16>{
+    offline_codex_server(lifetime,None)
+ }
+ fn offline_codex_server(lifetime:Duration,probe:Option<std::sync::mpsc::Sender<serde_json::Value>>)->Result<u16>{
 
         use std::io::{Read,Write};
         let listener=std::net::TcpListener::bind("127.0.0.1:0")?;
@@ -3533,6 +3536,7 @@ mod tests {
         listener.set_nonblocking(true)?;
         thread::spawn(move||{
             let until=Instant::now()+lifetime;
+            let mut called=false;
             while Instant::now()<until {
                 let Ok((mut stream,_))=listener.accept() else {thread::sleep(Duration::from_millis(10));continue};
                 let _=stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -3551,7 +3555,19 @@ mod tests {
                     let _=stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                     continue;
                 }
-                let item=json!({"type":"message","id":"msg_fixture","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Offline fixture reply"}]});
+                let mut item=json!({"type":"message","id":"msg_fixture","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Offline fixture reply"}]});
+                if let Some(tx)=&probe {
+                    let Some(end)=buf[..n].windows(4).position(|w|w==b"\r\n\r\n") else {continue};
+                    let req=serde_json::from_slice::<serde_json::Value>(&buf[end+4..n]).unwrap_or_default();
+                    let inputs=req["input"].as_array().map(Vec::as_slice).unwrap_or_default();
+                    if let Some(out)=inputs.iter().find(|v|v["type"]=="function_call_output" && v["call_id"]=="ctx_probe"){
+                        let _=tx.send(out["output"].clone());
+                    } else if !called && inputs.iter().any(|v|v["role"]=="user" && v["content"].to_string().contains("offline-context-probe")){
+                        called=true;
+                        item=json!({"type":"function_call","id":"fc_probe","call_id":"ctx_probe",
+                            "namespace":"mcp__maid_receipts","name":"window_context","arguments":"{}"});
+                    }
+                }
                 let body=[
                     json!({"type":"response.created","response":{"id":"resp_fixture"}}),
                     json!({"type":"response.output_item.added","output_index":0,"item":item}),
@@ -3628,9 +3644,23 @@ wire_api = "responses"
  #[test]
  #[ignore = "requires installed Codex and MAID_TEST_OLD_EXE / MAID_TEST_NEW_EXE from verified Windows packages"]
  fn packaged_codex_upgrade_offline()->Result<()> {
+    packaged_upgrade(false)
+ }
+ #[test]
+ #[ignore = "requires packaged Codex upgrade fixtures and local loopback MCP"]
+ fn packaged_codex_context_offline()->Result<()> {
+    packaged_upgrade(true)
+ }
+ fn packaged_upgrade(probe:bool)->Result<()> {
     let base=std::env::temp_dir().join(format!("maid-gate-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
     std::fs::create_dir(&base)?;
     let (home,project,key)=upgrade_history(&base,true,false)?;
+    let (tx,rx)=std::sync::mpsc::channel();
+    if probe {
+        let port=offline_codex_server(Duration::from_secs(70),Some(tx))?;
+        let config=home.join("config.toml");
+        std::fs::write(&config,std::fs::read_to_string(&config)?.replace("127.0.0.1:1/", &format!("127.0.0.1:{port}/")))?;
+    }
     let index=base.join("projects.json");
     std::fs::write(&index,json!({"projects":{"Gate":{"repository":project}}}).to_string())?;
     let state=crate::startup::installed_host_state(&index)?;
@@ -3696,7 +3726,23 @@ wire_api = "responses"
     verify(&old)?;
     ensure!(next.arg("--upgrade-host").status()?.success(),"Upgrade failed");
     let new=Host::negotiated_existing(&state)?;
-    let result=verify(&new);
+    let result=verify(&new).and_then(|_|->Result<()>{
+        if probe {
+            let window=&expected[0].0;
+            new.acquire(window)?;
+            new.input(window,b"offline-context-probe")?;
+            thread::sleep(Duration::from_millis(250));
+            new.input(window,b"\r")?;
+            let output=rx.recv_timeout(Duration::from_secs(20)).context("No Codex MCP response")?;
+            let text=output.as_str().or_else(||output.as_array()?.last()?["text"].as_str())
+                .context("Missing MCP text")?;
+            let ctx:serde_json::Value=serde_json::from_str(text).context("Invalid MCP context")?;
+            ensure!(ctx["client"]=="codex" && ctx["project"]=="project" && ctx["verified_resume"]==true
+                && ctx["role"]=="Reviewer" && ctx["task"]=="Inspect" && ctx["handoff"]=="Verify"
+                && ctx["secretary"]==false,"Wrong restored context");
+        }
+        Ok(())
+    });
     for (window,..) in &expected {new.close(window)?;}
     new.stop_if_idle()?;
     ensure!(new.version==env!("CARGO_PKG_VERSION"),"Wrong replacement version");
