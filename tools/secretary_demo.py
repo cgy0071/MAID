@@ -23,7 +23,7 @@ def session(db, root, platform, commands):
     drafts.initialize(db)
     (root / "report.md").write_bytes(b"# Demo\n")
     peer = channel.Peer(platform, "demo-work", "owner", "owner", True)
-    binding = channel.bind(db, peer, {"demo": ["w1"]}, queries={"demo": ["status", "tasks", "alerts"]},
+    binding = channel.bind(db, peer, {"demo": ["w1"]}, queries={"demo": ["status", "tasks", "alerts", "reviews"]},
                            catalogs={"demo": (root, ["report.md"])})
     chat = WorkChat(peer, binding)
     identity = ("demo", "w1", "Writer", "demo-instance")
@@ -34,6 +34,7 @@ def session(db, root, platform, commands):
                                       recent_incoming=[
                                       dict(mode="awo", status="done", id="demo-task")]))])
     preview = None
+    snapshot["reviews"] = {("w1", "demo-task"): {"review": "pending_review", "rounds": 1}}
     for number, command in enumerate(commands, 1):
         command = command.strip()
         if command == "quit":
@@ -70,7 +71,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", choices=["qq", "weixin"])
     args = parser.parse_args()
-    print("Offline demo only | status demo | tasks demo | alerts demo | files demo | draft new.md Write report | confirm | quit")
+    print("Offline demo only | status demo | tasks demo | reviews demo | alerts demo | files demo | draft new.md Write report | confirm | quit")
     with tempfile.TemporaryDirectory(prefix="maid-demo-") as folder:
         root = Path(folder)
         with closing(channel.open_store(root / "demo.sqlite")) as db:

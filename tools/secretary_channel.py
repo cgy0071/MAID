@@ -31,7 +31,7 @@ def open_store(path):
             PRIMARY KEY(binding,project,window));
         CREATE TABLE IF NOT EXISTS query_permissions (
             binding TEXT REFERENCES bindings, project TEXT NOT NULL,
-            action TEXT NOT NULL CHECK(action IN ('status','tasks','files','alerts')),
+            action TEXT NOT NULL CHECK(action IN ('status','tasks','files','alerts','reviews')),
             PRIMARY KEY(binding,project,action));
         CREATE TABLE IF NOT EXISTS inbox (
             channel TEXT, binding TEXT REFERENCES bindings, chat TEXT, event TEXT,
@@ -54,7 +54,9 @@ def open_store(path):
     # Older stores constrain the action names. Preserve exactly their grants.
     def legacy_permissions():
         schema, = db.execute("SELECT sql FROM sqlite_master WHERE name='query_permissions'").fetchone()
-        return "CHECK(action IN ('status','tasks','files'))" in schema
+        return any(pattern in schema for pattern in (
+            "CHECK(action IN ('status','tasks','files'))",
+            "CHECK(action IN ('status','tasks','files','alerts'))"))
 
     if legacy_permissions():
         with db:
@@ -62,7 +64,7 @@ def open_store(path):
             if legacy_permissions():
                 db.execute("""CREATE TABLE query_permissions_next (
                     binding TEXT REFERENCES bindings, project TEXT NOT NULL,
-                    action TEXT NOT NULL CHECK(action IN ('status','tasks','files','alerts')),
+                    action TEXT NOT NULL CHECK(action IN ('status','tasks','files','alerts','reviews')),
                     PRIMARY KEY(binding,project,action))""")
                 db.execute("INSERT INTO query_permissions_next SELECT binding,project,action FROM query_permissions")
                 db.execute("DROP TABLE query_permissions")
@@ -126,8 +128,8 @@ def bind(db, peer, projects, *, catalogs=None, queries=None):
             db.executemany("INSERT INTO grants VALUES(?,?,?)",
                            [(binding, project, window) for window in windows])
             actions = queries.get(project, ())
-            if not isinstance(actions, (list, tuple)) or not set(actions) <= {"status", "tasks", "alerts"}:
-                raise ValueError("Expected explicit status, tasks or alerts permissions")
+            if not isinstance(actions, (list, tuple)) or not set(actions) <= {"status", "tasks", "alerts", "reviews"}:
+                raise ValueError("Expected explicit status, tasks, alerts or reviews permissions")
             allowed = set(actions)
             if project in (catalogs or {}):
                 allowed.add("files")
@@ -166,8 +168,7 @@ def receive(db, peer, event, snapshot):
     return receive_event(db, peer, event, snapshot)[0]
 
 
-def recent_tasks(project, rows):
-    counts = dict.fromkeys(("queued", "sent", "done", "failed", "cancelled", "other"), 0)
+def _task_records(rows):
     seen = {}
     for index, row in enumerate(rows):
         recent = row["progress"].get("recent_incoming")
@@ -187,7 +188,25 @@ def recent_tasks(project, rows):
                         raise ValueError("Conflicting host task records")
                     continue
                 seen[task_id] = record
-                counts[status if isinstance(status, str) and status in counts else "other"] += 1
+                yield row["progress"]["window"], task_id, item["mode"], status
+
+
+def recent_reviews(project, rows, reviews):
+    """Join only local reviewer projections to authorized AWO receipt IDs."""
+    counts = dict.fromkeys(("pending_review", "repair", "accepted", "unknown"), 0)
+    for window, delivery, mode, status in _task_records(rows):
+        if mode != "awo" or status != "done":
+            continue
+        phase = reviews.get((window, delivery), {}).get("review")
+        counts[phase if isinstance(phase, str) and phase in counts else "unknown"] += 1
+    return f"{project}: AWO rounds in last 5 incoming/window: " + " ".join(
+        f"{key}={value}" for key, value in counts.items())
+
+
+def recent_tasks(project, rows):
+    counts = dict.fromkeys(("queued", "sent", "done", "failed", "cancelled", "other"), 0)
+    for _, _, _, status in _task_records(rows):
+        counts[status if isinstance(status, str) and status in counts else "other"] += 1
     # The host records a reply, not the reviewer's decision.
     summary = " ".join(f"{'replied' if key == 'done' else key}={value}"
                        for key, value in counts.items())
@@ -240,8 +259,8 @@ def receive_event(db, peer, event, snapshot):
     if (channel, chat) != (peer.channel, peer.chat):
         raise PermissionError("Channel mismatch")
     command, _, project = text.partition(" ")
-    if command not in ("status", "tasks", "files", "alerts") or not project or any(c.isspace() for c in project):
-        raise ValueError("Expected status, tasks, alerts or files followed by PROJECT_ID")
+    if command not in ("status", "tasks", "files", "alerts", "reviews") or not project or any(c.isspace() for c in project):
+        raise ValueError("Expected status, tasks, alerts, reviews or files followed by PROJECT_ID")
     key = channel, binding, chat, event_id
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -266,6 +285,8 @@ def receive_event(db, peer, event, snapshot):
                 f"{name} | {size} B | {modified}" for name, size, modified in files)
         elif command == "tasks":
             body = recent_tasks(project, rows)
+        elif command == "reviews":
+            body = recent_reviews(project, rows, snapshot.get("reviews", {}))
         elif command == "alerts":
             body = recent_alerts(project, rows)
         else:

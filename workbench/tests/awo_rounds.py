@@ -20,7 +20,8 @@ sys.path.insert(0, str(awo / "scripts"))
 from awo_agent import run
 from maid_rpc import MaidRPC
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from secretary_review import review_summary
+from secretary_review import review_summary, review_snapshot
+from secretary_channel import recent_reviews
 
 reviewer_rule = dict(models=["Gemini 4 Neon"], reasoning="medium")
 
@@ -262,6 +263,19 @@ assert chain[1]["parent"] == chain[0]["task"]
 assert [r["delivery"] for r in chain] == list(host.packets)
 assert [e["id"] for e in host.events()] == list(host.packets)
 assert not host.events(2)
+
+# Project only verified outcomes for this host window. No review file or
+# report text passes through the private query formatter.
+window = host.lookup(host.events()[0]["key"])["to"]["session_id"]
+records = [dict(id=r["delivery"], mode="awo", status="done") for r in chain]
+links = {(window, r["delivery"]): r["task"] for r in chain}
+rows = [dict(secretary=False, progress=dict(window=window, recent_incoming=records))]
+snapshot = review_snapshot(dict(windows=rows), links, evidence=lambda t: cli("evidence", t),
+                           events=host.events, lookup=host.lookup)
+assert recent_reviews("demo", rows, snapshot["reviews"]) == (
+    "demo: AWO rounds in last 5 incoming/window: pending_review=0 repair=1 accepted=1 unknown=0")
+assert review_summary(task, evidence=lambda t: cli("evidence", t), events=host.events,
+                      lookup=host.lookup, expected=(window, chain[0]["delivery"])) == {"review": "unknown"}
 
 if plan:
     caption = advance()["nodes"]["caption"]

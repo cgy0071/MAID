@@ -1,7 +1,24 @@
 """Local reviewer-side projection. Never accept evidence from chat text."""
 
 
-def review_summary(task, *, evidence, events, lookup):
+def review_snapshot(snapshot, assignments, *, evidence, events, lookup):
+    """Enrich a host snapshot with controller-local (window, delivery) -> task links."""
+    reviews = {}
+    for row in snapshot["windows"]:
+        if row["secretary"]:
+            continue
+        progress = row["progress"]
+        for item in progress.get("recent_incoming", []):
+            if item.get("mode") != "awo" or item.get("status") != "done":
+                continue
+            pair = progress["window"], item["id"]
+            if pair in assignments and pair not in reviews:
+                reviews[pair] = review_summary(assignments[pair], evidence=evidence,
+                                               events=events, lookup=lookup, expected=pair)
+    return dict(snapshot, reviews=reviews)
+
+
+def review_summary(task, *, evidence, events, lookup, expected=None):
     """Use the authorized controller's verified evidence and same-owner host callbacks.
 
     Return only the latest disposition and round count. A partial event page,
@@ -32,6 +49,9 @@ def review_summary(task, *, evidence, events, lookup):
             if not isinstance(key, str) or not key.strip():
                 return unknown
             record = lookup(key)
+            if expected is not None and generation == len(chain):
+                if (record["to"]["session_id"], row["delivery"]) != expected:
+                    return unknown
             if (not record or record["key"] != key or record["id"] != row["delivery"]
                     or record["status"] != "done" or type(record["seq"]) is not int
                     or record["seq"] != seq or not isinstance(row["report"], dict)

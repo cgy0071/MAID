@@ -47,7 +47,7 @@ class DraftContract(unittest.TestCase):
     def test_offline_private_chat_entry(self):
         script = Path(__file__).with_name("secretary_demo.py")
         for platform in ("qq", "weixin"):
-            commands = ("status demo\ntasks demo\nalerts demo\nfiles demo\nstatus other\n"
+            commands = ("status demo\ntasks demo\nreviews demo\nalerts demo\nfiles demo\nstatus other\n"
                         "draft old.md old\ndraft incomplete\nconfirm\n"
                         "draft new.md 撰写报告\nconfirm\nconfirm\nquit\nstatus demo\n")
             result = subprocess.run([sys.executable, "-X", "utf8", "-B", str(script), platform],
@@ -58,6 +58,7 @@ class DraftContract(unittest.TestCase):
                 self.assertIn(marker, output)
             self.assertEqual(output.count("live=1/1"), 1)
             self.assertIn("idle_after_work=1 approval_prompts=1", output)
+            self.assertIn("pending_review=1 repair=0 accepted=0 unknown=0", output)
             self.assertEqual(output.count("No current draft."), 2)
             self.assertEqual(output.count("No task dispatched."), 1)
 
@@ -946,7 +947,7 @@ chat.deliver(db, sys.argv[3], submit, now=1)
 
     def test_task_identity_dedup_and_conflicts(self):
         task = dict(id="private", mode="awo", status="done")
-        row = dict(progress=dict(recent_incoming=[task, task.copy()]))
+        row = dict(progress=dict(window="w1", recent_incoming=[task, task.copy()]))
         text = sc.recent_tasks("p", [row])
         self.assertIn("replied=1", text)
         self.assertNotIn("private", text)
@@ -992,6 +993,36 @@ chat.deliver(db, sys.argv[3], submit, now=1)
         with self.assertRaises(PermissionError):
             chat.deliver(self.db, task, self.fail, now=1)
         self.assertEqual(chat.deliver(self.db, status, lambda _: "accepted", now=1), "accepted")
+
+    def test_review_permission_upgrade_and_revoke(self):
+        with self.db:
+            self.db.execute("ALTER TABLE query_permissions RENAME TO saved")
+            self.db.execute("""CREATE TABLE query_permissions (
+                binding TEXT REFERENCES bindings, project TEXT NOT NULL,
+                action TEXT NOT NULL CHECK(action IN ('status','tasks','files','alerts')),
+                PRIMARY KEY(binding,project,action))""")
+            self.db.execute("INSERT INTO query_permissions SELECT * FROM saved")
+            self.db.execute("DROP TABLE saved")
+        event = dict(self.event, text="reviews p")
+        with closing(sc.open_store(self.path)) as db:
+            with self.assertRaises(PermissionError):
+                sc.receive(db, self.peer, event, self.snapshot)
+            sc.revoke(db, self.binding)
+            binding = sc.bind(db, self.peer, {"p": ["w1"]}, queries={"p": ["reviews"]})
+            event["bindingId"] = binding
+            progress = self.snapshot["windows"][0]["progress"]
+            progress["recent_incoming"] = [dict(id=i, mode="awo", status="done", review="accepted")
+                                           for i in ("a", "b", "c", "a")]
+            self.snapshot["reviews"] = {("w1", "a"): {"review": "repair"},
+                                        ("w1", "b"): {"review": "accepted"},
+                                        ("other", "c"): {"review": "accepted"}}
+            request = sc.receive(db, self.peer, event, self.snapshot)
+            body, = db.execute("SELECT body FROM replies WHERE request=?", (request,)).fetchone()
+            self.assertEqual(body, "p: AWO rounds in last 5 incoming/window: "
+                             "pending_review=0 repair=1 accepted=1 unknown=1")
+            sc.revoke_query(db, binding, "p", "reviews")
+            with self.assertRaises(PermissionError):
+                WorkChat(self.peer, binding).deliver(db, request, self.fail, now=5)
 
     def test_alert_permission_upgrade_filters_windows_and_rechecks_grant(self):
         with self.db:

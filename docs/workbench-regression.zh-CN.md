@@ -1,5 +1,11 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 私聊单独授权的审核轮次
+
+QQ 和微信离线演示输入 `reviews demo`。正式接口格式为 `reviews PROJECT_ID`，授权与 tasks 分离。旧权限库升级不自动授权；撤权后拒绝发送排队摘要。只统计每个授权窗口最近五条入站记录中的已回复 AWO 轮次。同一轮去重，退回和后续验收分开计数，不代表整个计划已验收。
+
+审核端用 secretary_review.review_snapshot 将本地 (窗口, 投递) 到任务的映射与已验证证据匹配，结果留在进程内。私聊只收到 pending_review、repair、accepted、unknown 计数。无映射、投递或窗口不匹配时不推断结论。D:/anaconda/python.exe 3.12.4 与隔离 Python 3.10.11 各 35/35；Rust 隔离双轮和图注专项各通过，核对 repair=1 accepted=1 及跨轮错配拒绝。演示使用合成数据，未登录社交账号。
+
 ## 2026-12-22 AWO 本地审核摘要
 
 仅在原审核者有权运行 evidence 的隔离流程中使用 tools/secretary_review.py。逐轮核对 AWO 验证后的原件及父子链、MAID events 的序号和投递 ID、原键 lookup 的终态和回执内容。只返回所查任务的审核状态及轮数，不把某一轮验收当作计划完成。无证据、审核中断造成结论不一致、原图被改或回执不符时返回 unknown。私聊 tasks 仍无审核权限。
