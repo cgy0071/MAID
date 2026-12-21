@@ -257,8 +257,33 @@ class DraftContract(unittest.TestCase):
                 args = (peer, binding, current, receipt["confirmation"])
                 dispatch.approve_local(db, *args, now=2, queue=queue)
                 self.assertIsNone(dispatch.claim_receipt(db, *args))
-                queue.row.update(seq=4, report={"summary": "private", "paths": ["secret"]})
-                dispatch.reconcile(db, *args, queue=queue)
+            with closing(sc.open_store(path)) as db:
+                class Stop:
+                    delays = []
+
+                    def is_set(self):
+                        return len(self.delays) >= 6
+
+                    def wait(self, delay):
+                        self.delays.append(delay)
+                        return self.is_set()
+
+                stop = Stop()
+                self.assertEqual(serve(db, WorkChat(peer, binding), queue=queue, stop=stop,
+                                       resolve=lambda *a: current, submit=self.fail),
+                                 {"waiting_receipt": 6})
+                self.assertEqual(stop.delays, [1, 2, 4, 8, 15, 15])
+                for stale in ("queued", "sent", "failed", "cancelled"):
+                    queue.row.update(status=stale)
+                    with self.assertRaises(ValueError):
+                        dispatch.reconcile(db, *args, queue=queue)
+                queue.row.update(status="done", seq=4, report={"summary": "private", "paths": ["secret"]})
+                # Identity changes after lookup: retain the late receipt for
+                # the original window, but never send it to the replacement.
+                identities = iter([current, (*current[:3], "other")])
+                self.assertEqual(tick(db, WorkChat(peer, binding), queue=queue, now=3,
+                                      resolve=lambda *a: next(identities), submit=self.fail),
+                                 {"identity_changed": 1})
                 queue.row.update(seq=5)
                 with self.assertRaises(ValueError):
                     dispatch.reconcile(db, *args, queue=queue)
@@ -266,7 +291,8 @@ class DraftContract(unittest.TestCase):
                     queue.row = dict(key=queue.row["key"], target=current, delivery="delivery", status=stale)
                     with self.assertRaises(ValueError):
                         dispatch.reconcile(db, *args, queue=queue)
-                self.assertEqual(db.execute("SELECT count(*) FROM terminal_attempts").fetchone(), (0,))
+                self.assertEqual(db.execute("SELECT delivery,outcome FROM terminal_attempts").fetchall(),
+                                 [("delivery", "done")])
             with closing(sc.open_store(path)) as db:
                 self.assertEqual(dispatch.pending_receipts(db, *args[:3]), [args[-1]])
                 self.assertEqual(dispatch.pending_receipts(db, peer, binding,
@@ -398,7 +424,12 @@ class DraftContract(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     dispatch.cancellation_intent(db, key, queue=queue)
                 sc.revoke(db, binding)
-                self.assertEqual(dispatch.revoked_keys(db), [key])
+                self.assertEqual(dispatch.revoked_keys(db), [])
+                queue.status.update(status="queued")
+                self.assertEqual(dispatch.sweep_revoked(db, queue=queue), {})
+                with self.assertRaises(ValueError):
+                    dispatch.cancellation_intent(db, key, queue=queue)
+                queue.status.update(status="done")
                 self.assertEqual(dispatch.cancellation_intent(db, key, queue=queue), {"status": "done"})
                 queue.status.update(delivery="other", status="queued")
                 with self.assertRaises(ValueError):

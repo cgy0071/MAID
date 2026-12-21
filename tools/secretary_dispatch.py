@@ -92,7 +92,9 @@ def reconcile(db, peer, binding, current, confirmation, *, queue):
                           (identifier,)).fetchone() != (seq,):
                 raise ValueError("Receipt sequence changed")
             result["receipt"] = seq
-        if status["status"] in ("cancelled", "failed"):
+        # A terminal observation may precede its receipt. Pin the outcome now
+        # so a late queued snapshot cannot trigger cancellation after revocation.
+        if status["status"] in ("cancelled", "failed", "done"):
             _settle(db, identifier, status["status"])
         return result
 

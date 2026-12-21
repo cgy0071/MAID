@@ -32,7 +32,8 @@ def tick(db, chat, *, queue, resolve, submit, now):
         LEFT JOIN receipt_routes x ON x.confirmation=a.confirmation
         LEFT JOIN replies y ON y.reply=x.reply
         WHERE b.active=1 AND t.active=1 AND b.binding=? AND q.action='tasks'
-          AND NOT EXISTS (SELECT 1 FROM terminal_attempts z WHERE z.delivery=a.delivery)
+          AND NOT EXISTS (SELECT 1 FROM terminal_attempts z
+                          WHERE z.delivery=a.delivery AND z.outcome!='done')
           AND (r.seq IS NULL OR r.claimed=0 OR (y.state='pending' AND y.retry_at<=?))
         ORDER BY a.rowid""", (binding, now)).fetchall()
     for *identity, confirmation, seq in rows:
@@ -44,7 +45,8 @@ def tick(db, chat, *, queue, resolve, submit, now):
             if seq is None:
                 result = dispatch.reconcile(db, peer, binding, current, confirmation, queue=queue)
                 if "receipt" not in result:
-                    counts[result["status"]] += 1
+                    status = result["status"]
+                    counts["waiting_receipt" if status == "done" else status] += 1
                     continue
             # Lookup may have blocked while the client relaunched.
             if resolve(*identity[:2]) != current:
@@ -138,7 +140,7 @@ def serve(db, chat, *, queue, resolve, submit, stop, clock=time.time):
         totals.update(counts)
         # Keep receipt checks responsive; back off on empty or unavailable queues.
         if counts.keys() - {"unknown", "revoked_unknown", "identity_changed", "waiting", "store_busy",
-                            "waiting_query_context", "waiting_preview_context"}:
+                            "waiting_query_context", "waiting_preview_context", "waiting_receipt"}:
             delay = 1
         if stop.wait(delay):
             break

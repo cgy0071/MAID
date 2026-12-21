@@ -1,5 +1,9 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 私聊任务终态先于回执到达
+
+隔离账本先收到无回执的 done，重开后仍拒绝迟到的 queued、sent、failed 和 cancelled。未撤权时仅按原键等待回执，模拟六轮 waiting_receipt，等待间隔 1、2、4、8、15、15 秒。回执补齐但查询期间目标身份改变时，保留回执且不发送；撤权后不再扫描已知 done 任务进行取消。用 D:/anaconda/python.exe 3.12.4 和隔离 Python 3.10.11 各跑 33 项秘书测试。未连接真实账号。
+
 ## 2026-12-22 跨版本技能恢复与真实 Codex MCP
 
 使用下文 06c5e3c 双包的解包程序作为 MAID_TEST_NEW_EXE，以 rc.19 为 MAID_TEST_OLD_EXE，在各目标版本对应的测试树运行 `cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_context_offline -- --ignored --nocapture`。rc.20（4.08 秒）和正式候选（4.07 秒）均通过。隔离旧宿主启用项目文件管理技能，Reviewer 单窗口临时关闭。升级后 Reviewer 和 Planner 两个保存窗口均恢复，额外窗口为零，角色、任务和交接保持，两者均继承项目默认且无窗口覆盖。真实 Reviewer Codex 通过本机回环模型调用 window_context，核对技能名称、项目作用域和完整正文。未执行文件编辑或归档操作。
