@@ -58,13 +58,20 @@ fn inline(mut text:&str,base:Style,color:bool,spans:&mut Vec<Span<'static>>,dept
     if !text.is_empty(){spans.push(Span::styled(text.to_owned(),base))}
 }
 
+#[cfg(test)]
 pub(super) fn render(text:&str,source:bool,color:bool,width:u16)->Vec<Line<'static>>{
+    indexed(text,source,color,width,&mut Vec::new())
+}
+
+pub(super) fn indexed(text:&str,source:bool,color:bool,width:u16,starts:&mut Vec<usize>)->Vec<Line<'static>>{
+    starts.clear();
     let mut rows=vec![];
     let mut code=false;
     let mut display=false;
     let mut pending=String::new();
     let mut opening=0;
     for (index,line) in text.lines().enumerate(){
+        if source { starts.push(rows.len()); }
         let normalized;
         let line=if !source && !code && !line.contains('\x60') && line.contains('\\'){
             normalized=line.replace("\\(","$").replace("\\)","$").replace("\\[","$$").replace("\\]","$$");

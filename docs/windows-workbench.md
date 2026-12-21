@@ -82,6 +82,10 @@ If a task has no receipt and you have checked the target, select **Review receip
 
 The client handles Ctrl+C. When **CLIENT EXITED** appears, click **Restart** in the chat pane. In a document split, click **Open recovery** or press Esc for more options. **New chat** means the original history could not be verified. A new chat keeps the role, task and handoff. Check History first if you need the original messages. **Close** removes the window.
 
+## File links in chat
+
+Click a project path such as `src/main.rs:42`, `src/main.rs:42:8` or `notes.md#L42` to see line 42 in the read-only source viewer. The column is accepted but not highlighted. Markdown without a line number opens in preview. Press `V` to switch views.
+
 ## Notification sounds
 
 The host plays the Windows information sound when work settles to idle and the warning sound for an approval prompt. Idle does not mean the task passed review. Run `maid --secretary-guide en` for mute instructions.

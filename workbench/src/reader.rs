@@ -14,6 +14,8 @@ pub(super) struct View {
     source: bool,
     rows: Vec<Line<'static>>,
     width: u16,
+    starts: Vec<usize>,
+    jump: Option<usize>,
     offset: usize,
     limit: usize,
     return_chat: Option<bool>,
@@ -30,7 +32,7 @@ impl View {
     fn new(root:&Path)->Result<Self>{
         let root=root.canonicalize()?;
         let mut v=Self{dir:root.clone(),root,entries:vec![],index:0,document:None,
-            source:false,rows:vec![],width:0,offset:0,limit:0,return_chat:None,format:Format::Markdown,
+            source:false,rows:vec![],width:0,starts:vec![],jump:None,offset:0,limit:0,return_chat:None,format:Format::Markdown,
             chat_focus:false,chat:Rect::default()};
         v.browse(v.root.clone())?;
         Ok(v)
@@ -65,6 +67,8 @@ impl View {
         let (format,text)=formats::read(&self.root,&path)?;
         self.document=Some((clean(&path.file_name().unwrap().to_string_lossy()),clean(text.trim_start_matches('\u{feff}'))));
         self.format=format;
+        self.starts.clear();
+        self.jump=None;
         self.source=!format.preview();
         self.offset=0;
         self.width=0;
@@ -84,11 +88,16 @@ impl View {
         if let Some((name,text))=&self.document{
             if self.width!=r.width{
                 self.width=r.width;
-                self.rows=render(text,self.source,color,r.width);
+                let anchor=self.jump.take().or_else(||self.source.then(||
+                    self.starts.partition_point(|&row|row<=self.offset).saturating_sub(1)));
+                self.rows=renderer::indexed(text,self.source,color,r.width,&mut self.starts);
+                if let Some(index)=anchor {
+                    self.offset=self.starts.get(index).or(self.starts.last()).copied().unwrap_or(0);
+                }
             }
             self.limit=self.rows.len().saturating_sub(body.height as usize);
             self.offset=self.offset.min(self.limit);
-            let title=format!("{} / {}   {}",if self.source{"Source"}else{"Preview"},name,self.offset+1);
+            let title=format!("{} / {}   {}",if self.source{"Source"}else{"Preview"},name,if self.source{self.starts.partition_point(|&row|row<=self.offset).max(1)}else{self.offset+1});
             f.render_widget(Paragraph::new(title).style(heading),header);
             for (j,line) in self.rows.iter().skip(self.offset).take(body.height as usize).enumerate(){
                 f.render_widget(Paragraph::new(line.clone()),Rect::new(body.x,body.y+j as u16,body.width,1));
@@ -144,7 +153,23 @@ pub(super) fn link_at(b:&ratatui::buffer::Buffer,r:Rect,x:u16,y:u16)->Option<(St
     Some((line.into(),hit-left))
 }
 
-fn resolve(root:&Path,line:&str,hit:usize)->Option<PathBuf>{
+// Zero-based source line and clickable suffix length.
+fn location(tail:&str)->Option<(usize,usize)>{
+    fn number(s:&str)->Option<(usize,&str)>{
+        let n=s.bytes().take_while(u8::is_ascii_digit).count();
+        Some((s[..n].parse::<usize>().ok()?.checked_sub(1)?,&s[n..]))
+    }
+    let (line,mut rest)=number(tail.strip_prefix("#L").or_else(||tail.strip_prefix(':'))?)?;
+    if tail.starts_with(':') {
+        if let Some(col)=rest.strip_prefix(':').filter(|s|s.starts_with(|c:char|c.is_ascii_digit())){
+            rest=number(col)?.1;
+        }
+    }
+    if rest.starts_with(|c:char|c.is_ascii_alphanumeric() || matches!(c,'_'|'/'|'\\'|'-')){return None}
+    Some((line,tail.len()-rest.len()))
+}
+
+fn resolve(root:&Path,line:&str,hit:usize)->Option<(PathBuf,Option<usize>)>{
     if !line.is_char_boundary(hit){return None}
     for (dot,_) in line.match_indices('.'){
         let ext=line[dot+1..].split(|c:char|!c.is_ascii_alphanumeric()).next()?;
@@ -153,7 +178,9 @@ fn resolve(root:&Path,line:&str,hit:usize)->Option<PathBuf>{
         let tail=&line[end..];
         if tail.starts_with(['/', '\\', '_','-']) || tail.strip_prefix('.')
             .is_some_and(|s|s.starts_with(|c:char|c.is_alphanumeric() || c=='_')){continue}
-        if end<=hit || end-hit>1024{continue}
+        let target=location(tail);
+        let clickable=end+target.map_or(0,|(_,len)|len);
+        if clickable<=hit || clickable-hit>1024{continue}
         let prefix=&line[..end];
         let start=prefix.rfind(['\x60','"','\'','(','<','[','（','“','：','，','。','│','|','\n','\t','>','=',']',')']).map_or(0,|i|i+prefix[i..].chars().next().unwrap().len_utf8());
         if start>hit || end-start>1024{continue}
@@ -169,7 +196,7 @@ fn resolve(root:&Path,line:&str,hit:usize)->Option<PathBuf>{
             if decoded.contains(':') && (!path.is_absolute() || decoded.matches(':').count()!=1){continue}
             if path.is_absolute() && !path.starts_with(root) && !path.starts_with(root.to_string_lossy().trim_start_matches(r"\\?\")){break}
             let Ok(actual)=root.join(path).canonicalize() else{continue};
-            if actual.starts_with(root.canonicalize().ok()?) && actual.is_file(){return Some(actual)}
+            if actual.starts_with(root.canonicalize().ok()?) && actual.is_file(){return Some((actual,target.map(|(line,_)|line)))}
         }
     }
     None
@@ -178,10 +205,11 @@ fn resolve(root:&Path,line:&str,hit:usize)->Option<PathBuf>{
 pub(super) fn open_link(a:&mut App,line:&str,hit:usize)->bool{
     let Some(p)=a.project() else{return false};
     let root=a.projects[p].1.clone();
-    let Some(path)=resolve(&root,line,hit) else{return false};
+    let Some((path,jump))=resolve(&root,line,hit) else{return false};
     let result=(||->Result<()>{
         let mut view=View::new(&root)?;
         view.load(path)?;
+        if jump.is_some(){view.source=true;view.jump=jump;}
         view.return_chat=Some(matches!(a.page,Page::Conversation));
         a.release_input()?;
         a.page=Page::Reader(view);
@@ -281,7 +309,7 @@ pub(super) fn handle(a:&mut App,k:KeyEvent,page:usize)->Result<bool>{
             else{a.page=Page::Home}
         }
         K::Enter if v.document.is_none()=>v.open(v.index)?,
-        K::Char('v'|'V') if v.document.is_some() && v.format.preview()=>{v.source=!v.source;v.width=0;}
+        K::Char('v'|'V') if v.document.is_some() && v.format.preview()=>{v.source=!v.source;v.jump=None;v.width=0;}
         K::Up|K::Down=>v.shift(k.code==K::Down,1),
         K::PageUp|K::PageDown=>v.shift(k.code==K::PageDown,page),
         K::Home|K::End=>v.shift(k.code==K::End,usize::MAX),
@@ -305,6 +333,7 @@ fn paper(color:bool)->Style{
 }
 
 #[path="reader_render.rs"] mod renderer;
+#[cfg(test)]
 use renderer::render;
 
 #[cfg(test)]
@@ -325,7 +354,7 @@ mod tests{
         assert!(!view.source);
         for (line,expected) in [("report.md.","report.md"),("report.md.txt","report.md.txt"),
                                 ("guide.MARKDOWN:12","guide.MARKDOWN"),("page.html","page.html")] {
-            let path=resolve(&root,line,1).unwrap();
+            let (path,_)=resolve(&root,line,1).unwrap();
             assert!(path.ends_with(expected));
             view.load(path)?;
             assert_eq!(view.source,matches!(expected,"report.md.txt"|"page.html"));
@@ -339,6 +368,32 @@ mod tests{
         assert_eq!(view.document.unwrap().0,"page.html");
         fs::remove_dir_all(root)?;
         Ok(())
+    }
+    #[test]
+    fn source_links_follow_wrapping(){
+        use ratatui::backend::TestBackend;
+        let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+        for suffix in [":3",":3:24","#L3"]{
+            let link=format!("src/reader.rs{suffix}");
+            assert_eq!(resolve(root,&link,link.len()-1).unwrap().1,Some(2));
+        }
+        for bad in [":0",":2:0","#Lbad",":3x",":9999999999999999999999999"]{
+            assert_eq!(location(bad),None);
+        }
+        let mut v=View::new(root).unwrap();
+        v.document=Some(("x.md".into(),"\u{4e2d}".repeat(24)+"\n\ntarget\n4\n5\n6\n7\n8"));
+        v.source=true;
+        v.jump=Some(2);
+        let mut term=Terminal::new(TestBackend::new(48,10)).unwrap();
+        for w in [12,32,10]{
+            term.draw(|f|v.draw(f,Rect::new(0,0,w,5),Rect::new(0,9,48,1),true,&mut vec![])).unwrap();
+            assert_eq!(term.backend().buffer()[(0,1)].symbol(),"t");
+            assert_eq!(v.rows[v.offset].to_string(),"target");
+        }
+        v.jump=Some(999);
+        v.width=0;
+        term.draw(|f|v.draw(f,Rect::new(0,0,10,5),Rect::new(0,9,48,1),true,&mut vec![])).unwrap();
+        assert_eq!(v.offset,v.limit);
     }
     #[test]
     fn heading_style_stays_on_header_row(){

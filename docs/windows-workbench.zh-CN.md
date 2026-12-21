@@ -82,6 +82,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 Ctrl+C 由客户端处理。看到 **CLIENT EXITED** 后，可直接点击聊天区的 **Restart**。在文档分屏中，点击 **Open recovery** 或按 Esc 可以查看其他操作。若显示 **New chat**，表示未核实原对话历史；新对话保留角色、任务和交接备注。需要原消息时，请先检查历史记录。**Close** 会移除窗口。
 
+## 对话中的文件链接
+
+点击项目内的 `src/main.rs:42`、`src/main.rs:42:8` 或 `notes.md#L42`，即可在只读源码视图查看第 42 行。可识别列号，但不高亮具体列。不带行号的 Markdown 默认打开预览，按 `V` 切换视图。
+
 ## 提示音
 
 工作状态稳定回到空闲时，宿主播放 Windows 信息音；需要审批时播放警告音。空闲不代表任务已验收。运行 `maid --secretary-guide` 查看如何静音。
