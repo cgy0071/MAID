@@ -26,8 +26,18 @@ def verify(archive):
                                  text=True, **options).stdout.strip()
         if not version.startswith("MAID ") or archive.name != f"MAID-{version[5:]}-windows-x64.zip":
             raise ValueError("Portable version mismatch")
+        for language in ("zh-CN", "en"):
+            guide = (root / f"secretary-guide.{language}.md").read_bytes()
+            embedded = subprocess.run([exe, "--secretary-guide", language],
+                                      stdout=subprocess.PIPE, **options).stdout
+            if not guide.strip() or embedded != guide:
+                raise ValueError(f"Portable and embedded secretary guides differ: {language}")
         for probe in ("pty", "m2", "m3", "m4-send", "m4-queue"):
-            subprocess.run([exe, f"--{probe}-smoke"], **options)
+            try:
+                subprocess.run([exe, f"--{probe}-smoke"], stderr=subprocess.PIPE, **options)
+            except subprocess.CalledProcessError as error:
+                detail = error.stderr.decode("utf-8", "replace").strip()
+                raise SystemExit(f"{probe} smoke failed ({error.returncode}): {detail}") from None
     print(f"Verified {archive.name} {digest}")
 
 

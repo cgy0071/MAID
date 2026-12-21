@@ -91,14 +91,17 @@ cargo test --locked --manifest-path workbench/Cargo.toml packaged_codex_upgrade_
 
 宿主默认在工作转为稳定空闲时播放系统信息音，明确需要审批时播放警告音。依据客户端画面判断，停止工作不代表任务验收成功。多个前端共享提醒。在项目索引旁的 native-workbench-state/host-*/ 下对应宿主目录创建空文件 mute-sounds 即可静音，移除后恢复，无需重启。
 
-## 2026-12-22 · rc.20 Windows 隔离复核（a4890c9）
+## 2026-12-22 · rc.20 Windows 隔离复核（d623749）
 
-- ZIP SHA-256：`b993b74a8eedb6b975e30afe0cf4f4676943f39c86b3250d43486e0172f54f2c`。解包冒烟 5 项通过；rc.19 → rc.20 两个 Codex 窗口恢复，绑定 2/2，无额外窗口。
+- 本轮双包的中英文秘书手册与各自二进制内置输出逐字节一致。旧 a4890c9 到新 d623749 虽均为 rc.20，宿主指纹变化，仍能恢复两个独立 Codex 窗口，额外窗口为零。双渠道同指纹保留草稿与输入权，安装器拒绝损坏包并保留自定义索引。新版预览包另通过 ConPTY 阅读器退出与点击恢复。
+- 完整检出 d623749 和固定 AWO f05e95394cdb1eb1e6bcf847801abe3621894ef9，D:/anaconda/python.exe 3.12.4、隔离 Python 3.10.11 各通过主测试 33 项、秘书渠道 18 项。AWO ee68122 独立专项 8/8（42.07 秒），真实 Codex 使用回环服务，未测试在线 AGY 审核。
+- 未定位：增加内置手册比对后，预览包 --m4-queue-smoke 曾一次退出 1，原输出截断；未确认具体断言。原包单独复核通过，随后串行 20 次、并行 3×8 次均通过。验包脚本已将子进程错误置于末尾，最终两包复核通过。保留此问题，不据此推断已消除竞态。
+- ZIP SHA-256：`7e9774ac04a131fa03d8c54755cb36ef9c7060d527a7fd3689298399638af788`。解包冒烟 5 项通过；rc.19 → rc.20 两个 Codex 窗口恢复，绑定 2/2，无额外窗口。
 - 源码专项：真实 Codex + 本地模拟服务，新建与恢复会话迁移、打断后重启原对话均通过。真实 Pi 离线验证退出回 Shell、拒绝错误 ID、按原 ID 恢复、/new 未保存时拒绝继承旧 ID。首次身份测试失败：宿主测试进程未使用子进程的临时历史目录；隔离修正后两项通过。
 - 复现 Pi：将 MAID_PI_TEST_ROOT 设为系统临时目录下尚不存在的绝对路径（每次换新），在仓库根目录运行 `cargo test --locked --manifest-path workbench/Cargo.toml live_pi_ -- --ignored --test-threads=1`。
 - 64×24 模拟终端三秒差分输出：空闲 0、常规活动 21196、低流量 3441 字节。未测 UU 真机网络流量。提示音实际听感、已登录 Grok 迁移仍待验证。
 
-- Rust: 292 passed, 0 failed, 34 ignored by default. Host sound test: synthetic Codex frames, launch change, approval deduplication and mute/unmute with a recording callback; no speaker playback.
+- Rust: 296 passed, 0 failed, 34 ignored by default. Host sound test: synthetic Codex frames, launch change, approval deduplication and mute/unmute with a recording callback; no speaker playback.
 
 ### 宿主进程异常退出（2026-12-22）
 
@@ -135,6 +138,6 @@ AWO ee68122，D:/anaconda/python.exe 3.12.4，独立临时目录。设置 AWO_RO
 
 同宿主指纹跨渠道专项：将 MAID_TEST_OLD_EXE 和 MAID_TEST_NEW_EXE 分别指向 rc.20 和正式版试包解压后的 maid.exe，运行 `cargo test --locked --manifest-path workbench/Cargo.toml compatible_packages_keep_writer_and_draft -- --ignored --nocapture`，然后交换两者重跑。两个方向均返回 Host compatible，原进程存活、同一 Shell 的未提交输入可连续编辑，第二个前端在原输入权释放前不能接管，释放后能接管。只验证两个程序的 --upgrade-host 行为，未切换本机安装渠道。
 
-从 fa9ed1d 导出源文件，同步至 a4890c9 的工作台源文件和测试，仅在隔离副本中将 Cargo.toml 和 Cargo.lock 的版本改为 0.12.0。只改 ui.rs 时宿主指纹不变；只改 host/sounds.rs 时指纹变化。试包 SHA-256：`8c75b543c93c992b65fca0a80b32e4723d725e6f86892ef0e8956e6b10bc3e54`。不含预览或演示启动器，包含项目文件技能。Rust 292 通过、0 失败、34 默认跳过，解包冒烟 5/5，rc.19 至试包的真实 Codex 离线升级核对 2 个绑定、0 个额外窗口。正式发版时须按最终提交重新构建及校验。
+从 fa9ed1d 导出源文件，同步至 d623749 的工作台源文件和测试，仅在隔离副本中将 Cargo.toml 和 Cargo.lock 的版本改为 0.12.0。只改 ui.rs 时宿主指纹不变；只改 host/sounds.rs 时指纹变化。试包 SHA-256：`5bb841d12bad293502168536095e500fa422833d0621a950d2f5c587a3450efd`。不含预览或演示启动器，包含项目文件技能。Rust 296 通过、0 失败、34 默认跳过，解包冒烟 5/5，rc.19 至试包的真实 Codex 离线升级核对 2 个绑定、0 个额外窗口。正式发版时须按最终提交重新构建及校验。
 
 项目技能：window_context_scopes_project_skill_across_host_reopen 用真实桥接处理函数、测试窗口及临时 SQLite 验证技能正文、窗口关闭技能、重开账本后恢复项目默认、秘书排除及跨目录拒绝。独立副本只改 SKILL.md 时宿主指纹变化。两个包均重跑 5 项冒烟、rc.19 跨包升级和双向兼容性验证。
