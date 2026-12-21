@@ -31,7 +31,7 @@ class DraftContract(unittest.TestCase):
                                     input=commands, encoding="utf-8", capture_output=True,
                                     check=True, timeout=10)
             output = result.stdout
-            for marker in ("done=1", "report.md", "Rejected: No active work chat grant", "撰写报告"):
+            for marker in ("replied=1", "review=unknown", "report.md", "Rejected: No active work chat grant", "撰写报告"):
                 self.assertIn(marker, output)
             self.assertEqual(output.count("live=1/1"), 1)
             self.assertIn("idle_after_work=1 approval_prompts=1", output)
@@ -541,7 +541,7 @@ chat.deliver(db, sys.argv[3], submit, now=1)
         dispatch.initialize(self.db)
         doc = self.path.parent / "result.md"
         doc.write_bytes(b"private")
-        self.snapshot["windows"][0]["progress"]["recent_incoming"] = [dict(mode="awo", status="done")]
+        self.snapshot["windows"][0]["progress"]["recent_incoming"] = [dict(mode="awo", status="done", id="task")]
         for platform in ("qq", "weixin"):
             peer = replace(self.peer, channel=platform, chat="owner")
             binding = sc.bind(self.db, peer, {"p": ["w1"]}, queries={"p": ["status", "tasks"]},
@@ -564,7 +564,7 @@ chat.deliver(db, sys.argv[3], submit, now=1)
             for n, command in enumerate(("status p", "tasks p", "files p"), 1):
                 chat.ingest(self.db, event(n, command), self.snapshot)
                 self.assertEqual(poll(), {"accepted": 1})
-            self.assertIn("done=1", str(sent[1]))
+            self.assertIn("replied=1", str(sent[1]))
             self.assertIn("result.md", str(sent[2]))
             self.assertNotIn("private", str(sent))
             args = dict(target=target, current=current, now=5)
@@ -890,6 +890,19 @@ chat.deliver(db, sys.argv[3], submit, now=1)
         reply = sc.claim(self.db, peer, request, now=0, context_valid=True)
         self.assertEqual(reply["text"], "p: live=4/5 queued=0 sent=1 working=1 needs_input=1 idle=1 unknown=1")
 
+    def test_task_identity_dedup_and_conflicts(self):
+        task = dict(id="private", mode="awo", status="done")
+        row = dict(progress=dict(recent_incoming=[task, task.copy()]))
+        text = sc.recent_tasks("p", [row])
+        self.assertIn("replied=1", text)
+        self.assertNotIn("private", text)
+        with self.assertRaises(ValueError):
+            sc.recent_tasks("p", [row, row])
+        for change in (dict(status="sent"), dict(mode="legacy"), dict(id=None)):
+            row["progress"]["recent_incoming"][1] = dict(task, **change)
+            with self.assertRaises(ValueError):
+                sc.recent_tasks("p", [row])
+
     def test_task_counts_filter_messages_and_freeze_on_replay(self):
         self.event["text"] = "tasks p"
         with self.assertRaises(ValueError):
@@ -897,16 +910,16 @@ chat.deliver(db, sys.argv[3], submit, now=1)
         progress = self.snapshot["windows"][0]["progress"]
         progress["recent_incoming"] = [
             dict(mode="legacy", status="done", id="private"),
-            dict(mode="awo", status="failed", reason="secret"),
+            dict(mode="awo", status="failed", reason="secret", id="second"),
             dict(mode="notice", status="done"),
             dict(mode="message", status="queued"),
-            dict(mode="awo", status="private status")]
+            dict(mode="awo", status="private status", id="third")]
         request = self.receive()
         progress["recent_incoming"].clear()
         self.assertEqual(request, self.receive())
         reply = sc.claim(self.db, self.peer, request, now=0, context_valid=True)
         self.assertEqual(reply["text"], "p: tasks in last 5 incoming/window: "
-                         "queued=0 sent=0 done=1 failed=1 cancelled=0 other=1")
+                         "queued=0 sent=0 replied=1 failed=1 cancelled=0 other=1 review=unknown")
 
     def test_query_permissions_survive_reopen_and_filter_pending(self):
         self.snapshot["windows"][0]["progress"]["recent_incoming"] = []
@@ -1104,7 +1117,7 @@ if __name__ == "__main__":
             sent.clear()
             chat.deliver(db, request, lambda p: sent.append(p) or "accepted", now=1)
             text = sent[0]["text"] if channel == "qq" else sent[0]["msg"]["item_list"][0]["text_item"]["text"]
-            assert text == "p: tasks in last 5 incoming/window: queued=0 sent=0 done=1 failed=0 cancelled=0 other=0"
+            assert text == "p: tasks in last 5 incoming/window: queued=0 sent=0 replied=1 failed=0 cancelled=0 other=0 review=unknown"
             if channel == "qq":
                 raw.update(messageId="3", text="alerts p")
             else:

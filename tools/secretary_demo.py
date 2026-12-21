@@ -32,7 +32,7 @@ def session(db, root, platform, commands):
                                   progress=dict(window="w1", recent_alerts=[
                                       dict(sequence=1, kind="approval"), dict(sequence=2, kind="finished")],
                                       recent_incoming=[
-                                      dict(mode="awo", status="done")]))])
+                                      dict(mode="awo", status="done", id="demo-task")]))])
     preview = None
     for number, command in enumerate(commands, 1):
         command = command.strip()

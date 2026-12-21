@@ -168,7 +168,8 @@ def receive(db, peer, event, snapshot):
 
 def recent_tasks(project, rows):
     counts = dict.fromkeys(("queued", "sent", "done", "failed", "cancelled", "other"), 0)
-    for row in rows:
+    seen = {}
+    for index, row in enumerate(rows):
         recent = row["progress"].get("recent_incoming")
         if not isinstance(recent, list) or len(recent) > 5:
             raise ValueError("Expected recent host records")
@@ -177,9 +178,20 @@ def recent_tasks(project, rows):
                 raise ValueError("Invalid host record")
             if item.get("mode") in ("legacy", "awo"):
                 status = item.get("status")
+                task_id = item.get("id")
+                if not isinstance(task_id, str) or not task_id.strip():
+                    raise ValueError("Missing host task identity")
+                record = (index, item["mode"], status)
+                if task_id in seen:
+                    if seen[task_id] != record:
+                        raise ValueError("Conflicting host task records")
+                    continue
+                seen[task_id] = record
                 counts[status if isinstance(status, str) and status in counts else "other"] += 1
-    return f"{project}: tasks in last 5 incoming/window: " + " ".join(
-        f"{key}={value}" for key, value in counts.items())
+    # The host records a reply, not the reviewer's decision.
+    summary = " ".join(f"{'replied' if key == 'done' else key}={value}"
+                       for key, value in counts.items())
+    return f"{project}: tasks in last 5 incoming/window: {summary} review=unknown"
 
 
 def recent_alerts(project, rows):

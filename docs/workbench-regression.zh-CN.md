@@ -114,7 +114,8 @@ Windows 打包后执行 `python -B tools/verify_windows_package.py dist/MAID-<�
 - 2026-12-22 Grok：84 列模拟浏览器登录画面下，修复前 receiving_limits_serialize_tasks_and_stop_without_draining 未返回 grok_sign_in。改按适配器能力检测后提示正确，接收额度清除，登录期间拒绝再次授权。Rust 默认 297 通过、35 跳过。重打 rc.20，SHA256 f04d0528eed6fa114bdb8315191a908ad62435942daae40e3a7f0d0c7293b5c2，解包冒烟 5/5；之前的正式试构建未包含此改动。
 - 2026-12-22 d3d10ba：同步 Grok 修复后的 0.12.0 正式试构建 SHA256 7feb616ca3579f0c0a3b37e267a1162ac1dc5c560065786fcd0f3a51714c523d。workbench、tools、skills 跟踪文件与 rc.20 除 Cargo 版本外逐字节一致。正式试构建 Rust 297 通过、35 跳过，解包冒烟 5/5。隔离安装器双向切换、同通道更新、损坏包拒绝及自定义索引保留通过。从 rc.19 分别升级至上述双包，均核对两条保存绑定，恢复两个窗口、额外窗口为零；双包互切均保留输入权及草稿。rc.20 ConPTY 阅读器分屏、模拟退出和鼠标重启通过。未切换生产宿主。
 - tools/secretary_channel.py 是离线模块。可信适配器负责验证工作账号、私聊发送者及回复上下文，本机配置绑定与项目窗口白名单。`status PROJECT_ID` 分列在线数、排队数、已发送数及在线客户端活动。例如 `p: live=1/1 queued=1 sent=2 approval=1` 表示一个窗口在线并等待审批；sent 不代表正在执行或审核通过。只显示非零活动计数，未知文本归入 unknown，离线窗口不沿用退出前的活动。平台登录、真实收发、文件外发、任务派发均未启用。
-- `tasks PROJECT_ID` 从各授权窗口最近 5 条收到的记录中统计 legacy 和 AWO 任务。普通消息与提醒占用记录名额但不计入任务数，不能用此结果推断全部历史或审核通过数。仅返回状态计数，未知状态归入 other，不返回任务 ID、失败详情或正文。重复事件返回首次快照。QQ 和微信均用 Rust 测试宿主中的一条完成任务及一条提醒验证，完成数应为 1。
+- `tasks PROJECT_ID` 从各授权窗口最近 5 条收到的记录中统计 legacy 和 AWO 任务。普通消息与提醒占用记录名额但不计入任务数。宿主 done 表示收到回执，私聊显示 replied；宿主快照没有审核结论，显示 review=unknown。未知状态归入 other，不返回任务 ID、失败详情或正文。重复事件返回首次快照。同一任务编号仅计一次，编号缺失或窗口、模式、状态冲突时拒绝生成摘要。
+- 2026-12-22：D:/anaconda/python.exe 3.12.4 和隔离 Python 3.10.11 各通过 33 项秘书测试、secretary_channel_snapshot_contract 和 secretary_private_queue_contract。QQ、微信离线适配器读取 Rust 测试宿主的一条已回复任务及一条提醒，均返回 replied=1、review=unknown。未连接真实账号。
 
 秘书与 AWO 隔离回归（2026-12-21，AWO ee68122，D:/anaconda/python.exe 3.12.4）：
 
