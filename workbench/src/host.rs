@@ -324,7 +324,7 @@ fn empty_dispatch_prompt(kind: &str, screen: &vt100::Screen) -> bool {
         "dsh" => dsh_editor_visible(&screen.contents()),
         "codex" => {
             let lines = visible_prompt_lines(screen, 20);
-            lines.iter().any(|line| idle_composer(kind, line))
+            crate::adapters::latest_composer_empty(kind, &lines)
                 && !lines.iter().any(|line| {
                     let line = line.to_ascii_lowercase();
                     line.contains("esc to interrupt") || line.contains("working (")
@@ -517,7 +517,7 @@ pub(crate) fn activity_label(kind:&str, screen:&vt100::Screen)->&'static str {
     let rows=&rows[rows.len().saturating_sub(20)..];
     if let Some(activity)=crate::adapters::activity(kind,rows){return activity}
     if rows.iter().rev().take(8).any(|s|s.to_ascii_lowercase().contains("esc to interrupt")) {return "Working"}
-    if rows.iter().rev().take(5).any(|s|idle_composer(kind,s)) {return "Idle"}
+    if crate::adapters::latest_composer_empty(kind,&rows[rows.len().saturating_sub(5)..]) {return "Idle"}
     "Unknown"
 }
 
@@ -2509,6 +2509,21 @@ mod tests {
     hub.entries[id].session.parser.lock().unwrap().process(b"\x1b[?1000l");
     assert!(hub.op(1,wheel).is_err());
     Ok(())
+ }
+ #[test]
+ fn older_codex_placeholder_cannot_authorize_a_new_draft() {
+    for cols in [22, 84, 160] {
+        for draft in ["› private draft", "› [Pasted Content 1363 chars]", "›"] {
+            let mut p=vt100::Parser::new(18,cols,0);
+            p.process(format!("› Ask Codex to do anything\r\n{draft}\r\ngpt-test high · ~/project").as_bytes());
+            assert!(!empty_dispatch_prompt("codex",p.screen()),"draft at {cols} columns");
+            assert_ne!(activity_label("codex",p.screen()),"Idle");
+            assert!(bridge::gate::observe("codex",p.screen())["model"].is_null());
+            p.process("\r\n› Ask Codex to do anything\r\ngpt-test high · ~/project".as_bytes());
+            assert!(empty_dispatch_prompt("codex",p.screen()));
+            assert_eq!(activity_label("codex",p.screen()),"Idle");
+        }
+    }
  }
  #[test]
  fn codex_idle_prompt_after_soft_wrapped_border() {

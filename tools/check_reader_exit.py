@@ -99,7 +99,7 @@ def exercise(base):
         if term.isalive():
             term.close(force=True)
         for process in psutil.process_iter(["name", "exe"]):
-            if process.info["exe"] and Path(process.info["exe"]) == exe:
+            if process.info["exe"] and Path(process.info["exe"]) in (exe, base / "codex.exe"):
                 try:
                     process.terminate()
                     process.wait(5)
@@ -107,11 +107,27 @@ def exercise(base):
                     pass
 
 
-if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="maid-reader-") as folder:
-        root = Path(folder)
+def main():
+    folder = tempfile.TemporaryDirectory(prefix="maid-reader-")
+    root = Path(folder.name)
+    try:
         shutil.copy2(sys.argv[1], root / "maid.exe")
         subprocess.run(["rustc", str(Path(__file__).with_name("reader_exit_fixture.rs").resolve()),
                         "-o", "codex.exe"], cwd=root, check=True)
         exercise(root)
+    finally:
+        # ConPTY can hold its working directory briefly after the client exits.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                folder.cleanup()
+                break
+            except PermissionError as exc:
+                if exc.winerror != 32 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
     print("PASS: reader split, simulated exit, mouse recovery and new client")
+
+
+if __name__ == "__main__":
+    main()

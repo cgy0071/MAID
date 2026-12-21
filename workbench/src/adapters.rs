@@ -78,7 +78,14 @@ pub fn input_encoder(kind: &str, windows: bool) -> InputEncoder {
 }
 
 pub fn idle_composer(kind: &str, row: &str) -> bool {
-    find(kind).and_then(|a| a.idle).is_some_and(|idle| idle(row))
+    find(kind).and_then(|a| a.idle).is_some_and(|(_, idle)| idle(row))
+}
+
+// Older prompt rows can remain visible above a new draft after a redraw.
+pub fn latest_composer_empty(kind: &str, rows: &[String]) -> bool {
+    let Some((marker, idle)) = find(kind).and_then(|a| a.idle) else { return false };
+    rows.iter().rev().find(|row| row.trim_start().starts_with(marker))
+        .is_some_and(|row| idle(row))
 }
 
 pub fn prompt_limit(kind: &str) -> usize {
@@ -158,7 +165,7 @@ pub fn launch(kind: &str) -> Launch {
 }
 
 pub struct Adapter {
-    idle: Option<fn(&str) -> bool>,
+    idle: Option<(char, fn(&str) -> bool)>,
     windows_input: Option<InputEncoder>,
     prompt_limit: Option<usize>,
     exit: Option<exit::ExitProtocol>,
@@ -173,7 +180,7 @@ pub struct Adapter {
 }
 
 macro_rules! adapters {
-    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:path)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)?)),+ $(,)?) => {
+    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)?)),+ $(,)?) => {
         pub const CLIENTS: &[&str] = &[$($kind),+];
         const ALL: &[Adapter] = &[$(Adapter {
             idle: adapters!(@probe $($idle)?),
@@ -188,14 +195,14 @@ macro_rules! adapters {
     (@launch) => { Launch::Plain };
     (@launch $launch:ident) => { Launch::$launch };
     (@probe) => { None };
-    (@probe $probe:path) => { Some($probe) };
+    (@probe $probe:expr) => { Some($probe) };
 }
 
 adapters! {
     ("shell", None, None, cfg!(windows), None),
-    ("codex", None, Some(Resume::Id("resume")), true, Managed, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=codex::idle),
+    ("codex", None, Some(Resume::Id("resume")), true, Managed, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle)),
     ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, launch=ClaudeConfig, blocker=claude::blocker),
-    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=agy::idle, windows_input=agy::windows_input, prompt_limit=usize::MAX),
+    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=('>',agy::idle), windows_input=agy::windows_input, prompt_limit=usize::MAX),
     ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, launch=DshPatch, blocker=dsh::blocker),
     ("grok", None, Some(Resume::Id("--resume")), false, Managed, exit=exit::GROK, blocker=grok::blocker, activity=grok::activity),
     ("opencode", None, None, false, None),

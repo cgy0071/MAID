@@ -120,20 +120,30 @@ pub fn queue_loop()->Result<()>{
  viewer.release(&dst.id)?;let start=std::time::Instant::now();
  while lookup()?["status"]!="done"{ensure!(start.elapsed()<std::time::Duration::from_secs(10),"Reply missing: {}",lookup()?);std::thread::sleep(std::time::Duration::from_millis(40));}
  let t=lookup()?;ensure!(t["from"]==src.id && t["auto"]==true && t["summary"]=="synthetic-summary");
- viewer.acquire(&dst.id)?;viewer.input(&dst.id,b"echo user-draft ")?;viewer.release(&dst.id)?;
+ let draft=b.join("draft.txt");
+ let dispatched=b.join("after-draft.txt");
+ viewer.acquire(&dst.id)?;viewer.input(&dst.id,b"echo user-draft>draft.txt ")?;viewer.release(&dst.id)?;
  let task2=h.queue(&src.id,&dst.id,"echo dispatched>after-draft.txt",false)?;
  let status=||->Result<serde_json::Value>{h.tasks()?.into_iter().find(|t|t["task_id"]==task2).ok_or_else(||anyhow::anyhow!("Second task missing"))};
  h.receive(&dst.id,1,5)?;
- std::thread::sleep(Duration::from_millis(500));
- let held=status()?;
- ensure!(held["status"]=="queued" && held["submitting"]==false && !b.join("after-draft.txt").exists(),
-     "Explicit receive appended to an unfinished draft");
- ensure!(held["target_hint"]=="waiting_for_prompt","Missing wait reason");
+ // A status read can miss the hint while the PTY parser is locked. Never
+ // tolerate an early submission, even during the first refresh.
+ let start=Instant::now();
+ loop {
+     let held=status()?;
+     ensure!(held["status"]=="queued" && held["submitting"]==false && !draft.exists() && !dispatched.exists(),
+         "Draft submitted before manual Enter: {held}");
+     if start.elapsed()>=Duration::from_millis(500) && held["target_hint"]=="waiting_for_prompt"{break}
+     ensure!(start.elapsed()<Duration::from_secs(2),"Missing draft wait reason: {held}");
+     thread::sleep(Duration::from_millis(40));
+ }
  viewer.acquire(&dst.id)?;viewer.input(&dst.id,b"\r")?;viewer.release(&dst.id)?;
  h.receive(&dst.id,1,5)?;
  let deadline=Instant::now()+Duration::from_secs(5);
- while status()?["status"]!="sent" || !fs::read_to_string(b.join("after-draft.txt")).is_ok_and(|s|s.trim()=="dispatched") {
-     ensure!(Instant::now()<deadline,"Task did not run on a separate line after clearing the draft");
+ while status()?["status"]!="sent" || !fs::read_to_string(&dispatched).is_ok_and(|s|s.trim()=="dispatched")
+     || !fs::read_to_string(&draft).is_ok_and(|s|s.trim()=="user-draft") {
+     ensure!(Instant::now()<deadline,"Separate draft/task outputs missing: draft={} task={} state={}",
+         draft.exists(),dispatched.exists(),status()?);
      thread::sleep(Duration::from_millis(40));
  }
  Ok(())})();
