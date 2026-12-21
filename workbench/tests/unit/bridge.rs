@@ -1400,6 +1400,33 @@ env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
         Ok(())
     }
     #[test]
+    fn role_transfer_uses_destination_skill_policy()->Result<()> {
+        let (mut h,a,b)=fixture_with_roles("skill-transfer",false)?;
+        let from=field(&a,"session_id")?;
+        let to=field(&b,"session_id")?;
+        let root=field(&a,"launch_cwd")?;
+        let other=Path::new(root).join("experiment");
+        std::fs::create_dir(&other)?;
+        h.entries.get_mut(to).unwrap().info.cwd=other.to_string_lossy().into_owned();
+        let ledger=role_path(&h.state)?;
+        let fields=["Reviewer".into(),"Verify batch".into(),"Keep originals".into()];
+        crate::ledger::edit_fields(&ledger,from,&Default::default(),&fields)?;
+        let context=|hub:&mut Hub,who:&Value|call(hub,who,json!({"op":"window_context"}));
+        h.op(1,json!({"op":"project-skill","root":root,"set":"on"}))?;
+        crate::ledger::transfer_checked(&ledger,from,to,&fields)?;
+        let target=context(&mut h,&b)?;
+        assert_eq!(target["role"],"Reviewer");
+        assert_eq!(target["handoff"],"Keep originals");
+        assert_eq!(target["skills"],json!([]));
+        assert_eq!(context(&mut h,&a)?["skills"][0]["scope"],"project");
+        h.op(1,json!({"op":"project-skill","root":other,"window":to,"set":"on"}))?;
+        crate::ledger::transfer_checked(&ledger,to,from,&fields)?;
+        assert_eq!(context(&mut h,&b)?["skills"][0]["scope"],"window");
+        assert_eq!(context(&mut h,&a)?["skills"][0]["scope"],"project");
+        assert!(!other.join("AI").exists() && !other.join("AGENTS.md").exists());
+        Ok(())
+    }
+    #[test]
     fn window_context_scopes_project_skill_across_host_reopen()->Result<()> {
         let (mut h,a,b)=fixture("skill-context")?;
         let root=a["launch_cwd"].as_str().unwrap();
