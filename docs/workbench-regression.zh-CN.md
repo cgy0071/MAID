@@ -1,5 +1,11 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 渠道启动入口及私聊模块独立检出
+
+Windows ZIP 校验增加入口检查：预览包仅含 MAID-Preview.cmd（传递参数）和 MAID-Demo.cmd（固定 --demo）两个批处理入口，稳定包不含批处理入口。两个候选包均通过五项冒烟及 ConPTY 分屏复验。内存 ZIP 负例：稳定包误带预览入口、预览包缺入口、演示入口误开正常工作台、正常入口误开演示、稳定包混入大小写变体，均被拒绝。静态检查不执行脚本。
+
+MAID f78fb27 与 CI 固定的 AWO f05e95394cdb1eb1e6bcf847801abe3621894ef9 独立检出，D:/anaconda/python.exe 3.12.4 和隔离 Python 3.10.11 各通过主测试 33/33、秘书 39/39。含工作账号双平台模拟回执和独立编解码模块，不含在线账号或托管 CI。
+
 ## 2026-12-22 Windows ZIP 上传前的分屏回归
 
 Windows CI 使用 Python 3.12、pywinpty 2.0.15、psutil 6.1.1 和 rustc。执行 `python -B tools/verify_windows_package.py --reader-exit dist/MAID-<版本>-windows-x64.zip`，常规五项冒烟通过后，再用解包程序与临时编译的模拟客户端验证文档行号、分屏自动刷新、退出及鼠标新建对话。任一失败则停止上传。未指定参数时仍可只用标准库执行原有验证。

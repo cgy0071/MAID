@@ -34,6 +34,20 @@ def verify_documents(package):
                 raise ValueError(f"Broken portable link in {name}: {link}")
 
 
+def verify_launchers(package, version):
+    """Check channel-specific entry points without starting a workbench."""
+    expected = {"MAID-Preview.cmd", "MAID-Demo.cmd"} if "-" in version else set()
+    scripts = [name for name in package.namelist() if name.lower().endswith((".cmd", ".bat"))]
+    if sorted(scripts) != sorted(expected):
+        raise ValueError(f"Wrong launchers for MAID {version}: {scripts}")
+    for name in expected:
+        lines = package.read(name).decode("ascii").splitlines()
+        args = "--demo" if name == "MAID-Demo.cmd" else "%*"
+        commands = [line.strip() for line in lines if "maid.exe" in line.lower()]
+        if commands != [f'"%~dp0maid.exe" {args}']:
+            raise ValueError(f"Incorrect launch mode: {name}")
+
+
 def verify(archive, *, reader_exit=False):
     archive = archive.resolve()
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -46,6 +60,7 @@ def verify(archive, *, reader_exit=False):
         root = Path(tmp)
         with zipfile.ZipFile(archive) as package:
             verify_documents(package)
+            verify_launchers(package, archive.name.removeprefix("MAID-").removesuffix("-windows-x64.zip"))
             package.extractall(root)
         exe = root / "maid.exe"
         options = dict(cwd=root, env=env, timeout=60, check=True)
