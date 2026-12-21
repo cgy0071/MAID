@@ -4214,6 +4214,21 @@ mod tests{
         }
     }
     #[test]
+    fn secretary_setup_shows_selected_launch_policy(){
+        let mut a=test_app();
+        a.clients=["codex","agy","claude","pi"].map(String::from).to_vec();
+        for width in [48,120] {
+            let mut term=Terminal::new(TestBackend::new(width,24)).unwrap();
+            for (i,expected) in ["--sandbox read-only","--mode plan","--permission-mode plan","No client restriction"].iter().enumerate(){
+                a.page=Page::Setup("docs".into(),i,true);
+                term.draw(|f|{draw(f,&mut a);}).unwrap();
+                let screen=term.backend().buffer().content.iter().map(|c|c.symbol()).collect::<String>();
+                assert!(screen.contains(*expected),"{screen}");
+                assert!(screen.contains("Save") && screen.contains("Cancel"));
+            }
+        }
+    }
+    #[test]
     fn compact_forms_wrap_paths_without_repeating_the_selection_marker() {
         for width in [48,64] {
             let mut a=test_app();a.page=Page::Setup("project-folder/long-component/another-folder/another-component/subdirectory/working-directory".into(),0,false);

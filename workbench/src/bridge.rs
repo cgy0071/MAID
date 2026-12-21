@@ -509,9 +509,17 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
             if src.info.secretary{capabilities.extend(["workspace_status","secretary_note"]);}
             if messaging(src){capabilities.extend(["contacts","message","lookup"]);}
             let skills=if src.info.secretary{json!([])}else{crate::project_skill::instructions(db,&src.info.cwd,&owner)?};
-            return Ok(json!({"skills":skills,"project":Path::new(&src.info.cwd).file_name().and_then(|p|p.to_str()),
+            let mut context=json!({"skills":skills,"project":Path::new(&src.info.cwd).file_name().and_then(|p|p.to_str()),
                 "client":src.info.kind,"secretary":src.info.secretary,"role":role,"task":task,"handoff":handoff,
-                "verified_resume":verified,"capabilities":capabilities}))
+                "verified_resume":verified,"capabilities":capabilities});
+            if src.info.secretary {
+                context["secretary_policy"]=json!({
+                    "configured_launch_flags":crate::adapters::secretary_limits(&src.info.kind),
+                    "write_scope":"secretary_workspace_only",
+                    "client_isolation_verified":false
+                });
+            }
+            return Ok(context)
         }
         "secretary_note"=>{
             ensure!(src.info.secretary,"Only the workspace secretary can save notes");

@@ -2,6 +2,12 @@
 
 MAID 将适配器编译进程序，用户无需安装插件。用 `maid --clients` 查看安装版能力，用 `maid --diagnose` 查看运行中的宿主。能读取历史，不代表可以安全退出客户端。
 
+## 秘书与桥接权限
+
+设置页与指定秘书的 `window_context.secretary_policy.configured_launch_flags` 共用适配器的启动参数。新建和恢复时请求相同限制，只有支持初始化简报的客户端在新建时收到简报。这些参数不能证明文件系统已隔离。秘书只在自己的工作目录内写入。
+
+`BridgeAccess::Messages`（Claude）支持普通消息，`Workflow`（Codex 和 AGY）还支持工作流操作。具备能力不代表已获授权。
+
 ## 新增客户端
 
 启用连续接收前先注册 `editor` 探测器。Codex、AGY 检查可见行中的草稿、工作状态和阻塞提示；DSH 检查完整输入框及续行；Windows Shell 由宿主核对光标和路径。仅 Codex、AGY 声明 `automatic=true`，且必须具备输入区探测能力，仍受宿主策略和输入权限制。

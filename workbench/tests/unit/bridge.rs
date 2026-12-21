@@ -47,6 +47,17 @@
         h.op(1,envelope)
     }
     #[test]
+    fn secretary_policy_requires_host_designation()->Result<()> {
+        let (mut h,_,codex)=fixture_with_roles("secretary-policy",false)?;
+        call(&mut h,&codex,json!({"op":"set_role","role":"Secretary"}))?;
+        assert!(call(&mut h,&codex,json!({"op":"window_context"}))?.get("secretary_policy").is_none());
+        h.entries.get_mut(codex["session_id"].as_str().unwrap()).unwrap().info.secretary=true;
+        let row=call(&mut h,&codex,json!({"op":"window_context"}))?;
+        assert_eq!(row["secretary_policy"],json!({"configured_launch_flags":["--sandbox","read-only"],
+            "write_scope":"secretary_workspace_only","client_isolation_verified":false}));
+        Ok(())
+    }
+    #[test]
     fn secretary_progress_uses_one_screen_frame()->Result<()> {
         let (mut h,agy,codex)=fixture("screen-frame")?;
         h.entries.get_mut(codex["session_id"].as_str().unwrap()).unwrap().info.secretary=true;

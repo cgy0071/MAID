@@ -2,6 +2,12 @@
 
 MAID compiles client support into the executable. Users do not install plugins. Run `maid --clients` for the installed build and `maid --diagnose` for the running host. A saved conversation is not proof that it is safe to stop a client.
 
+## Secretary and bridge access
+
+The setup form and the designated secretary's `window_context.secretary_policy.configured_launch_flags` use the adapter's launch flags. Fresh and resumed launches request the same limits; only fresh chats receive the initial brief when supported. These flags do not attest to filesystem isolation. The secretary writes only in its own workspace.
+
+`BridgeAccess::Messages` (Claude) supports ordinary messaging. `Workflow` (Codex and AGY) also supports workflow operations. Capability alone grants no authorization.
+
 ## Adding a client
 
 Register an `editor` probe before enabling follow-up delivery. Codex and AGY

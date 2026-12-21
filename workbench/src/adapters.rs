@@ -225,6 +225,10 @@ struct Secretary {
     prompt_flag: Option<&'static str>,
 }
 
+pub fn secretary_limits(kind: &str) -> &'static [&'static str] {
+    find(kind).and_then(|a| a.secretary.as_ref()).map_or(&[], |p| p.limits)
+}
+
 // Restrictions apply on every launch. Only fresh chats receive the brief.
 pub fn secretary_args<'a>(kind: &str, brief: Option<&'a str>) -> Vec<&'a str> {
     let Some(profile) = find(kind).and_then(|a| a.secretary.as_ref()) else {

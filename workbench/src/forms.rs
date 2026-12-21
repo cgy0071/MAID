@@ -117,6 +117,13 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
             b.value(if i==0{"Working folder (recommended)"}else{"Working folder"},&format!("< {} > ({}/{})",dir.display(),i+1,a.folder_choices.len()),editing && !client,Some(Click::Field(0)));
             b.chips(&[("[Other folder...]",Click::OtherFolder,false)]);b.gap();
             b.options("Client",&a.clients,*c,editing && *client,Click::Client);
+            if let Some(kind)=a.clients.get(*c){
+                let flags=crate::adapters::secretary_limits(kind);
+                let hint=if flags.is_empty(){"No client restriction requested".to_owned()}
+                    else{format!("Requested: {}",flags.join(" "))};
+                for line in wrap(&hint,b.width.max(1)){b.label(&line);}
+                for line in wrap("Write only in secretary folder. Isolation not verified.",b.width.max(1)){b.label(&line);}
+            }
             ("Secretary setup","Save",a.save_focus)
         }
         Page::New(i)=>{b.options("Client",&a.clients,*i,editing,Click::Client);("Start a new chat","Start",a.save_focus)}
