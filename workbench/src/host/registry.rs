@@ -82,7 +82,8 @@ pub(super) fn interrupted_launches(db:&Connection)->Result<()> {
     Ok(())
 }
 pub(super) fn migrate(db:&Connection,state:&Path)->Result<()>{
- import_kept(db,state)?;
+ // Retained IDs take precedence: never mint replacements while this source is unreadable.
+ import_kept(db,state).map_err(|err|anyhow!("Retained window import (upgrade-keep.sqlite3) stopped: {err:#}"))?;
  // A damaged secretary config must not hide unrelated pinned histories.
  // Retain both errors and leave failed imports unmarked for the next startup.
  let secretary=import_secretary(db,state);
@@ -561,6 +562,30 @@ fn import_kept(db:&Connection,state:&Path)->Result<()>{
         tx.execute("INSERT INTO imported_pins VALUES(?,?)",params![marker,id])?;
         tx.commit()?;
     }
+    Ok(())
+}
+
+#[test]
+fn unreadable_keep_defers_secretary_stub_until_original_id_returns()->Result<()>{
+    let state=std::env::temp_dir().join(format!("keep-retry-{}",crate::test_run_id()));
+    std::fs::create_dir_all(&state)?;
+    let db=Connection::open_in_memory()?;
+    init(&db)?;
+    let id="native-2abc-1223344556677889-15";
+    let w:Info=serde_json::from_value(json!({"id":id,"kind":"agy","cwd":state,"name":"Secretary","secretary":true,"alive":true,"receive_left":4}))?;
+    keep(&state,&w,None)?;
+    std::fs::write(state.join("secretary.json"),json!({"client":"agy","cwd":state}).to_string())?;
+    let path=state.join("upgrade-keep.sqlite3");
+    let original=std::fs::read(&path)?;
+    std::fs::write(&path,b"broken fixture")?;
+    assert!(migrate(&db,&state).is_err());
+    assert!(rows(&db)?.is_empty());
+    assert!(!imported(&db,"secretary-config")?);
+    std::fs::write(path,original)?;
+    migrate(&db,&state)?;
+    let list=rows(&db)?;
+    assert_eq!(list.len(),1);
+    assert!(list[0].secretary && list[0].id==id && list[0].receive_left==0);
     Ok(())
 }
 

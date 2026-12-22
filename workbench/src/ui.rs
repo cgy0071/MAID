@@ -2145,7 +2145,16 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             K::Left|K::Right|K::Char(' ')=>{if *on_client{*c=step(*c,a.clients.len(),k.code)}else{cycle_folder(&mut a.folder_choices,dir,k.code);}},
             K::Char('i'|'I') if !*on_client=>a.page=Page::SecPath(String::new(),dir.clone(),*c),
             K::Char('b'|'B')|K::Enter if !*on_client=>a.page=sec_browse(if !dir.is_dir(){a.index.parent().unwrap_or(dir).to_owned()}else{dir.clone()},dir.clone(),*c)?,
-            K::Enter=>{let cwd=prepare_secretary_dir(dir,&a.index)?;let kind=&a.clients[*c];let info=a.host.create(&cwd,kind,true,a.launch_size.0,a.launch_size.1)?;save_secretary(&a.state,&cwd,kind)?;a.awaiting=Some(info.id);a.page=Page::Home},_=>{}}}
+            K::Enter=>{
+                let cwd=prepare_secretary_dir(dir,&a.index)?;
+                let kind=&a.clients[*c];
+                let info=a.host.create(&cwd,kind,true,a.launch_size.0,a.launch_size.1)?;
+                a.awaiting=Some(info.id);
+                a.page=Page::Home;
+                if let Err(err)=save_secretary(&a.state,&cwd,kind){
+                    a.note=format!("Secretary started. Settings not saved: {err}");
+                }
+            },_=>{}}}
         Page::SecBrowse(dir,j,rows,original,c)=>match browse_key(dir,*j,rows,k.code){
             Browse::Move(i)=>*j=i,Browse::Open(p)=>a.page=sec_browse(p,original.clone(),*c)?,
             Browse::Drives=>a.page=drive_picker(original.clone(),*c),
@@ -2263,7 +2272,40 @@ fn apply_external(a:&mut App,db:&Path,p:usize,r:external::Row,body:Option<String
     let role=ledger::role(db,&id)?;a.wins.push(Win{starts_new:false,p,name:r.name.clone(),id,kind:String::new(),role,alive:matches!(r.status.as_str(),"running"|"working"|"idle"|"done"),receive_left:0,policy:Default::default(),secretary:false,agy_busy:false,external:Some(r),body:body.unwrap_or_else(||"Reading saved messages...".into()),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(24,80)});Ok(a.wins.len()-1)}
 fn paths_same(a:&Path,b:&Path)->bool{a==b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a,b)|a==b)}
 fn folder(path:PathBuf)->Result<Page>{let mut rows=std::fs::read_dir(&path)?.filter_map(|e|e.ok()).filter(|e|e.file_type().is_ok_and(|t|t.is_dir())).map(|e|e.path()).collect::<Vec<_>>();rows.sort();Ok(Page::Folder(path,0,rows))}
-fn save_secretary(state:&Path,cwd:&Path,kind:&str)->Result<()>{let path=state.join("secretary.json");std::fs::write(path,serde_json::to_vec(&serde_json::json!({"client":kind,"cwd":cwd}))?)?;Ok(())}
+fn save_secretary(state:&Path,cwd:&Path,kind:&str)->Result<()>{
+    use std::io::Write;
+    let data=serde_json::to_vec(&serde_json::json!({"client":kind,"cwd":cwd}))?;
+    let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let tmp=state.join(format!(".secretary.{}.{stamp}.tmp",std::process::id()));
+    let mut out=std::fs::OpenOptions::new().create_new(true).write(true).open(&tmp)?;
+    let saved=out.write_all(&data).and_then(|_|out.sync_all());
+    drop(out);
+    if let Err(err)=saved.and_then(|_|std::fs::rename(&tmp,state.join("secretary.json"))){
+        let _=std::fs::remove_file(tmp);
+        return Err(err.into())
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn secretary_config_locked_for_replace_keeps_previous_settings()->Result<()>{
+    use std::os::windows::fs::OpenOptionsExt;
+    let state=std::env::temp_dir().join(format!("secretary-settings-{}",crate::test_run_id()));
+    std::fs::create_dir_all(&state)?;
+    let path=state.join("secretary.json");
+    save_secretary(&state,&state,"agy")?;
+    let before=std::fs::read(&path)?;
+    // Permit in-place writes but deny replacement until the reader releases it.
+    let reader=std::fs::OpenOptions::new().read(true).share_mode(3).open(&path)?;
+    assert!(save_secretary(&state,&state,"codex").is_err());
+    assert_eq!(std::fs::read(&path)?,before);
+    assert_eq!(std::fs::read_dir(&state)?.count(),1);
+    drop(reader);
+    save_secretary(&state,&state,"codex")?;
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path)?)?["client"],"codex");
+    Ok(())
+}
 fn remember_folder(choices:&mut Vec<PathBuf>,dir:&Path)->usize{
     if let Some(i)=choices.iter().position(|p|p==dir){return i}
     choices.push(dir.to_owned());choices.len()-1
