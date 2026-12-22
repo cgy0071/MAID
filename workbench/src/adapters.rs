@@ -359,6 +359,10 @@ pub fn windows_escape(kind: &str) -> Option<&'static [u8]> {
     find(kind).and_then(|a| a.escape)
 }
 
+pub fn approval_key(kind: &str, bytes: &[u8]) -> bool {
+    find(kind).and_then(|a| a.approval_keys).is_some_and(|keys| keys.contains(&bytes))
+}
+
 pub fn interrupts_turn(kind: &str, bytes: &[u8]) -> bool {
     if kind == "shell" || kind.starts_with("recovery-") { return false; }
     bytes == [3] || (bytes == [4] && find(kind).is_some_and(|a| a.eof_interrupt))
@@ -371,12 +375,15 @@ fn interrupt_keys_are_scoped_to_live_clients() {
         assert_eq!(interrupts_turn(kind, &[4]), matches!(kind, "pi" | "dsh"));
         assert!(!interrupts_turn(kind, &[3, 4]));
         assert_eq!(windows_escape(kind).is_some(), kind == "agy");
+        assert_eq!(approval_key(kind, b"1"), kind == "codex");
+        assert!(!approval_key(kind, b"1\r"));
     }
 }
 
 pub struct Adapter {
     escape: Option<&'static [u8]>,
     eof_interrupt: bool,
+    approval_keys: Option<&'static [&'static [u8]]>,
     pointer: Option<Pointer>,
     receipt: Receipt,
     bridge: Option<BridgeAccess>,
@@ -398,11 +405,12 @@ pub struct Adapter {
 }
 
 macro_rules! adapters {
-    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, escape=$esc:path)? $(, eof_interrupt=$eof:literal)? $(, pointer=$pointer:expr)? $(, receipt=$receipt:ident)? $(, bridge=$bridge:expr)? $(, secretary=$secretary:expr)? $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
+    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, escape=$esc:path)? $(, eof_interrupt=$eof:literal)? $(, approval_keys=$keys:path)? $(, pointer=$pointer:expr)? $(, receipt=$receipt:ident)? $(, bridge=$bridge:expr)? $(, secretary=$secretary:expr)? $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
         pub const CLIENTS: &[&str] = &[$($kind),+];
         const ALL: &[Adapter] = &[$(Adapter {
             escape: adapters!(@probe $($esc)?),
             eof_interrupt: adapters!(@auto $($eof)?),
+            approval_keys: adapters!(@probe $($keys)?),
             pointer: adapters!(@probe $($pointer)?),
             receipt: adapters!(@receipt $($receipt)?),
             bridge: adapters!(@probe $($bridge)?),
@@ -430,7 +438,7 @@ macro_rules! adapters {
 
 adapters! {
     ("shell", None, None, cfg!(windows), None, editor=DispatchEditor::Shell),
-    ("codex", None, Some(Resume::Id("resume")), true, Managed, pointer=Pointer::CODEX, receipt=CodexTool, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--sandbox", "read-only"], prompt_flag: None }, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle), editor=DispatchEditor::Rows(codex::ready), automatic=true),
+    ("codex", None, Some(Resume::Id("resume")), true, Managed, approval_keys=codex::APPROVAL_KEYS, pointer=Pointer::CODEX, receipt=CodexTool, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--sandbox", "read-only"], prompt_flag: None }, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle), editor=DispatchEditor::Rows(codex::ready), automatic=true),
     ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, pointer=Pointer::CLAUDE, receipt=Bash, bridge=BridgeAccess::Messages, secretary=Secretary { limits: &["--permission-mode", "plan"], prompt_flag: None }, launch=ClaudeConfig, blocker=claude::blocker),
     ("agy", None, Some(Resume::Id("--conversation")), false, Managed, escape=agy::WINDOWS_ESCAPE, pointer=Pointer::LOCAL, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--mode", "plan"], prompt_flag: Some("--prompt-interactive") }, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=('>',agy::idle), windows_input=agy::windows_input, prompt_limit=usize::MAX, editor=DispatchEditor::Rows(agy::ready), automatic=true),
     ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, eof_interrupt=true, receipt=DshTool, launch=DshPatch, blocker=dsh::blocker, editor=DispatchEditor::Text(dsh::dsh_editor_visible)),

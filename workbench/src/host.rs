@@ -1432,13 +1432,12 @@ impl Hub{
         else{current.writer=Some(conn);}
         return result;
     }
-    let approval_key = matches!(b.as_slice(), b"\r" | b"\x1b[A" | b"\x1b[B" | b"1" | b"2" | b"3");
-    let reviewing = approval_key && e.info.kind=="codex" &&
+    let reviewing = crate::adapters::approval_key(&e.info.kind,&b) &&
         e.grant.as_ref().is_some_and(|g|g.explicit && g.sent.is_some()) &&
         self.db.as_ref().is_some_and(|db|db.query_row(
             "SELECT EXISTS(SELECT 1 FROM tasks WHERE to_window=? AND status='sent')",
             [&e.info.id], |r|r.get::<_,bool>(0)).unwrap_or(false)) &&
-        e.session.parser.lock().is_ok_and(|p|target_hint("codex",p.screen())==Some("approval_prompt"));
+        e.session.parser.lock().is_ok_and(|p|target_hint(&e.info.kind,p.screen())==Some("approval_prompt"));
     if !reviewing {e.grant=None;}
     e.quit.touched = true;
     e.session.input(&b)?;

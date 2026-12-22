@@ -24,6 +24,8 @@ pub(super) fn blocker(rows: &[String]) -> Option<DeliveryIssue> {
     approval(super::recent(rows)).then_some(DeliveryIssue::Approval)
 }
 
+pub(super) const APPROVAL_KEYS: &[&[u8]] = &[b"\r", b"\x1b[A", b"\x1b[B", b"1", b"2", b"3"];
+
 fn approval(rows: &[String]) -> bool {
     let current = rows.iter().rposition(|row| idle(row))
         .map_or(rows, |i| &rows[i + 1..]);
