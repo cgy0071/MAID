@@ -12,11 +12,12 @@ CASES = (
     "host::tests::agy_clean_startup_gate",
     "host::bridge::tests::mixed_agy_codex_startup_offline",
     "host::bridge::tests::resumed_codex_project_pair_offline",
+    "host::bridge::tests::parallel_project_notices_offline",
     "host::bridge::tests::secretary_codex_soak_offline",
 )
-# Four fresh client homes can each install an app-server bundle. Allow
+# Six fresh client homes can each install an app-server bundle. Allow
 # 768 MiB per home plus 1 GiB headroom; other parallel jobs need their own space.
-MIN_FREE = (4 * 768 + 1024) * 1024**2
+MIN_FREE = (6 * 768 + 1024) * 1024**2
 
 
 def main():

@@ -1,5 +1,11 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 双项目审核提醒隔离
+
+同一测试宿主恢复两个不同项目的真实 Codex 审核窗口，使用回环模型。执行窗口、任务送达与交付回执由测试程序模拟。两个项目复用相同的本地任务键、任务名与事件号。第一个审核者持有输入权时，第二个先显示 awaiting_grant，单次放行后收到提醒。核对第二个不能撤销第一个的提醒；第一个自行撤回并释放输入后，原键仍为 cancelled，第二个仍为 sent。逐个读取隔离历史，只有第二个包含事件号，共两条提醒记录。
+
+D:/anaconda/python.exe 3.12.4 执行 verify_clients_offline.py 加 --claude，6/6 通过（88.82 秒），包括秘书连续 20 轮、Claude 回环 MCP 和 AGY 登录前启动拦截。未执行真实项目派发。
+
 ## 2026-12-22 AWO 轮询观测
 
 D:/anaconda/python.exe 3.12.4 运行 tools/verify_awo_offline.py，快照 333f6dc7aff4981be0f70e4b332adafb1f5748dfd2374c2301c5bbbdabe8b6c3，12/12（41.96 秒）。从首次 report 返回到宿主首次响应 notify，用单调时钟计时。仅计连续调度器经测试管道发出的 RPC，不含测试控制命令；不代表审核人收到提醒的时间、CPU 消耗或线上性能。
@@ -404,7 +410,7 @@ Python 3.12.4、3.10.11 各 41/41。按窗口与投递编号关联，重复项�
 
 ## 2026-12-22 隔离客户端空间预检
 
-Windows 安装 Codex、AGY 和 Cargo 后执行 `D:/anaconda/python.exe -B tools/verify_clients_offline.py D:/MAID-tests`。传入已存在的临时目录；加 `--check` 只检查空间。每轮新建独立目录，保留测试记录，不复用旧身份。4 GiB 为本组四个 Codex 实例的预留策略，不包含其他并发构建。不能由此推算正式安装所需空间。
+Windows 安装 Codex、AGY 和 Cargo 后执行 `D:/anaconda/python.exe -B tools/verify_clients_offline.py D:/MAID-tests`。传入已存在的临时目录；加 `--check` 只检查空间，安装 Claude 后可加 `--claude` 验证 MCP 回执。每轮新建独立目录，保留测试记录，不复用旧身份。含双项目审核后为六个 Codex 实例预留 5.5 GiB，不包含其他并发构建。不能由此推算正式安装所需空间。
 
 安装 Claude CLI 后可追加 `--claude`。第五项用真实 claude.exe、临时配置和回环模拟模型，通过 stdio 中继调用 MAID 的 MCP 协议处理器。要求只调用一次 reply、客户端收到确认、隔离宿主账本状态为 done 且中文摘要和引号完整。此项不验证在线模型、交互审批或生产宿主连接。
 

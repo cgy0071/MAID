@@ -1944,6 +1944,63 @@ env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
         Ok(())
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires two isolated Codex reviewers and local loopback providers"]
+    fn parallel_project_notices_offline()->Result<()> {
+        let (mut h,a,b)=fixture("parallel-notices")?;
+        let mut projects=Vec::new();
+        for (index,lead) in [&a,&b].into_iter().enumerate() {
+            let id=field(lead,"session_id")?;
+            let (home,key)=resume_peer(&mut h,id,&format!("review-{index}"),Duration::from_secs(75))?;
+            let who=identity(h.db()?,&h.entries[id])?;
+            let dir=field(&who,"launch_cwd")?;
+            let row=h.op(1,json!({"op":"create","kind":"shell","cwd":dir,"rows":12,"cols":80}))?;
+            let worker=field(&row,"id")?;
+            let e=h.entries.get_mut(worker).unwrap();
+            e.info.kind="codex".into();
+            e.history=Some(Key{client:Client::Codex,id:format!("worker-{index}"),log:None});
+            e.grant=None;
+            crate::ledger::edit_fields(&role_path(&h.state)?,worker,&Default::default(),
+                &["Illustrator".into(),String::new(),String::new()])?;
+            let other=identity(h.db()?,&h.entries[worker])?;
+            let task=call(&mut h,&who,request(&who,&other))?;
+            h.db()?.execute("UPDATE tasks SET status='sent' WHERE task_id=?",[field(&task,"id")?])?;
+            call(&mut h,&other,json!({"op":"report","delivery":task["id"],
+                "report":{"summary":"ready","paths":["drawing"],"issues":[],"checks":"ok"}}))?;
+            let notice=json!({"op":"notify","task":"round","event":"same-event","lead":who});
+            projects.push((who,notice,home.join("sessions").join(key.log.context("Missing log")?)));
+        }
+        let (held,first,held_log)=&projects[0];
+        let (free,second,free_log)=&projects[1];
+        assert_ne!(held["launch_cwd"],free["launch_cwd"]);
+        h.op(3,json!({"op":"ready","id":held["session_id"]}))?;
+        h.op(3,json!({"op":"acquire","id":held["session_id"]}))?;
+        assert_eq!(call(&mut h,held,first.clone())?["reason"],"input_held");
+        assert_eq!(call(&mut h,free,second.clone())?["reason"],"awaiting_grant");
+        h.op(3,json!({"op":"ready","id":free["session_id"]}))?;
+        let deadline=Instant::now()+Duration::from_secs(18);
+        loop {
+            h.pump()?;
+            let status=call(&mut h,free,second.clone())?;
+            if status["status"]=="sent" && std::fs::read_to_string(free_log)?.contains("Offline fixture reply"){break}
+            ensure!(Instant::now()<deadline,"Free reviewer: {status}");
+            thread::sleep(Duration::from_millis(80));
+        }
+        assert_eq!(call(&mut h,held,first.clone())?["reason"],"input_held");
+        let dismiss=json!({"op":"dismiss_notice","task":"round","event":"same-event","lead":held});
+        assert!(call(&mut h,free,dismiss.clone()).is_err());
+        assert_eq!(call(&mut h,held,dismiss)?["status"],"cancelled");
+        h.op(3,json!({"op":"release","id":held["session_id"]}))?;
+        h.pump()?;
+        assert_eq!(call(&mut h,held,first.clone())?["status"],"cancelled");
+        assert_eq!(call(&mut h,free,second.clone())?["status"],"sent");
+        assert!(!std::fs::read_to_string(held_log)?.contains("same-event"));
+        assert!(std::fs::read_to_string(free_log)?.contains("same-event"));
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE mode='notice'",[],|r|r.get::<_,i64>(0))?,2);
+        Ok(())
+    }
+
     #[test] fn receipt_replay_and_busy_notification()->Result<()>{
         let(mut h,a,b)=fixture("report")?;
         let task=call(&mut h,&a,request(&a,&b))?;
