@@ -4,6 +4,7 @@
 def review_snapshot(snapshot, assignments, *, evidence, events, lookup):
     """Enrich a host snapshot with controller-local (window, delivery) -> task links."""
     reviews = {}
+    chains = {}
     successors = {}
     for row in snapshot["windows"]:
         if row["secretary"]:
@@ -18,9 +19,25 @@ def review_snapshot(snapshot, assignments, *, evidence, events, lookup):
                 reviews[pair] = _review_summary(assignments[pair], evidence=evidence,
                                                 events=events, lookup=lookup, expected=pair, links=links)
                 if len(links) >= 2:
-                    parent, child = links[-2:]
-                    if assignments.get(parent[0]) == parent[1]:
-                        successors.setdefault(parent[0], set()).add(child[0])
+                    chains[pair] = links
+    # Incoming records may be newest first. Check shorter chains first so a
+    # disputed intermediate round cannot validate a later repair.
+    for pair, links in sorted(chains.items(), key=lambda item: len(item[1])):
+        for index, (ancestor, task) in enumerate(links[:-1], 1):
+            if ancestor in assignments and assignments[ancestor] != task:
+                reviews[pair] = {"review": "unknown"}
+                break
+            # Older rounds may be outside the host's recent history. When
+            # visible, their independent evidence must agree with this chain.
+            if ancestor in reviews and (
+                    reviews[ancestor]["review"] != "repair"
+                    or reviews[ancestor]["rounds"] != index
+                    or (index > 1 and chains.get(ancestor) != links[:index])):
+                reviews[pair] = {"review": "unknown"}
+                break
+        else:
+            parent = links[-2][0]
+            successors.setdefault(parent, set()).add(pair)
     # Keep the historical verdict. Only retire its reminder when the next
     # round is independently visible, verified and unambiguous.
     for parent, children in successors.items():

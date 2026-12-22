@@ -78,7 +78,8 @@ class ReviewContract(unittest.TestCase):
     def test_repair_chain_to_private_channels_without_awo_checkout(self):
         from secretary_demo import event
 
-        def run(seq=9, key="second", target="w", parent="a", pending=False, fork=False):
+        def run(seq=9, key="second", target="w", parent="a", pending=False, fork=False,
+                parent_assignment="a", parent_pending=False, reverse=False):
             chain = []
             pages = {}
             records = {}
@@ -100,9 +101,25 @@ class ReviewContract(unittest.TestCase):
                 records["third"] = dict(records[key], **pages[9][0])
             incoming = [dict(mode="awo", status="done", id=r["delivery"]) for r in chain]
             snapshot = dict(windows=[dict(secretary=False, progress=dict(window="w", recent_incoming=incoming))])
-            return review_snapshot(snapshot, {("w", r["delivery"]): r["task"] for r in chain},
-                                   evidence=lambda t: [r for r in chain if r["task"] in ("a", t)],
+            if reverse:
+                incoming.reverse()
+            assignments = {("w", r["delivery"]): r["task"] for r in chain}
+            assignments["w", "delivery-a"] = parent_assignment
+
+            def evidence(t):
+                if parent_pending and t == "a":
+                    return [dict(chain[0], phase="pending_review", review=None)]
+                return [r for r in chain if r["task"] in ("a", t)]
+
+            return review_snapshot(snapshot, assignments, evidence=evidence,
                                    events=pages.get, lookup=records.get)
+
+        for reverse in (False, True):
+            for change in (dict(parent_assignment="unrelated"), dict(parent_pending=True)):
+                conflict = run(reverse=reverse, **change)
+                self.assertEqual(conflict["reviews"]["w", "delivery-b"], {"review": "unknown"})
+                self.assertNotIn("successor", conflict["reviews"]["w", "delivery-a"])
+                self.assertIn(" accepted=0 ", sc.recent_reviews("p", conflict["windows"], conflict["reviews"]))
 
         for changes in (dict(seq=3), dict(seq=5), dict(seq=2**63), dict(parent="other"),
                         dict(target="replacement"), dict(key="first")):

@@ -281,6 +281,8 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
     status = cli("status", task)
     assert status["phase"] == "pending_review"
     assert summary(task) == {"review": "pending_review", "rounds": seq}
+    if seq == 1:
+        first_pending = cli("evidence", task)
     if continuous and seq == 1 and status["notification"] == "queued":
         # Terminal acknowledgement is reconciled on the next service tick.
         assert advance()["nodes"]["caption"]["phase"] == "waiting"
@@ -375,6 +377,14 @@ links = {(window, r["delivery"]): r["task"] for r in chain}
 snapshot = review_snapshot(host.call("fixture_secretary_snapshot"), links, evidence=lambda t: cli("evidence", t),
                            events=host.events, lookup=host.lookup)
 assert set(snapshot["reviews"]) == set(links)
+# A controller read straddling two rounds may still have the first pending
+# snapshot. Do not announce acceptance until both projections agree.
+mixed = review_snapshot(snapshot, links, evidence=lambda t: first_pending if t == chain[0]["task"] else chain,
+                        events=host.events, lookup=host.lookup)
+assert mixed["reviews"][window, chain[0]["delivery"]]["review"] == "pending_review"
+assert mixed["reviews"][window, chain[1]["delivery"]] == {"review": "unknown"}
+assert channel.recent_reviews("demo", mixed["windows"], mixed["reviews"]).endswith(
+    "pending_review=1 repair=0 accepted=0 unknown=1")
 local = {item["delivery"]: item for item in progress_report(snapshot)}
 for entry in chain:
     projected = local[entry["delivery"]]
