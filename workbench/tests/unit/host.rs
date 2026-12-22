@@ -1715,7 +1715,12 @@ wire_api = "responses"
                 ensure!(host.open_stopped(id).unwrap_err().to_string().contains("Press R"),
                     "Implicit open must explain the individual restart action");
                 ensure!(registry::needs_launch_review(&db,id)?,"Implicit open cleared review");
-                host.restart_client(id)?;
+                if let Some(python)=std::env::var_os("MAID_TEST_REVIEW_PYTHON"){
+                    let role=&expected.iter().find(|r|&r.0==id).context("Missing review role")?.3[0];
+                    let script=Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/check_review_pane.py");
+                    ensure!(std::process::Command::new(python).args(["-B","-X","utf8"]).arg(script)
+                        .arg(&base).arg(role).status()?.success(),"ConPTY review test failed");
+                }else{host.restart_client(id)?;}
                 ensure!(!registry::needs_launch_review(&db,id)?,"Review flag still present");
             }
             verify(&host)?;
