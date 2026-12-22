@@ -78,7 +78,9 @@ impl Body {
                 self.rows.push(Row{line:Line::from(std::mem::take(&mut spans)),hits:std::mem::take(&mut hits),focus:focused,style:Style::default()});
                 x=0;focused=false;
             }
-            spans.push(Span::styled(label.to_owned(),if on{self.active()}else{self.muted()}));
+            spans.push(Span::styled(label.to_owned(),if on{self.active()}else if matches!(action,Click::AfterMove(_)|Click::NewTarget|Click::Client(_)){
+                themed(self.color,Color::Rgb(114,203,235)).add_modifier(Modifier::UNDERLINED)
+            }else{self.muted()}));
             if x<self.width{hits.push((x,n.min(self.width-x),action));}
             x+=n+1;spans.push(Span::raw(" "));focused|=on;
         }
@@ -130,19 +132,34 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
         Page::Edit(vals,j)=>{for(i,(label,hint))in [("Role","e.g. Planner, Executor, Reviewer, Researcher"),("Task","e.g. Implement API cache and run unit tests"),("Handoff note","e.g. Done: parser fixed. Next: verify edge cases before merge")].iter().enumerate(){if i>0{b.gap()}b.input(label,&vals[i],hint,editing && *j==i,Some(Click::Field(i)),if i>0 && area.height>=19{2}else{1});}("Edit role and task","Save",a.save_focus)}
         Page::SecPath(v,..)=>{b.input("Path",v,"(type or paste folder path...)",true,None,2);("Folder address","Use path",false)}
         Page::Transfer(_)|Page::TransferNew(..)=>{
+            if let Some(i)=a.window(){
+                b.label(&format!("From: {}",a.caption(&a.wins[i])));
+            }
             for(k,v)in ["Role","Task","Handoff note"].iter().zip(&a.original){
+                if v.is_empty(){continue}
                 let summary=wrap(v,area.width.saturating_sub(16).max(1));
                 b.row(Line::from(vec![Span::styled(format!("{k}: "),b.muted()),Span::raw(format!("{}{}",summary[0],if summary.len()>1{"…"}else{""}))]),false,Style::default(),None);
-            }b.gap();
+            }
+            b.label("Old chat after move  (C to switch)");
+            b.chips(&[(if a.close_source{"[ ] Keep open"}else{"[x] Keep open"},Click::AfterMove(false),!a.close_source),
+                (if a.close_source{"[x] Close..."}else{"[ ] Close..."},Click::AfterMove(true),a.close_source)]);
+            if a.close_source{b.label("Confirm separately after the move.")}
+            b.gap();
             if let Page::Transfer(j)=&a.page{
                 let targets=a.window().map(|i|a.targets(i)).unwrap_or_default();
                 let to=targets.get(*j).map(|&i|a.wins[i].id.as_str());
-                b.target(a,to,"No existing target",editing,Click::Field(0));b.chips(&[("[New target]",Click::NewTarget,false)]);
-                ("Transfer role","Transfer",a.save_focus)
+                if to.is_some(){
+                    b.target(a,to,"No existing target",editing,Click::Cycle(true));
+                    let n=b.rows.len();
+                    b.rows[n-2].line=Line::styled(format!("[<] [>]  To: {} / {}",j+1,targets.len()),themed(a.color,Color::Cyan));
+                    b.label("Choose a chat with no role, task or handoff.");
+                }else{b.label("No target selected. Create a new chat.");}
+                b.chips(&[("[N: New chat]",Click::NewTarget,to.is_none())]);
+                ("Move role, task and handoff","Transfer",a.save_focus)
             }else if let Page::TransferNew(p,c,client,_)=&a.page{
-                b.value("Project",&a.projects[*p].0,editing && !client,Some(Click::Field(0)));b.gap();
-                b.options("Client",&a.clients,*c,editing && *client,Click::Client);
-                ("Transfer to new conversation","Transfer",a.save_focus)
+                b.value("Destination project",&a.projects[*p].0,editing && !client,Some(Click::Cycle(true)));b.gap();
+                b.options("New chat client",&a.clients,*c,editing && *client,Click::Client);
+                ("Move role to a new chat","Transfer",a.save_focus)
             }else{unreachable!()}
         }
         _=>return false

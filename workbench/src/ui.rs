@@ -67,7 +67,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Reader(reader::View), Skills(String,String,serde_json::Value,u16), Reply(String,u16,bool), Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{Restore(bool),SavedHistory,ReadOnly,RemoteMode,Document(usize),SkillToggle,BrowseRow(usize),Address,Client(usize),Mode(usize),Cycle(bool),Restart,Shell,InboxRead,InboxOpen,ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize,bool),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{AfterMove(bool),Restore(bool),SavedHistory,ReadOnly,RemoteMode,Document(usize),SkillToggle,BrowseRow(usize),Address,Client(usize),Mode(usize),Cycle(bool),Restart,Shell,InboxRead,InboxOpen,ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize,bool),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -182,7 +182,7 @@ impl ViewportPan {
         }
     }
 }
-struct App { layout:workspace::Layout, hub:center::Hub, upgrade_blockers:std::collections::BTreeMap<String, UpgradeBlocker>, available:Option<String>, sidebar_width:Option<u16>, carets:[usize;5], picker_area:Rect, viewport:Rect, project_area:Rect, compact:bool, launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,delivery_mode:usize,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, cancel_focus:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, pan:ViewportPan, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
+struct App { close_source:bool, layout:workspace::Layout, hub:center::Hub, upgrade_blockers:std::collections::BTreeMap<String, UpgradeBlocker>, available:Option<String>, sidebar_width:Option<u16>, carets:[usize;5], picker_area:Rect, viewport:Rect, project_area:Rect, compact:bool, launch_size:(u16,u16), folder_choices:Vec<PathBuf>, envelopes:Vec<serde_json::Value>,delivery_mode:usize,buttons:Vec<(Rect,Click)>, folded:bool, demo:bool, cancel_focus:bool, save_focus:bool, address_back:Option<Box<Page>>, projects:Vec<(String,PathBuf)>, wins:Vec<Win>, selected:Node, page:Page, typing:bool, scroll:usize, pan:ViewportPan, note:String, color:bool, original:[String;3], host:Host, index:PathBuf, state:PathBuf, clients:Vec<String>, awaiting:Option<String> }
 impl App {
     fn display_name<'a>(&self, w: &'a Win) -> &'a str {
         fn stem(name: &str) -> &str {
@@ -1509,7 +1509,18 @@ fn sidebar_click(a:&mut App,hit:&(Rect,Vec<Option<Node>>),x:u16,y:u16)->Result<(
     a.page=if focused && a.window().is_some(){Page::Conversation}else{Page::Home};
     Ok(())
 }
+fn confirm_old_chat(a:&mut App,i:usize)->bool{
+    if !std::mem::take(&mut a.close_source){return false}
+    let source=&a.wins[i];
+    a.page=Page::ConfirmX(format!("Role moved. Close the old chat {}? This ends its process and removes its entry. Cancel keeps it open.",a.caption(source)),false,ConfirmTarget::Conversation(source.id.clone()));
+    true
+}
+
 fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
+    if let Click::AfterMove(close)=action{
+        if matches!(a.page,Page::Transfer(_)|Page::TransferNew(..)){a.close_source=close;}
+        return Ok(())
+    }
     if a.recovery().is_some() && !matches!(action,Click::Role|Click::SavedHistory|Click::Restart|Click::Shell|Click::Close|Click::SwitchPane|Click::Inbox|Click::Cancel){return Ok(())}
     if let Click::Restore(all)=action{
         ensure!(matches!(a.page,Page::Home),"Return to project first");
@@ -2059,6 +2070,10 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         a.folded=!a.folded;}return Ok(true)}
     if k.code==K::Esc{a.folded=false;}
     if matches!(a.page,Page::Home) || k.code==K::Esc{a.save_focus=false;a.cancel_focus=false;}
+    if matches!(a.page,Page::Transfer(_)|Page::TransferNew(..)) && k.modifiers.is_empty() && matches!(k.code,K::Char('c'|'C')){
+        if k.kind==KeyEventKind::Press{a.close_source=!a.close_source;}
+        return Ok(true)
+    }
     let on_actions=(a.save_focus && form_field(&a.page).is_some()) || matches!(a.page,Page::Send(_,_,_,5));
     if on_actions {
         match k.code {
@@ -2147,8 +2162,8 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
                     a.wins[i].alive=false;
                     a.wins[i].visible=false;
                     a.navigate(parent);a.note="Conversation closed.".into();}}}a.page=Page::Home;}}
-        Page::TransferNew(p,c,client,_)=>{let(np,nc,b)=(*p,*c,*client);match k.code{K::Tab|K::BackTab|K::Up|K::Down=>*client=!b,K::Left|K::Right|K::Char(' ')=>{if b{*c=step(*c,a.clients.len(),k.code)}else{*p=step(*p,a.projects.len(),k.code)}},K::Enter=>{let i=w.context("Source conversation is no longer available")?;ensure!(ledger::snapshot(db,&a.wins[i].id)?==a.original,"Source changed. Reopen the transfer.");let info=a.host.create(&a.projects[np].1,&a.clients[nc],false,a.launch_size.0,a.launch_size.1)?;a.page=Page::Home;if let Err(e)=ledger::transfer_checked(db,&a.wins[i].id,&info.id,&a.original){if a.host.close(&info.id).is_err(){anyhow::bail!("Transfer failed: {e}. New destination still visible; close it with X.")}anyhow::bail!("Transfer failed: {e}. New destination closed.")};a.wins[i].role=String::new();a.awaiting=Some(info.id);a.note="Transferred to new conversation".into();},_=>{}}}
-        Page::Transfer(j)=>{let src=w.context("Source conversation is no longer available")?;let j=*j;let targets=a.targets(src);match k.code{K::Char('n'|'N') if !a.projects.is_empty()=>a.page=Page::TransferNew(if a.wins[src].secretary{0}else{a.wins[src].p},0,false,j),K::Left|K::Right|K::Char(' ')=>a.page=Page::Transfer(step(j,targets.len(),k.code)),K::Enter=>{let &t=targets.get(j).context("Choose an existing target or create a new one")?;{ledger::transfer_checked(db,&a.wins[src].id,&a.wins[t].id,&a.original)?;a.wins[src].role=ledger::role(db,&a.wins[src].id)?;a.wins[t].role=ledger::role(db,&a.wins[t].id)?;a.navigate(Node::Window(t));a.page=Page::Home;a.note="Role transferred".into();}},_=>{}}}
+        Page::TransferNew(p,c,client,_)=>{let(np,nc,b)=(*p,*c,*client);match k.code{K::Tab|K::BackTab|K::Up|K::Down=>*client=!b,K::Left|K::Right|K::Char(' ')=>{if b{*c=step(*c,a.clients.len(),k.code)}else{*p=step(*p,a.projects.len(),k.code)}},K::Enter=>{let i=w.context("Source conversation is no longer available")?;ensure!(ledger::snapshot(db,&a.wins[i].id)?==a.original,"Source changed. Reopen the transfer.");let info=a.host.create(&a.projects[np].1,&a.clients[nc],false,a.launch_size.0,a.launch_size.1)?;a.page=Page::Home;if let Err(e)=ledger::transfer_checked(db,&a.wins[i].id,&info.id,&a.original){if a.host.close(&info.id).is_err(){anyhow::bail!("Transfer failed: {e}. New destination still visible; close it with X.")}anyhow::bail!("Transfer failed: {e}. New destination closed.")};a.wins[i].role=String::new();if !confirm_old_chat(a,i){a.awaiting=Some(info.id);}a.note="Transferred to new conversation".into();},_=>{}}}
+        Page::Transfer(j)=>{let src=w.context("Source conversation is no longer available")?;let j=*j;let targets=a.targets(src);match k.code{K::Char('n'|'N') if !a.projects.is_empty()=>a.page=Page::TransferNew(if a.wins[src].secretary{0}else{a.wins[src].p},0,false,j),K::Left|K::Right|K::Char(' ')=>a.page=Page::Transfer(step(j,targets.len(),k.code)),K::Enter=>{let &t=targets.get(j).context("Choose an existing target or create a new one")?;{ledger::transfer_checked(db,&a.wins[src].id,&a.wins[t].id,&a.original)?;a.wins[src].role=ledger::role(db,&a.wins[src].id)?;a.wins[t].role=ledger::role(db,&a.wins[t].id)?;if !confirm_old_chat(a,src){a.navigate(Node::Window(t));a.page=Page::Home;}a.note="Role transferred".into();}},_=>{}}}
         Page::Help(row) if k.kind==KeyEventKind::Press && k.modifiers.is_empty() && matches!(k.code,K::Char('r'|'R'))=>{
             a.layout.remote_override=match a.layout.remote_override{None=>Some(true),Some(true)=>Some(false),Some(false)=>None};
             *row=0;
@@ -2218,7 +2233,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
             K::Char('s'|'S')=>a.secretary_setup(),
             K::Char('n'|'N') if a.project().is_some()=>a.page=Page::New(0),
             K::Char('e'|'E') if k.modifiers==Mod::ALT && w.is_some()=>{a.original=ledger::snapshot(db,&a.wins[w.unwrap()].id)?;a.page=Page::Edit(a.original.clone(),0)},
-            K::Char('t'|'T') if k.modifiers==Mod::ALT && w.is_some()=>{let i=w.unwrap();a.original=ledger::snapshot(db,&a.wins[i].id)?;ensure!(a.original.iter().any(|v|!v.is_empty()),"Assign a role or task with Alt+E first");a.page=Page::Transfer(0)},
+            K::Char('t'|'T') if k.modifiers==Mod::ALT && w.is_some()=>{let i=w.unwrap();a.original=ledger::snapshot(db,&a.wins[i].id)?;ensure!(a.original.iter().any(|v|!v.is_empty()),"Assign a role or task with Alt+E first");a.close_source=false;a.page=Page::Transfer(0)},
             K::PageUp=>a.slide(false,page),K::PageDown=>a.slide(true,page),_=>{}
         }}
     }
@@ -2781,7 +2796,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         }else{prev=None}
         std::thread::park_timeout(Duration::from_millis(sample.load(std::sync::atomic::Ordering::Relaxed).max(if prev.is_some(){0}else{75})));}});
     let mut view=ViewSync::default();
-    let mut a=App{layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],delivery_mode:0,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
+    let mut a=App{close_source:false,layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],delivery_mode:0,buttons:vec![],folded:false,demo,cancel_focus:false,save_focus:false,address_back:None,projects,original:Default::default(), index:index.to_owned(),state:state.to_owned(),clients,awaiting:None,host,wins:vec![],selected:Node::Secretary,page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:std::env::var_os("NO_COLOR").is_none()};
 
     if a.hub.load(&a.state).is_err(){a.note="Read markers unavailable. Tasks are unchanged.".into()}
     a.sidebar_width=a.layout.load(&a.state).unwrap_or(None);
@@ -3500,7 +3515,7 @@ mod tests{
         assert!(matches!(a.page,Page::Home));
         Ok(())
     }
-    fn test_app()->App{App{layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],delivery_mode:0,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{starts_new:false,p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,policy:Default::default(),secretary:false,agy_busy:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
+    fn test_app()->App{App{close_source:false,layout:Default::default(),hub:Default::default(),upgrade_blockers:Default::default(),available:None,sidebar_width:None,carets:[usize::MAX;5],picker_area:Rect::default(),viewport:Rect::default(),project_area:Rect::default(),compact:false,launch_size:(24,80),folder_choices:vec![],envelopes:vec![],delivery_mode:0,buttons:vec![],folded:false,demo:true,cancel_focus:false,save_focus:false,address_back:None,projects:vec![("alpha".into(),"alpha".into())],original:Default::default(),index:Default::default(),state:Default::default(),clients:vec![],awaiting:None,host:Host::disconnected_fixture(),wins:vec![Win{starts_new:false,p:0,name:"Shell".into(),id:"test".into(),kind:"shell".into(),role:String::new(),alive:true,receive_left:0,policy:Default::default(),secretary:false,agy_busy:false,external:None,body:String::new(),visible:true,screen:None,output_unavailable:false,cursor_position:None,hide_cursor:true,alternate_screen:false,mouse_mode:false,displayed_scroll:0,max_scroll:4000,size:(0,0)}],selected:Node::Window(0),page:Page::Home,typing:false,scroll:0,pan:ViewportPan::default(),note:String::new(),color:true}}
     #[test]
     fn readonly_refresh_after_selection_and_lost_mouse_up(){
         for remote in [false,true]{
@@ -4522,6 +4537,23 @@ mod tests{
         key(&mut a,KeyEvent::new(K::Esc,Mod::NONE),db,6).unwrap();
         assert!(matches!(a.page,Page::Home));
         assert_eq!(a.scroll,7);
+    }
+    #[test]
+    fn old_chat_close_is_opt_in_and_bound_to_source(){
+        let mut a=test_app();
+        let db=Path::new("unused");
+        a.navigate(Node::Window(0));
+        a.page=Page::Transfer(0);
+        assert!(!confirm_old_chat(&mut a,0));
+        click(&mut a,db,Click::AfterMove(true)).unwrap();
+        click(&mut a,db,Click::NewTarget).unwrap();
+        assert!(a.close_source);
+        key(&mut a,KeyEvent::new(K::Char('c'),Mod::NONE),db,1).unwrap();
+        assert!(!a.close_source);
+        click(&mut a,db,Click::AfterMove(true)).unwrap();
+        assert!(confirm_old_chat(&mut a,0));
+        assert!(matches!(&a.page,Page::ConfirmX(_,false,ConfirmTarget::Conversation(id)) if id==&a.wins[0].id));
+        assert!(!a.close_source);
     }
     #[test]
     fn new_transfer_target_returns_to_previous_choice() {
