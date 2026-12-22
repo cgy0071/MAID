@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.12.0-rc.26 - Preview candidate
+
+- Recognize idle Codex editors without a divider in NO_COLOR mode during host upgrades. Check the cursor, editor, native status and footer before automatic exit.
+- Explain how to exit a verified, idle client when the previous host still waits. See the English and Chinese secretary guides.
+
 ## v0.12.0-rc.20 - Preview candidate
 
 - Restart an exited client directly from the document split. Open recovery still offers additional actions.
