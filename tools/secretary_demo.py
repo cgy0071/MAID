@@ -41,7 +41,7 @@ def event(platform, number, text):
 def work_chat(db, root, platform, identity):
     peer = channel.Peer(platform, "demo-work", "owner", "owner", True)
     binding = channel.bind(db, peer, {"demo": ["w1"]}, queries={"demo": ["status", "tasks", "alerts", "reviews"]},
-                           catalogs={"demo": (root, ["report.md"])})
+                           catalogs={"demo": (root, ["report.md"])}, listed=["demo"])
     chat = WorkChat(peer, binding)
     return chat, drafts.allow_local(db, binding, *identity)
 
@@ -168,7 +168,7 @@ def main():
     print("Local review: :pending <qq|weixin> | Simulate: :simulate <qq|weixin> <confirmation ID>")
     if args.platform == "both":
         print("Prefix private messages with qq or weixin, e.g. qq status demo. Use quit to exit.")
-    print("Offline demo only | status demo | tasks demo | reviews demo | alerts demo | files demo | draft new.md Write report | confirm | quit")
+    print("Offline demo only | projects | status demo | tasks demo | reviews demo | alerts demo | files demo | draft new.md Write report | confirm | quit")
     with tempfile.TemporaryDirectory(prefix="maid-demo-") as folder:
         root = Path(folder)
         with closing(channel.open_store(root / "demo.sqlite")) as db:

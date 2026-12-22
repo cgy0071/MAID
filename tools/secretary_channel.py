@@ -33,6 +33,9 @@ def open_store(path):
             sender TEXT NOT NULL, chat TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
         CREATE UNIQUE INDEX IF NOT EXISTS active_chat
             ON bindings(channel,account,sender,chat) WHERE active=1;
+        CREATE TABLE IF NOT EXISTS listed_projects (
+            binding TEXT REFERENCES bindings, project TEXT NOT NULL,
+            PRIMARY KEY(binding,project));
         CREATE TABLE IF NOT EXISTS grants (
             binding TEXT REFERENCES bindings, project TEXT, window TEXT,
             PRIMARY KEY(binding,project,window));
@@ -121,9 +124,11 @@ def valid_project_id(value):
     return type(value) is str and value.isprintable() and bool(value) and value == value.strip()
 
 
-def bind(db, peer, projects, *, catalogs=None, queries=None):
+def bind(db, peer, projects, *, catalogs=None, queries=None, listed=()):
     """Local owner operation. Changing the project allowlist requires a new binding."""
     check_peer(peer)
+    if not isinstance(listed, (list, tuple)) or not set(listed) <= projects.keys():
+        raise ValueError("Only explicitly granted projects can be listed")
     if queries is None:
         queries = {p: ["status"] for p in projects}
     if not isinstance(queries, dict) or not queries.keys() <= projects.keys():
@@ -137,6 +142,7 @@ def bind(db, peer, projects, *, catalogs=None, queries=None):
     with db:
         db.execute("INSERT INTO bindings VALUES(?,?,?,?,?,1)",
                    (binding, peer.channel, peer.account, peer.sender, peer.chat))
+        db.executemany("INSERT INTO listed_projects VALUES(?,?)", [(binding, p) for p in listed])
         db.executemany("INSERT INTO file_catalog VALUES(?,?,?,?,?)", entries)
         for project, windows in projects.items():
             if not isinstance(windows, (list, tuple)) or not windows or not valid_project_id(project):
@@ -164,8 +170,16 @@ def revoke(db, binding):
 def revoke_query(db, binding, project, action):
     """Local, one-way removal. Restoring permissions requires a new binding."""
     with db:
-        return db.execute("""DELETE FROM query_permissions
+        removed = db.execute("""DELETE FROM query_permissions
             WHERE binding=? AND project=? AND action=?""", (binding, project, action)).rowcount
+        if removed and db.execute("""SELECT 1 FROM listed_projects l WHERE binding=? AND project=?
+                AND NOT EXISTS (SELECT 1 FROM query_permissions q
+                                WHERE q.binding=l.binding AND q.project=l.project)""",
+                                  (binding, project)).fetchone():
+            db.execute("""UPDATE replies SET state='superseded' WHERE state='pending'
+                          AND request IN (SELECT request FROM inbox WHERE binding=? AND body='projects')""",
+                       (binding,))
+        return removed
 
 
 def authorize(db, peer, binding, project, action):
@@ -276,6 +290,17 @@ def reject_rebound_event(db, peer, binding, event):
         raise PermissionError("Event belongs to a previous work chat binding")
 
 
+def project_list(db, peer, binding):
+    check_peer(peer)
+    names = db.execute("""SELECT DISTINCT l.project FROM listed_projects l
+        JOIN bindings b USING(binding) JOIN query_permissions q USING(binding,project)
+        WHERE b.active=1 AND b.binding=? AND b.channel=? AND b.account=? AND b.sender=? AND b.chat=?
+        ORDER BY l.project""", (binding, peer.channel, peer.account, peer.sender, peer.chat)).fetchall()
+    if not names:
+        raise PermissionError("No listed projects")
+    return "Projects:\n" + "\n".join(name for name, in names)
+
+
 def receive_event(db, peer, event, snapshot):
     """Atomically save one status request and its immutable, filtered response."""
     keys = ("channel", "bindingId", "chatId", "eventId", "text")
@@ -285,12 +310,16 @@ def receive_event(db, peer, event, snapshot):
     if (channel, chat) != (peer.channel, peer.chat):
         raise PermissionError("Channel mismatch")
     command, _, project = text.partition(" ")
-    if command not in ("status", "tasks", "files", "alerts", "reviews") or not valid_project_id(project):
+    if text != "projects" and (command not in ("status", "tasks", "files", "alerts", "reviews")
+                               or not valid_project_id(project)):
         raise ValueError("Expected status, tasks, alerts, reviews or files followed by PROJECT_ID")
     key = channel, binding, chat, event_id
     with db:
         db.execute("BEGIN IMMEDIATE")
-        windows = authorize(db, peer, binding, project, command)
+        if text == "projects":
+            body = project_list(db, peer, binding)
+        else:
+            windows = authorize(db, peer, binding, project, command)
         reject_rebound_event(db, peer, binding, event_id)
         saved = db.execute("""SELECT body,request FROM inbox
             WHERE (channel,binding,chat,event)=(?,?,?,?)""", key).fetchone()
@@ -298,10 +327,11 @@ def receive_event(db, peer, event, snapshot):
             if saved[0] != text:
                 raise ValueError("Event payload changed")
             return saved[1], False
-        rows = [w for w in snapshot["windows"] if not w["secretary"]
-                and w["progress"]["window"] in windows]
-        if len(rows) != len(windows) or {w["progress"]["window"] for w in rows} != windows:
-            raise ValueError("Window identity missing or ambiguous")
+        if text != "projects":
+            rows = [w for w in snapshot["windows"] if not w["secretary"]
+                    and w["progress"]["window"] in windows]
+            if len(rows) != len(windows) or {w["progress"]["window"] for w in rows} != windows:
+                raise ValueError("Window identity missing or ambiguous")
         # Never include prompts, handoffs, paths, model output or arbitrary status text.
         if command == "files":
             files = db.execute("""SELECT name,size,modified FROM file_catalog
@@ -316,7 +346,7 @@ def receive_event(db, peer, event, snapshot):
             body = recent_reviews(project, rows, snapshot.get("reviews", {}))
         elif command == "alerts":
             body = recent_alerts(project, rows)
-        else:
+        elif command == "status":
             body = status_summary(project, rows)
         request = uuid4().hex
         db.execute("INSERT INTO inbox VALUES(?,?,?,?,?,?,?)", (*key, text, request, project))
@@ -345,7 +375,12 @@ def claim(db, peer, request, *, now, context_valid, context_request=None):
         db.execute("BEGIN IMMEDIATE")
         binding, project, body = db.execute("SELECT binding,project,body FROM inbox WHERE request=?",
                                             (request,)).fetchone() or (None, None, "")
-        authorize(db, peer, binding, project, body.partition(" ")[0])
+        if body == "projects":
+            expected = project_list(db, peer, binding)
+            if db.execute("SELECT body FROM replies WHERE request=?", (request,)).fetchone() != (expected,):
+                raise PermissionError("Project list changed")
+        else:
+            authorize(db, peer, binding, project, body.partition(" ")[0])
         if context_valid is not True:
             return None
         if not context_ready(db, peer, binding, context_request):

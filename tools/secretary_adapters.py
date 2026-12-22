@@ -93,9 +93,10 @@ class WorkChat:
         return [row[0] for row in db.execute("""
             SELECT i.request FROM inbox i JOIN replies r USING(request)
             JOIN bindings b USING(binding,channel,chat)
-            JOIN query_permissions q USING(binding,project)
-            WHERE b.active=1 AND b.binding=? AND b.channel=? AND b.account=?
+            LEFT JOIN query_permissions q ON q.binding=i.binding AND q.project=i.project
               AND q.action=substr(i.body,1,instr(i.body,' ')-1)
+            WHERE b.active=1 AND b.binding=? AND b.channel=? AND b.account=?
+              AND (q.action IS NOT NULL OR i.body='projects')
               AND b.sender=? AND b.chat=? AND r.state='pending' AND r.retry_at<=?
             ORDER BY i.rowid""", (self.binding, p.channel, p.account, p.sender, p.chat, now))]
 

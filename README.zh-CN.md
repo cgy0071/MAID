@@ -155,6 +155,8 @@ flowchart LR
 
 **离线体验秘书私聊（仅源码版）**：在仓库根目录用 Python 3.10+ 运行 `python -X utf8 tools/secretary_demo.py qq`，将 `qq` 换成 `weixin` 即可模拟微信。换成 `both` 时，两个独立工作账号共用临时账本。模拟私聊消息时先写平台名。例如先输入 `qq draft q.md 撰写报告`，再输入 `weixin confirm`，微信无法确认 QQ 草稿。输入 `qq confirm` 可在本地确认。
 
+在 `both` 模式下，先用 `qq projects` 或 `weixin projects` 查看项目，再试 `qq status demo`、`qq tasks demo` 或 `weixin files demo`。只显示本地绑定时明确允许列出、且仍有查询权限的项目名。已有绑定默认不开放列表。
+
 私聊确认后，在本机控制台输入 `:pending qq` 或 `:pending weixin`，核对工作账号、发送人、目标角色与窗口、正文、输出文件及剩余秒数，再复制对应的模拟命令。过期、目标实例已变化或本机已批准的草稿不会列出，即使队列尚未返回应答。
 
 拒绝单条草稿：输入 `:reject qq <编号> <原因>`，微信用 weixin。原因仅保存在本机账本。重放确认不能撤销拒绝，如需重新审核请新建草稿。演示退出时会删除临时账本。

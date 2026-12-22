@@ -753,6 +753,27 @@ class Contract(unittest.TestCase):
         peer = replace(self.peer, channel=channel, chat="owner")
         return WorkChat(peer, sc.bind(self.db, peer, {"p": ["w1"]}, queries={"p": ["status", "tasks"]}))
 
+    def test_project_directory_is_opt_in_and_rechecked_before_reply(self):
+        from secretary_demo import event
+        with self.assertRaises(PermissionError):
+            sc.receive(self.db, self.peer, self.event | {"text": "projects"}, {})
+        for platform in ("qq", "weixin"):
+            peer = replace(self.peer, channel=platform, chat="owner")
+            binding = sc.bind(self.db, peer, {"A B": ["w1"], "hidden": ["w2"], "论文": ["w3"]},
+                              listed=["A B", "论文"])
+            chat = WorkChat(peer, binding)
+            request = chat.ingest(self.db, event(platform, 1, "projects"), {})
+            self.assertEqual(chat.pending(self.db, 1), [request])
+            sc.revoke_query(self.db, binding, "A B", "status")
+            self.assertEqual(chat.pending(self.db, 2), [])
+            with self.assertRaises(PermissionError):
+                chat.deliver(self.db, request, self.fail, now=2)
+            fresh = chat.ingest(self.db, event(platform, 2, "projects"), {})
+            sent = []
+            chat.deliver(self.db, fresh, lambda payload: sent.append(payload) or "accepted", now=3)
+            text = sent[0]["text"] if platform == "qq" else sent[0]["msg"]["item_list"][0]["text_item"]["text"]
+            self.assertEqual(text, "Projects:\n论文")
+
     def test_private_query_replay_finishes_locked_result_without_dispatch_worker(self):
         drafts.initialize(self.db)
         self.db.execute("PRAGMA busy_timeout=0")

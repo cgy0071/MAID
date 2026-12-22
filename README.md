@@ -155,6 +155,8 @@ On the local reviewer, pass the result of `review_snapshot` to `progress_report`
 
 **Offline private chat demo (source only)**: From the repository root, run `python -X utf8 tools/secretary_demo.py qq` with Python 3.10+. Replace `qq` with `weixin` to simulate Weixin. Use `both` to share a temporary ledger across two independent work chats. Prefix each private message with the platform, e.g. `qq draft q.md Write report` then `weixin confirm`. Weixin cannot confirm the QQ draft. Use `qq confirm` to confirm it locally.
 
+In `both` mode, try `qq projects` or `weixin projects`, then `qq status demo`, `qq tasks demo` or `weixin files demo`. Only project names explicitly listed at local binding time with at least one remaining query permission appear. Existing bindings default to no listing.
+
 After confirming, type `:pending qq` or `:pending weixin` in the local console. Check the work account, sender, destination, task, output and seconds remaining before copying the displayed simulation command. The list excludes expired drafts, changed target instances and previously approved attempts, even when the queue acknowledgement is missing.
 
 To decline one draft, use `:reject qq <ID> <reason>` or substitute weixin. The reason stays in the local ledger. Replaying the confirmation cannot reverse rejection. Submit a new draft to reconsider. The demo deletes its temporary ledger on exit.
