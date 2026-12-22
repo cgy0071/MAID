@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.12.0-rc.30 - Preview candidate
+
+- Make offline QQ and Weixin private channels list only explicitly authorized projects.
+- Reject stale queued observations after a verified submission and migrate the new dispatch ledger table on reopen.
+
 ## v0.12.0-rc.29 - Preview candidate
 
 - Save Secretary settings by replacing the file after a successful write. A failed save keeps the existing settings and the newly started window.
