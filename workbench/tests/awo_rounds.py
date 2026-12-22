@@ -13,8 +13,9 @@ restart_codex = sys.argv[4:] == ["--codex-restart"]
 real_draw = restart_codex or sys.argv[4:] in (["--codex"], ["--worker-codex"])
 worker_model = "gpt-5.4" if real_draw else "gpt-test"
 lost_notice = sys.argv[4:] == ["--lost-notice"]
+restart_review = sys.argv[4:] == ["--restart-review"]
 interrupted = set()
-continuous = lost_notice or restart_codex or sys.argv[4:] in (["--continuous"], ["--codex"])
+continuous = restart_review or lost_notice or restart_codex or sys.argv[4:] in (["--continuous"], ["--codex"])
 scheduler = continuous or sys.argv[4:] == ["--scheduler"]
 lost_ack = sys.argv[4:] == ["--lost-ack"]
 before_receipt = sys.argv[4:] == ["--before-receipt"]
@@ -142,11 +143,15 @@ def advance():
     return cli("plan-step", name)
 
 
-def restart_scheduler():
+def replace_scheduler():
     global snapshots
     snapshots.close()
     snapshots = live_snapshots()
     atexit.register(snapshots.close)
+
+
+def restart_scheduler():
+    replace_scheduler()
     return advance()["nodes"]
 
 
@@ -304,6 +309,12 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
         finally:
             original.write_bytes(saved)
     row = cli(*decision)
+    if restart_review:
+        # The reviewer has committed; do not replay review or let the old
+        # scheduler consume another host response before replacing it.
+        replace_scheduler()
+        assert host.enqueues == 2
+        assert len(host.notices) == seq
     assert summary(task) == {"review": "repair" if seq == 1 else "accepted", "rounds": seq}
     if plan and seq == 1:
         nodes = advance()["nodes"]
@@ -376,6 +387,8 @@ if plan:
     review = root / "caption-review.md"
     review.write_text(tag + "\nVerdict: accept\nEvidence: " + text, encoding="utf-8")
     cli("review", caption["task"], "--file", str(review), "--verdict", "accept")
+    if restart_review:
+        replace_scheduler()
     assert summary(caption["task"]) == {"review": "accepted", "rounds": 1}
     final = advance()
     assert final["phase"] == "complete"
@@ -391,7 +404,7 @@ if plan:
     assert len(host.packets) == 3
     if lost_notice:
         assert interrupted == set(host.notices.values())
-    if restart_codex or lost_notice:
+    if restart_codex or lost_notice or restart_review:
         assert host.enqueues == 3
         assert host.dismissed == {task}
         assert len(host.notices) == len(set(host.notices.values())) == 3

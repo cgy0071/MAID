@@ -109,6 +109,11 @@
         run_awo_contract(true,Some("--lost-ack"))
     }
     #[test]
+    #[ignore = "requires offline AWO scheduler; restart after each committed review"]
+    fn awo_restart_after_review_contract() -> Result<()> {
+        run_awo_contract(true,Some("--restart-review"))
+    }
+    #[test]
     #[ignore = "requires offline AWO scheduler; interrupts three notice acknowledgements"]
     fn awo_lost_notice_ack_contract() -> Result<()> {
         run_awo_contract(true,Some("--lost-notice"))
@@ -419,7 +424,7 @@
             return Ok(())
         }
         for notice in [false,true] {
-            if service==Some("--lost-notice"){
+            if matches!(service,Some("--lost-notice"|"--restart-review")){
                 assert_eq!(h.db()?.query_row("SELECT count(*) FROM bridge WHERE notice=?",
                     [notice],|r|r.get::<_,i64>(0))?,3);
             }

@@ -13,7 +13,7 @@ PLANS = ("examples/maid-plan.json", "examples/maid-m03-1217.json",
          "docs/maid-isolated-svg.json")
 CONTRACTS = ("two_round", "figure_caption", "scheduler", "continuous_scheduler",
              "service_restart", "lost_enqueue_ack", "lost_notice_ack", "restart_before_receipt",
-             "codex_continuous", "codex_scheduler_restart")
+             "restart_after_review", "codex_continuous", "codex_scheduler_restart")
 REQUIRED = (*PLANS, *("scripts/" + name + ".py" for name in (
     "awo_agent", "maid_bridge", "maid_controls", "maid_plan", "maid_rpc",
 )))
