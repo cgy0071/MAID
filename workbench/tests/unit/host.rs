@@ -1507,7 +1507,12 @@ wire_api = "responses"
  fn packaged_codex_ten_crashes_plain()->Result<()> {
     packaged_upgrade(PackageGate::PlainCrash,None,None)
  }
- enum PackageGate {Upgrade,Context,Crash,PlainCrash}
+ #[test]
+ #[ignore = "requires installed Codex and two verified MAID packages"]
+ fn packaged_codex_partial_exit_retry()->Result<()> {
+    packaged_upgrade(PackageGate::PartialExit,None,None)
+ }
+ enum PackageGate {Upgrade,Context,Crash,PlainCrash,PartialExit}
  fn packaged_upgrade(gate:PackageGate,agy:Option<(std::path::PathBuf,crate::history::Key)>,secretary:Option<std::path::PathBuf>)->Result<()> {
     let probe=matches!(gate,PackageGate::Context);
     let plain=matches!(gate,PackageGate::PlainCrash);
@@ -1665,6 +1670,11 @@ wire_api = "responses"
     }
     ensure!(install("MAID_TEST_NEW_EXE","check")?.args(["--upgrade-host","--check"]).status()?.success(),"Preflight failed");
     verify(&old)?;
+    if matches!(gate,PackageGate::PartialExit) {
+        let checker=Host::negotiated_existing(&state)?;
+        crate::switch_host::interrupt_second_exit(&checker,&old)?;
+        ensure!(guard.0.try_wait()?.is_none(),"Original host exited during interruption");
+    }
     if let Some((row,_))=&sec {
         let checker=Host::negotiated_existing(&state)?;
         crate::switch_host::interrupt_preflight(&checker,&old,Some(&row.id))?;

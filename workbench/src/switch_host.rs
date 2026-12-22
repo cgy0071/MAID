@@ -129,6 +129,12 @@ fn inspect_windows(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
     let mut blocked = false;
     let mut rows=host.list()?;
     label_windows(&mut rows,false);
+    if host.durable_stage {
+        let staged=host.staged_windows()?;
+        for w in rows.iter().filter(|w|!w.alive && staged.contains(&w.id)) {
+            println!("Saved  {} - already exited; included in recovery after the switch",w.name);
+        }
+    }
     for w in rows.into_iter().filter(|w| w.alive) {
         let reason=match assess(host,&w,blockers.get(&w.id).copied())? {
             Ok(generation)=>{println!("Ready  {}",w.name);plan.push((w,generation));continue}
@@ -197,6 +203,50 @@ pub(crate) fn interrupt_preflight(host:&Host,writer:&Host,target:Option<&str>)->
         ensure!(Instant::now()<until,"Draft did not clear");
         sleep(Duration::from_millis(50));
     }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn interrupt_second_exit(host:&Host,writer:&Host)->Result<()> {
+    let plan=inspect(host)?;
+    ensure!(plan.len()==2 && plan.iter().all(|(w,_)|w.kind=="codex"),"Expected two Codex fixtures");
+    let first=&plan[0].0.id;
+    let second=&plan[1].0.id;
+    let draft_visible=||->Result<bool>{
+        let shot=host.snapshot(second,0)?;
+        let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
+        p.process(&shot.data);
+        Ok(p.screen().contents().contains("unsent draft"))
+    };
+    // Simulate a late client redraw after all leases and initial checks, before
+    // the per-window checks. Never submit the synthetic draft.
+    let error=drain_checked(host,&plan,false,||{
+        host.input(second,b"unsent draft")?;
+        let until=Instant::now()+Duration::from_secs(5);
+        while !draft_visible()? {
+            ensure!(Instant::now()<until,"Draft not displayed");
+            sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }).expect_err("Second window should have blocked exit");
+    ensure!(error.to_string().contains("prompt changed after preflight"),"Unexpected error: {error}");
+    let until=Instant::now()+Duration::from_secs(8);
+    while host.staged_windows()?!=vec![first.clone()] {
+        ensure!(Instant::now()<until,"First exit not persisted");
+        sleep(Duration::from_millis(75));
+    }
+    ensure!(draft_visible()?,"Second draft lost");
+    writer.acquire(second)?;
+    writer.input(second,&[127;12])?;
+    writer.release(second)?;
+    let until=Instant::now()+Duration::from_secs(5);
+    while !empty("codex",&host.snapshot(second,0)?) {
+        ensure!(Instant::now()<until,"Draft did not clear");
+        sleep(Duration::from_millis(50));
+    }
+    let retry=inspect(host)?;
+    ensure!(retry.len()==1 && retry[0].0.id==*second && expected_windows(host,&retry)?.len()==2,
+        "Retry lost a staged window or targeted it twice");
     Ok(())
 }
 

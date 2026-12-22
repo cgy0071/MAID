@@ -51,6 +51,8 @@ MAID 启动 Codex、Claude Code、AGY 或 DSH 时自动提供 maid_receipts MCP 
 
 ## 更新后仍显示 Update ready
 
+若部分客户端已退出，重试时 Saved 表示已登记、等待切换后恢复；Ready 表示仍在运行、可退出。只处理 Wait 项。不要为 Saved 窗口另开副本。切换后的恢复总数包括 Saved 和 Ready。
+
 Ready 只表示预检当时可切换。若出现 no longer has an empty prompt 或 prompt changed after preflight，打开所列窗口，等启动问候或任务完成，处理审批并保存草稿。确认空闲后重新执行 `maid --upgrade-host --check`，不要连续强制退出。
 
 无色模式（NO_COLOR）下，Codex 的空输入框可能没有横线。旧宿主可能因此一直等待退出，即使新前端已安装。先用 `maid --upgrade-host --check` 定位窗口。确认原生历史已绑定、没有任务或草稿后，在该 Codex 内执行 `/exit`，再从外部终端重新预检。不要用 Close chat 或强杀进程。
