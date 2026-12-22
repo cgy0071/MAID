@@ -1466,12 +1466,12 @@ wire_api = "responses"
  #[test]
  #[ignore = "requires installed Codex and MAID_TEST_OLD_EXE / MAID_TEST_NEW_EXE from verified Windows packages"]
  fn packaged_codex_upgrade_offline()->Result<()> {
-    packaged_upgrade(false,None,None)
+    packaged_upgrade(PackageGate::Upgrade,None,None)
  }
  #[test]
  #[ignore = "requires packaged Codex upgrade fixtures and local loopback MCP"]
  fn packaged_codex_context_offline()->Result<()> {
-    packaged_upgrade(true,None,None)
+    packaged_upgrade(PackageGate::Context,None,None)
  }
  #[test]
  #[ignore = "requires verified packages, Codex and a trusted isolated AGY workspace; uses model quota"]
@@ -1482,7 +1482,7 @@ wire_api = "responses"
         ensure!(Instant::now()<until,"AGY seed still busy");
         thread::sleep(Duration::from_millis(300));
     }
-    packaged_upgrade(false,Some((dir,key)),None)
+    packaged_upgrade(PackageGate::Upgrade,Some((dir,key)),None)
  }
  #[test]
  #[ignore = "requires verified packages and an empty trusted AGY test directory; uses model quota"]
@@ -1490,9 +1490,23 @@ wire_api = "responses"
     let dir=std::path::PathBuf::from(std::env::var("MAID_AGY_TEST_DIR")?).canonicalize()?;
     ensure!(dir.file_name().is_some_and(|n|n.to_string_lossy().starts_with("agy-live-"))
         && dir.read_dir()?.next().is_none(),"Expected an empty isolated secretary workspace");
-    packaged_upgrade(false,None,Some(dir))
+    packaged_upgrade(PackageGate::Upgrade,None,Some(dir))
  }
- fn packaged_upgrade(probe:bool,agy:Option<(std::path::PathBuf,crate::history::Key)>,secretary:Option<std::path::PathBuf>)->Result<()> {
+ #[test]
+ #[ignore = "requires installed Codex and verified MAID_TEST_NEW_EXE"]
+ fn packaged_codex_ten_crashes()->Result<()> {
+    packaged_upgrade(PackageGate::Crash,None,None)
+ }
+ #[test]
+ #[ignore = "requires installed Codex and verified MAID_TEST_NEW_EXE; monochrome transcript check"]
+ fn packaged_codex_ten_crashes_plain()->Result<()> {
+    packaged_upgrade(PackageGate::PlainCrash,None,None)
+ }
+ enum PackageGate {Upgrade,Context,Crash,PlainCrash}
+ fn packaged_upgrade(gate:PackageGate,agy:Option<(std::path::PathBuf,crate::history::Key)>,secretary:Option<std::path::PathBuf>)->Result<()> {
+    let probe=matches!(gate,PackageGate::Context);
+    let plain=matches!(gate,PackageGate::PlainCrash);
+    let crash=plain || matches!(gate,PackageGate::Crash);
     let base=std::env::temp_dir().join(format!("maid-gate-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
     std::fs::create_dir(&base)?;
     let (home,project,key)=upgrade_history(&base,true,false)?;
@@ -1526,10 +1540,15 @@ wire_api = "responses"
         Ok(c)
     };
     let mut next=install("MAID_TEST_NEW_EXE","new")?;
-    let _guard=ChildGuard(install("MAID_TEST_OLD_EXE","old")?.arg("--native-host").arg(&state).spawn()?);
+    let mut source=install(if crash{"MAID_TEST_NEW_EXE"}else{"MAID_TEST_OLD_EXE"},"old")?;
+    // Group restore inherits host color settings; match the initial resume.
+    if plain {source.env("NO_COLOR","1");} else if crash {source.env_remove("NO_COLOR");}
+    let mut guard=ChildGuard(source.arg("--native-host").arg(&state).spawn()?);
     let old=ready(&state);
-    ensure!(old.skew,"Expected a different previous version");
-    let second=write_upgrade_log(&home,&project,"10000000-0000-0000-0000-000000000002","Planner history marker")?;
+    if crash {ensure!(old.version==env!("CARGO_PKG_VERSION"),"Unexpected package version");}
+    else {ensure!(old.skew,"Expected a different previous version");}
+    let second_id=key.id.replacen("-8000-","-9000-",1);
+    let second=write_upgrade_log(&home,&project,&second_id,"Planner history marker")?;
     let mut expected=Vec::new();
     let mut cases=vec![
         (project.clone(),key,"Synthetic history marker",["Reviewer","Inspect","Verify"],false),
@@ -1537,7 +1556,7 @@ wire_api = "responses"
     ];
     if let Some((dir,key))=agy{cases.push((dir,key,"RESUMED_OK",["Observer","Read","Report"],true));}
     for (cwd,history,marker,fields,is_agy) in cases {
-        let row:Info=serde_json::from_value(old.rpc(json!({"op":"resume","cwd":cwd,"history":history,"rows":30,"cols":100,"color":true}))?)?;
+        let row:Info=serde_json::from_value(old.rpc(json!({"op":"resume","cwd":cwd,"history":history,"rows":30,"cols":100,"color":!plain}))?)?;
         let fields=fields.map(String::from);
         crate::ledger::edit_fields(&roles,&row.id,&Default::default(),&fields)?;
         expected.push((row.id,history.id,marker,fields,is_agy));
@@ -1600,7 +1619,13 @@ wire_api = "responses"
                 let text=parser.screen().contents();
                 ensure!(!expected.iter().any(|(w,_,m,..)|w!=window && text.contains(*m)),"Mixed histories");
                 let ready=if *is_agy {empty_dispatch_prompt("agy",parser.screen()) && !client_blocks_submission("agy",parser.screen())}
-                    else {codex_checkpoint_prompt(parser.screen())};
+                    else if plain {
+                        // This checks the visible editor, not eligibility for automatic exit.
+                        let s=parser.screen();
+                        let (r,c)=s.cursor_position();
+                        !s.hide_cursor() && c<=3 && s.rows(0,s.size().1).nth(r as usize)
+                            .is_some_and(|line|line.trim()=="\u{203a} Ask Codex to do anything")
+                    }else {codex_checkpoint_prompt(parser.screen())};
                 if text.contains(*marker) && ready{break}
                 ensure!(Instant::now()<deadline,"Client did not restore {marker} and reach its prompt");
                 thread::sleep(Duration::from_millis(150));
@@ -1609,6 +1634,28 @@ wire_api = "responses"
         Ok(())
     };
     verify(&old)?;
+    if crash {
+        drop(old);
+        for round in 1..=10 {
+            guard.0.kill()?;
+            guard.0.wait()?;
+            guard=ChildGuard(source.spawn()?);
+            let host=ready(&state);
+            let rows=host.list()?;
+            ensure!(rows.len()==expected.len() && rows.iter().all(|r|!r.alive && !r.starts_new),
+                "Unexpected stopped registry at round {round}");
+            let result=host.restore_group(None)?;
+            verify(&host).with_context(||format!("Round {round}: {result}"))?;
+            ensure!(host.recovery_list()?.iter().all(|(r,retry)|r.alive && !retry && r.receive_left==0),
+                "Unexpected recovery state at round {round}");
+            eprintln!("Round {round}: {result}");
+            if round==10 {
+                for (window,..) in &expected {host.close(window)?;}
+                host.stop_if_idle()?;
+            }
+        }
+        return Ok(())
+    }
     ensure!(install("MAID_TEST_NEW_EXE","check")?.args(["--upgrade-host","--check"]).status()?.success(),"Preflight failed");
     verify(&old)?;
     // Restoring native clients must not require the optional pane provider.
