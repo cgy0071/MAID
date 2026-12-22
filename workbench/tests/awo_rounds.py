@@ -1,5 +1,7 @@
 """Drive the Rust test host through the local AWO checkout."""
 import atexit
+from collections import Counter
+from time import monotonic
 from contextlib import closing
 import json
 import subprocess
@@ -42,6 +44,9 @@ class TestPipe(MaidRPC):
         self.lookups = []
         self.notices = {}
         self.dismissed = set()
+        self.scheduler_calls = Counter()
+        self.reported_at = {}
+        self.notice_ms = {}
 
     def call(self, op, **fields):
         print(json.dumps(dict(op=op, **fields)), flush=True)
@@ -51,6 +56,8 @@ class TestPipe(MaidRPC):
         if op == "notify":
             assert fields["constraint"] == reviewer_rule
             task = fields["task"]
+            if continuous and task in self.reported_at and task not in self.notice_ms:
+                self.notice_ms[task] = round((monotonic() - self.reported_at[task]) * 1000)
             assert task not in self.dismissed, "Retired notice was requested again"
             assert self.notices.setdefault(task, fields["event"]) == fields["event"]
         if op == "dismiss_notice" and result["status"] == "cancelled":
@@ -108,6 +115,7 @@ def live_snapshots():
                     yield request
                     continue
                 op = request.pop("op")
+                host.scheduler_calls[op] += 1
                 result = host.call(op, **request)
                 if lost_notice and op == "notify" and request["event"] not in interrupted:
                     # The host committed this reminder, but serve-plans has not
@@ -272,6 +280,7 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
     report = dict(summary=label, checks="value preserved" if real_draw else ["value preserved"], issues=[], paths=spec["artifacts"])
     for _ in range(2):
         assert host.report(delivery, report)["seq"] == seq
+        host.reported_at.setdefault(task, monotonic())
     # The continuous service emits only changed snapshots.
     for _ in range(1 if continuous else 2):
         if scheduler:
@@ -430,6 +439,7 @@ if plan:
     Path(spec["binding_artifact"]).write_text(tag, encoding="utf-8")
     report = dict(summary=text, checks="unit matches" if real_draw else ["unit matches"], issues=[], paths=spec["artifacts"])
     assert host.report(delivery, report)["seq"] == 3
+    host.reported_at[caption["task"]] = monotonic()
     for _ in range(1 if continuous else 2):
         advance() if scheduler else cli("resume")
     review = root / "caption-review.md"
@@ -443,6 +453,10 @@ if plan:
     if continuous:
         assert next(snapshots) == {}
         snapshots.close()
+        assert len(host.reported_at) == 3 and host.notice_ms.keys() == host.reported_at.keys()
+        print("AWO polling " + json.dumps(dict(scenario=sys.argv[4],
+              report_to_notice_ms=list(host.notice_ms.values()), calls=host.scheduler_calls)),
+              file=sys.stderr, flush=True)
     elif scheduler:
         assert cli("serve-plans", "--once") == {}
     else:
