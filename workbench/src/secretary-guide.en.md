@@ -51,7 +51,7 @@ The client has ended. Its last screen can remain visible. Select the next window
 
 ## Update ready still appears after an upgrade
 
-Batch restore and Retry failed skip windows whose launch outcome needs review. After checking, select the original window and use Restart individually.
+Batch restore and Retry failed skip windows whose launch outcome needs review. Enter and Lazy pane switching do not start them. After checking, select the original window and press R or click Restart.
 
 Host stopped during launch means the host could not confirm whether the client opened. Check the original client and `maid --recovery` before retrying that window individually. Verify interrupted work by its original task key before considering any resend.
 

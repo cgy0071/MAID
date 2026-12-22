@@ -689,7 +689,7 @@ fn recovery_panel(f:&mut Frame,a:&mut App,i:usize,r:Rect,foot:Rect){
     let w=&a.wins[i];
     let fresh=w.starts_new_chat();
     let shell=w.alive && !w.output_unavailable;
-    let title=if fresh{"Stopped. No verified history. R starts a new chat."}else if crate::host::registry::mode()=="manual"{"Stopped. Manual recovery: press R."}else{"Stopped. Enter to restart. Role and task retained."};
+    let title=if fresh{"Stopped. No verified history. R starts a new chat."}else if crate::host::registry::mode()=="manual"{"Stopped. Manual recovery: press R."}else{"Stopped. R to restart. Role and task retained."};
     let primary=if fresh{"[R New chat]"}else{"[R Restart]"};
     let mut y=r.y;
     for (label,action) in [(primary,Click::Restart),("[S Use Shell]",Click::Shell),("[A History / Relink]",Click::SavedHistory),("[Alt+E Edit role]",Click::Role),("[Delete Remove]",Click::Close)] {
@@ -1517,6 +1517,9 @@ fn confirm_old_chat(a:&mut App,i:usize)->bool{
 }
 
 fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
+    handle_click(a,db,action,true)
+}
+fn handle_click(a:&mut App,db:&Path,action:Click,explicit_restart:bool)->Result<()>{
     if let Click::AfterMove(close)=action{
         if matches!(a.page,Page::Transfer(_)|Page::TransferNew(..)){a.close_source=close;}
         return Ok(())
@@ -1614,7 +1617,8 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
             anyhow::bail!("No verified Pi conversation. Open History (A) or start a new chat.")
         }
         let fresh=w.starts_new_chat();
-        a.host.restart_client(&a.wins[i].id)?;
+        if explicit_restart {a.host.restart_client(&w.id)?;}
+        else {a.host.open_stopped(&w.id)?;}
         a.wins[i].screen=None;
         a.scroll_to_live();
         a.open_conversation(i);
@@ -1675,7 +1679,7 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
         }else if matches!(a.page,Page::Home){
             let target=a.window().or_else(||a.project().and_then(|p|a.wins.iter().position(|w|w.visible && !w.secretary && w.p==p)));
             if let Some(i)=target{a.open_conversation(i);
-                if crate::host::registry::mode()=="lazy"&&a.recovery()==Some(i)&&!a.wins[i].starts_new_chat()&&a.wins[i].kind!="shell"{return click(a,db,Click::Restart)}
+                if crate::host::registry::mode()=="lazy"&&a.recovery()==Some(i)&&!a.wins[i].starts_new_chat()&&a.wins[i].kind!="shell"{return handle_click(a,db,Click::Restart,false)}
             }
             else{a.note="No conversation selected. Select a session or start one.".into();}
         }
@@ -1830,7 +1834,7 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         if k.modifiers.is_empty(){
             match k.code{
                 K::Enter if crate::host::registry::mode()=="manual"=>{a.note="Manual recovery: press R to restart.".into();return Ok(true)}
-                K::Enter if !a.wins[i].starts_new_chat() && a.wins[i].kind!="shell"=>{click(a,db,Click::Restart)?;return Ok(true)}
+                K::Enter if !a.wins[i].starts_new_chat() && a.wins[i].kind!="shell"=>{handle_click(a,db,Click::Restart,false)?;return Ok(true)}
                 K::PageUp|K::PageDown=>{a.slide(k.code==K::PageDown,10);return Ok(true)}
                 K::Char('a'|'A') if a.wins[i].kind!="shell"=>{click(a,db,Click::SavedHistory)?;return Ok(true)}
                 K::Char('r'|'R'|'s'|'S') if k.kind==KeyEventKind::Press=>{

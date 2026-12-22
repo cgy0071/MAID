@@ -51,7 +51,7 @@ MAID 启动 Codex、Claude Code、AGY 或 DSH 时自动提供 maid_receipts MCP 
 
 ## 更新后仍显示 Update ready
 
-启动结果待核实的窗口会跳过批量恢复和 Retry failed。核实后选中原窗口，单独使用 Restart。
+启动结果待核实的窗口会跳过批量恢复和 Retry failed。Enter 或 Lazy 模式下切换面板不会自动启动它。核实后选中原窗口，按 R 或点击 Restart。
 
 若显示 Host stopped during launch，说明宿主在启动客户端时中断，无法确认是否已成功打开。先检查原客户端及 `maid --recovery`，确认没有同一对话的活动副本后再单独重试。对于中断的任务，先按原任务键核对结果，不要自动重发。
 

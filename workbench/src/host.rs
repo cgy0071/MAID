@@ -1198,7 +1198,14 @@ impl Hub{
     crate::history::verify_saved_identity(key,cwd)?;
     self.restart_client(conn,id,true)
  }
- "restart-client"=>self.restart_client(conn,v["id"].as_str().context("Missing window")?,false),
+ "restart-client"=>{
+    let id=v["id"].as_str().context("Missing window")?;
+    if v["explicit"]!=true && !self.entries.contains_key(id) {
+        ensure!(!registry::needs_launch_review(self.db()?,id)?,
+            "Check the original client first. Press R or click Restart to reopen this conversation.");
+    }
+    self.restart_client(conn,id,false)
+ }
  "project-skill"=>{
     let raw=v["root"].as_str().context("Missing project")?;
     let path=crate::projects::friendly_path(&Path::new(raw).canonicalize()?);
@@ -1890,7 +1897,10 @@ impl Host{
  }
  pub fn restore_group(&self,root:Option<&Path>)->Result<String>{Ok(serde_json::from_value(self.rpc(json!({"op":"restore-group","root":root}))?)?)}
  pub fn restart_client(&self,id:&str)->Result<()>{
-    self.rpc(json!({"op":"restart-client","id":id}))?;Ok(())
+    self.rpc(json!({"op":"restart-client","id":id,"explicit":true}))?;Ok(())
+ }
+ pub fn open_stopped(&self,id:&str)->Result<()>{
+    self.rpc(json!({"op":"restart-client","id":id,"explicit":false}))?;Ok(())
  }
  pub fn close(&self,id:&str)->Result<()>{self.rpc(json!({"op":"close","id":id}))?;Ok(())}
  pub fn stop_if_idle(&self)->Result<()>{self.rpc(json!({"op":"stop-if-idle"}))?;Ok(())}

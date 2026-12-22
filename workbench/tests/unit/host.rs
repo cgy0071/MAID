@@ -1712,6 +1712,9 @@ wire_api = "responses"
                 ensure!(host.recovery_list()?.iter().any(|(w,retry)|w.id==*id && !w.alive && !retry),
                     "Batch restore bypassed manual review");
                 ensure!(host.retry_failure(id).is_err(),"Unexpected retry");
+                ensure!(host.open_stopped(id).unwrap_err().to_string().contains("Press R"),
+                    "Implicit open must explain the individual restart action");
+                ensure!(registry::needs_launch_review(&db,id)?,"Implicit open cleared review");
                 host.restart_client(id)?;
                 ensure!(!registry::needs_launch_review(&db,id)?,"Review flag still present");
             }
