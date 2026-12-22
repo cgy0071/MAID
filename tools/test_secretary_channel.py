@@ -851,6 +851,56 @@ chat.deliver(db, sys.argv[3], submit, now=1)
                 replay = WorkChat(peer, binding).preview(db, raw, target=target, current=current, now=13)
                 self.assertEqual(first["confirmation"], replay["confirmation"])
 
+    def test_local_decisions_are_mutually_exclusive_across_connections(self):
+        from threading import Barrier
+        drafts.initialize(self.db)
+        dispatch.initialize(self.db)
+        current = ("p", "w1", "Writer", "instance")
+        packets = []
+
+        class Queue:
+            def enqueue(self, **packet):
+                packets.append(packet)
+
+            def lookup(self, key):
+                return None
+
+        for platform in ("qq", "weixin"):
+            chat = self.adapter(platform)
+            target = drafts.allow_local(self.db, chat.binding, *current)
+            draft = drafts.record(self.db, chat.peer, target, "1", current=current,
+                                  now=1, body="report", output="out.md")
+            cid = drafts.record(self.db, chat.peer, target, "2", current=current,
+                                now=2, confirm=draft["preview"])["confirmation"]
+            args = chat.peer, chat.binding, current, cid
+            barrier = Barrier(2, timeout=10)
+            packets.clear()
+
+            def decide(approve):
+                with closing(sc.open_store(self.path)) as db:
+                    barrier.wait()
+                    try:
+                        if approve:
+                            dispatch.approve_local(db, *args, now=3, queue=Queue())
+                        else:
+                            dispatch.reject_local(db, *args, now=3, reason="decline")
+                    except ValueError as exc:
+                        self.assertIn("rejected" if approve else "approved", str(exc))
+                        return False
+                    return True
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                approved, rejected = pool.map(decide, [True, False])
+            self.assertNotEqual(approved, rejected)
+            self.assertEqual(len(packets), int(approved))
+            with closing(sc.open_store(self.path)) as db:
+                counts = db.execute("""SELECT
+                    (SELECT count(*) FROM direct_attempts WHERE confirmation=?),
+                    (SELECT count(*) FROM local_rejections WHERE confirmation=?)""",
+                                    (cid, cid)).fetchone()
+                self.assertEqual(counts, (approved, rejected))
+                self.assertFalse(dispatch.pending_local(db, *args[:3], now=4))
+
     def test_local_rejection_survives_reopen_and_blocks_approval(self):
         drafts.initialize(self.db)
         dispatch.initialize(self.db)
