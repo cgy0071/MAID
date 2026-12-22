@@ -2,6 +2,8 @@
 
 ## 2026-12-22 微信离线重启与共享账本写锁
 
+任务回执补测：test_receipt_outbound_retry_and_interrupted_worker 在另一连接持有写锁时复现 claim_outbound 报错。已入账的回执现在等待当前私聊上下文，保留 waiting 契约和原待发编号；新回执仍先核对宿主原键。恢复后只通知一次，重复轮询无新通知。两版 Python 各 47/47，Rust 快照与队列联测 2/2。
+
 另一连接持有 BEGIN IMMEDIATE，轮询连接 busy_timeout=0。修复前 test_weixin_waiting_backlog_does_not_contend_with_other_writer 在领取查询时触发 database is locked。修复后旧上下文实例和无上下文新实例均只读等待两条查询、一条预览，尝试次数为零。有效查询上下文可恢复两条查询，预览继续等待；实际领取仍在事务内复核。未登录平台。D:/anaconda/python.exe 3.12.4 和隔离 Python 3.10.11 各 47/47，Rust 宿主快照与私聊队列契约 2/2。
 
 ## 2026-12-22 同一恢复的 Codex 会话组合中断

@@ -359,8 +359,14 @@ class DraftContract(unittest.TestCase):
                     self.assertEqual(dispatch.pending_receipts(db, peer, binding, current, now=6), [cid])
                     if channel == "weixin":
                         self.assertIsNone(chat.deliver_receipt(db, cid, self.fail, current=current, now=6))
-                        receive(7, confirm)
                         db.execute("PRAGMA busy_timeout=0")
+                        with closing(sc.open_store(path)) as writer:
+                            writer.execute("BEGIN IMMEDIATE")
+                            result = tick(db, chat, queue=Queue(), resolve=lambda *_: current,
+                                          submit=self.fail, now=6)
+                            self.assertEqual(result, {"waiting": 1})
+                            self.assertEqual(dispatch.pending_receipts(db, peer, binding, current, now=6), [cid])
+                        receive(7, confirm)
                         with closing(sc.open_store(path)) as writer:
                             def accept_then_lock(payload):
                                 payloads.append(payload)

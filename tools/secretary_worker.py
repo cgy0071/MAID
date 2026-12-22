@@ -78,6 +78,11 @@ def tick(db, chat, *, queue, resolve, submit, now):
             if resolve(*identity[:2]) != current:
                 counts["identity_changed"] += 1
                 continue
+            # Keep reconciling host receipts even when the private route is offline.
+            # Only defer outbound claims; either kind of fresh event can restore the route.
+            if not (chat.has_reply_context(db, preview=True) or chat.has_reply_context(db, preview=False)):
+                counts["waiting"] += 1
+                continue
             outcome = chat.deliver_receipt(db, confirmation, submit, current=current, now=now)
             counts[outcome or "waiting"] += 1
         except PermissionError:
