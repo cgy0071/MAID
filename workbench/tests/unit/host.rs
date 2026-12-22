@@ -1466,14 +1466,25 @@ wire_api = "responses"
  #[test]
  #[ignore = "requires installed Codex and MAID_TEST_OLD_EXE / MAID_TEST_NEW_EXE from verified Windows packages"]
  fn packaged_codex_upgrade_offline()->Result<()> {
-    packaged_upgrade(false)
+    packaged_upgrade(false,None)
  }
  #[test]
  #[ignore = "requires packaged Codex upgrade fixtures and local loopback MCP"]
  fn packaged_codex_context_offline()->Result<()> {
-    packaged_upgrade(true)
+    packaged_upgrade(true,None)
  }
- fn packaged_upgrade(probe:bool)->Result<()> {
+ #[test]
+ #[ignore = "requires verified packages, Codex and a trusted isolated AGY workspace; uses model quota"]
+ fn packaged_mixed_upgrade_live()->Result<()> {
+    let (dir,key)=agy_identity_fixture(true)?;
+    let until=Instant::now()+Duration::from_secs(15);
+    while crate::history::validate(&key,&dir).is_err(){
+        ensure!(Instant::now()<until,"AGY seed still busy");
+        thread::sleep(Duration::from_millis(300));
+    }
+    packaged_upgrade(false,Some((dir,key)))
+ }
+ fn packaged_upgrade(probe:bool,agy:Option<(std::path::PathBuf,crate::history::Key)>)->Result<()> {
     let base=std::env::temp_dir().join(format!("maid-gate-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
     std::fs::create_dir(&base)?;
     let (home,project,key)=upgrade_history(&base,true,false)?;
@@ -1484,7 +1495,9 @@ wire_api = "responses"
         std::fs::write(&config,std::fs::read_to_string(&config)?.replace("127.0.0.1:1/", &format!("127.0.0.1:{port}/")))?;
     }
     let index=base.join("projects.json");
-    std::fs::write(&index,json!({"projects":{"Gate":{"repository":project}}}).to_string())?;
+    let mut projects=json!({"Gate":{"repository":project}});
+    if let Some((dir,_))=&agy{projects["Mixed"]=json!({"repository":dir});}
+    std::fs::write(&index,json!({"projects":projects}).to_string())?;
     let state=crate::startup::installed_host_state(&index)?;
     std::fs::create_dir_all(&state)?;
     let roles=base.join("native-workbench-state/roles.sqlite3");
@@ -1510,14 +1523,16 @@ wire_api = "responses"
     ensure!(old.skew,"Expected a different previous version");
     let second=write_upgrade_log(&home,&project,"10000000-0000-0000-0000-000000000002","Planner history marker")?;
     let mut expected=Vec::new();
-    for (history,marker,fields) in [
-        (key,"Synthetic history marker",["Reviewer","Inspect","Verify"]),
-        (second,"Planner history marker",["Planner","Plan","Delegate"]),
-    ] {
-        let row:Info=serde_json::from_value(old.rpc(json!({"op":"resume","cwd":project,"history":history,"rows":30,"cols":100,"color":true}))?)?;
+    let mut cases=vec![
+        (project.clone(),key,"Synthetic history marker",["Reviewer","Inspect","Verify"],false),
+        (project.clone(),second,"Planner history marker",["Planner","Plan","Delegate"],false),
+    ];
+    if let Some((dir,key))=agy{cases.push((dir,key,"RESUMED_OK",["Observer","Read","Report"],true));}
+    for (cwd,history,marker,fields,is_agy) in cases {
+        let row:Info=serde_json::from_value(old.rpc(json!({"op":"resume","cwd":cwd,"history":history,"rows":30,"cols":100,"color":true}))?)?;
         let fields=fields.map(String::from);
         crate::ledger::edit_fields(&roles,&row.id,&Default::default(),&fields)?;
-        expected.push((row.id,history.id,marker,fields));
+        expected.push((row.id,history.id,marker,fields,is_agy));
     }
     ensure!(expected[0].0!=expected[1].0,"Duplicate window");
     if probe {
@@ -1534,7 +1549,7 @@ wire_api = "responses"
         ensure!(rows.len()==expected.len(),"Unexpected window count");
         let bindings=host.upgrade_identities()?.context("Missing identities")?;
         ensure!(bindings.len()==expected.len(),"Unexpected binding count");
-        for (window,id,marker,fields) in &expected {
+        for (window,id,marker,fields,is_agy) in &expected {
             ensure!(rows.iter().any(|r|r.alive && r.id==*window),"Missing live window");
             ensure!(bindings.get(window)==Some(id),"Unexpected binding");
             ensure!(crate::ledger::snapshot(&roles,window)?==*fields,"Role changed");
@@ -1543,9 +1558,11 @@ wire_api = "responses"
                 let mut parser=vt100::Parser::new(shot.rows,shot.cols,0);
                 parser.process(&shot.data);
                 let text=parser.screen().contents();
-                ensure!(!expected.iter().any(|(w,_,m,_)|w!=window && text.contains(*m)),"Mixed histories");
-                if text.contains(*marker) && codex_checkpoint_prompt(parser.screen()){break}
-                ensure!(Instant::now()<deadline,"Codex did not restore {marker} and reach its prompt");
+                ensure!(!expected.iter().any(|(w,_,m,..)|w!=window && text.contains(*m)),"Mixed histories");
+                let ready=if *is_agy {empty_dispatch_prompt("agy",parser.screen()) && !client_blocks_submission("agy",parser.screen())}
+                    else {codex_checkpoint_prompt(parser.screen())};
+                if text.contains(*marker) && ready{break}
+                ensure!(Instant::now()<deadline,"Client did not restore {marker} and reach its prompt");
                 thread::sleep(Duration::from_millis(150));
             }
         }
@@ -2301,14 +2318,14 @@ fn registry_after_forced_host_exit_two_frontends()->Result<()>{
  #[test]
  #[ignore="requires AGY, an isolated trusted folder and one authorized test prompt"]
  fn isolated_secretary_agy_identity()->Result<()>{
-    agy_identity_fixture(false)
+    agy_identity_fixture(false).map(drop)
  }
  #[test]
  #[ignore="requires AGY, an isolated trusted folder and two authorized test prompts"]
  fn isolated_secretary_agy_roundtrip()->Result<()>{
-    agy_identity_fixture(true)
+    agy_identity_fixture(true).map(drop)
  }
- fn agy_identity_fixture(interactive:bool)->Result<()>{
+ fn agy_identity_fixture(interactive:bool)->Result<(std::path::PathBuf,crate::history::Key)>{
     let dir=std::path::PathBuf::from(std::env::var("MAID_AGY_TEST_DIR")?).canonicalize()?;
     ensure!(dir.file_name().unwrap().to_string_lossy().starts_with("agy-live-"),"Use a test workspace");
     let prompt="Join MAID_ID and OK with an underscore. Reply with only the result. No tools or files.";
@@ -2360,7 +2377,7 @@ fn registry_after_forced_host_exit_two_frontends()->Result<()>{
                         wait_reply(&reopened,"RESUMED_OK")?;
                         ensure!(crate::history::discover_owned(&dir,&reopened,"agy")?.id==key.id,"AGY switched identity after input");
                     }
-                    return Ok(())
+                    return Ok((dir,key.clone()))
                 }
                 ensure!(reopened.alive() && Instant::now()<deadline,"AGY did not reclaim original history");
                 thread::sleep(Duration::from_millis(300));
