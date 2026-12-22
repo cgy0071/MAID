@@ -126,6 +126,11 @@ fn main() -> Result<()> {
         Some("--m2-probe-phase") => m2_probe::phase(&args.next().unwrap_or_default(), std::path::Path::new(&args.next().ok_or_else(||anyhow::anyhow!("Missing state directory"))?)),
         Some("msg") => host::bridge::msg(args.collect()),
         Some("bridge") => host::bridge::cli(),
+        Some("--recovery")=>{
+            ensure!(args.next().is_none(),"Usage: maid --recovery");
+            let index=startup::resolve_index(&env::current_exe()?,None,true)?.0;
+            switch_host::recovery(&startup::installed_host_state(&index)?,io::stdin().is_terminal())
+        },
         Some("--upgrade-host") => {
             let check = match args.next().as_deref() {
                 None => false,
@@ -294,6 +299,7 @@ const UPDATE_HELP: &str = "Installed launcher (maid.cmd only)
   maid install stable  Switch to stable
   maid install preview Switch to preview
 Background host
+  maid --recovery             Inspect sessions and retry failed restores
   maid --diagnose             Check installed version and host status
   maid --upgrade-host --manage Inspect blockers, open workspace or keep a stopped entry
   maid --upgrade-host --check Preview blockers without switching

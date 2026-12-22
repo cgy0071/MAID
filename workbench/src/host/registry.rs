@@ -21,7 +21,7 @@ fn save(db:&Connection,info:&Info,key:Option<&Key>,running:bool)->Result<()>{
  let saved=key.map(serde_json::to_string).transpose()?;
  db.execute("INSERT INTO conversations(id,info,saved,was_running) VALUES(?,?,?,?)
  ON CONFLICT(id) DO UPDATE SET info=excluded.info,saved=excluded.saved,was_running=excluded.was_running,problem=''
- WHERE info!=excluded.info OR saved IS NOT excluded.saved OR was_running!=excluded.was_running",params![clean.id,data,saved,running]).context("Cannot save conversation registry; check disk space")?;
+ WHERE info!=excluded.info OR saved IS NOT excluded.saved OR was_running!=excluded.was_running OR problem!=''",params![clean.id,data,saved,running]).context("Cannot save conversation registry; check disk space")?;
  Ok(())
 }
 pub(super) fn record(db:&Connection,e:&Entry)->Result<()>{
@@ -45,6 +45,9 @@ fn rows(db:&Connection)->Result<Vec<Info>>{
  out.push(info);
  }
  Ok(out)
+}
+fn previously_running(db:&Connection,id:&str)->Result<bool>{
+ Ok(db.query_row("SELECT was_running FROM conversations WHERE id=?",[id],|r|r.get(0))?)
 }
 pub(super) fn find(db:&Connection,key:&Key)->Result<Option<String>>{
  Ok(db.query_row("SELECT id FROM conversations WHERE json_extract(saved,'$.id')=? AND json_extract(info,'$.kind')=? LIMIT 1",params![key.id,key.client.kind()],|r|r.get(0)).optional()?)
@@ -103,6 +106,12 @@ pub(crate) fn imported(db:&Connection,id:&str)->Result<bool>{
  Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM imported_pins WHERE source_id=?)",[id],|r|r.get(0))?)
 }
 
+pub(super) fn failure(db:&Connection,id:&str,err:&anyhow::Error)->Result<()>{
+    let detail:String=crate::plain(&format!("{err:#}")).chars().take(320).collect();
+    db.execute("UPDATE conversations SET problem=? WHERE id=?",params![format!("Recovery failed: {detail}"),id])?;
+    Ok(())
+}
+
 impl Hub {
  pub(super) fn relink(&mut self,id:&str,key:Key)->Result<Value>{
  ensure!(self.upgrading.is_none(),"Upgrade in progress");
@@ -150,15 +159,29 @@ impl Hub {
  Ok(Value::Null)
  }
  pub(super) fn restore_group(&mut self,root:Option<&str>)->Result<Value>{
- let mut ok=0;let mut failed=vec![];
+ let (mut ok,mut skipped,mut failed)=(0,0,0);
  for i in rows(self.db()?)?{
- if self.entries.contains_key(&i.id)||i.secretary&&root.is_some()||i.starts_new||i.kind=="shell"||root.map_or(!i.activity.ends_with("previous"),|p|p!=i.cwd){continue}
- match self.revive(&i.id,None){
- Ok(_)=>ok+=1,
- Err(err)=>{failed.push(format!("{}: {err}",i.name));self.db()?.execute("UPDATE conversations SET problem='Recovery failed' WHERE id=?",[i.id])?;}
+    if root.is_some_and(|p|i.secretary||p!=i.cwd){continue}
+    if self.entries.contains_key(&i.id)||i.starts_new||i.kind=="shell"||
+       (root.is_none()&&!previously_running(self.db()?,&i.id)?){
+        skipped+=1;
+        continue
+    }
+    match self.revive(&i.id,None){
+        Ok(_)=>ok+=1,
+        Err(err)=>{failed+=1;failure(self.db()?,&i.id,&err)?;}
+    }
  }
+ Ok(json!(format!("Restarted {ok}; failed {failed}; skipped {skipped}. Details: maid --recovery")))
  }
- Ok(json!(format!("Restarted {ok}; skipped {}. {}",failed.len(),failed.first().cloned().unwrap_or_default())))
+ pub(super) fn recovery_list(&self)->Result<Value>{
+    let mut out=Vec::new();
+    for i in self.roster()?{
+        let issue=self.db()?.query_row("SELECT problem FROM conversations WHERE id=?",[&i.id],|r|r.get::<_,String>(0)).optional()?.unwrap_or_default();
+        let retry=!i.alive&&!i.starts_new&&!issue.is_empty()&&!self.entries.contains_key(&i.id)&&i.kind!="shell";
+        out.push((i,retry));
+    }
+    Ok(json!(out))
  }
 }
 
@@ -167,6 +190,23 @@ mod tests{
 use super::*;
 fn sample()->Info{
  Info{id:"native-test".into(),cwd:std::env::temp_dir().to_string_lossy().into_owned(),name:"Demo".into(),kind:"codex".into(),alive:true,secretary:false,receive_left:3,policy:Default::default(),activity:"Working".into(),starts_new:false}
+}
+#[test]
+fn failed_previous_session_can_retry_and_clear_error()->Result<()>{
+ let db=Connection::open_in_memory()?;
+ init(&db)?;
+ let info=sample();
+ let key=Key{client:crate::history::Client::Codex,id:"saved".into(),log:None};
+ save(&db,&info,Some(&key),true)?;
+ db.execute("UPDATE conversations SET problem='Recovery failed'",[])?;
+ let row=rows(&db)?.remove(0);
+ assert_eq!(row.activity,"Recovery failed");
+ assert!(previously_running(&db,&row.id)?);
+ save(&db,&info,Some(&key),true)?;
+ assert_eq!(rows(&db)?[0].activity,"Stopped / previous");
+ save(&db,&info,Some(&key),false)?;
+ assert!(!previously_running(&db,&row.id)?);
+ Ok(())
 }
 #[test]
 fn ten_boots_keep_identity_and_clear_runtime()->Result<()>{
@@ -207,6 +247,32 @@ fn disk_full_preserves_previous_row()->Result<()>{
  Ok(())
 }
 #[test]
+fn all_eleven_failures_remain_retryable_without_starting_unbound_secretary()->Result<()>{
+ let db=Connection::open_in_memory()?;
+ start_task_ledger(&db)?;
+ crate::upgrade::init(&db)?;
+ for n in 0..11{
+    let mut i=sample();
+    i.id=format!("native-{n}");
+    save(&db,&i,Some(&Key{client:crate::history::Client::Codex,id:format!("bad-{n}"),log:None}),true)?;
+    db.execute("UPDATE conversations SET problem='Recovery failed' WHERE id=?",[i.id])?;
+ }
+ let mut sec=sample();
+ sec.secretary=true;
+ sec.kind="agy".into();
+ save(&db,&sec,None,false)?;
+ let mut h=Hub{db:Some(db),..Default::default()};
+ for _ in 0..2{
+    let result=h.restore_group(None)?;
+    assert_eq!(result,"Restarted 0; failed 11; skipped 1. Details: maid --recovery");
+    assert_eq!(h.recovery_list()?.as_array().unwrap().iter().filter(|r|r[1]==true).count(),11);
+ }
+ assert!(h.op(1,json!({"op":"retry-failure","id":sec.id})).is_err());
+ assert!(h.entries.is_empty());
+ Ok(())
+}
+
+#[test]
 fn mixed_failures_keep_entries_and_remove_is_durable()->Result<()>{
  let db=Connection::open_in_memory()?;
  start_task_ledger(&db)?;
@@ -217,9 +283,11 @@ fn mixed_failures_keep_entries_and_remove_is_durable()->Result<()>{
  save(&db,&info,Some(&Key{client,id:"invalid".into(),log:None}),true)?;
  }
  let mut h=Hub{db:Some(db),..Default::default()};
- h.restore_group(None)?;
+ let summary=h.restore_group(None)?;
+ assert!(summary.as_str().unwrap().contains("failed 2; skipped 0"));
+ assert_eq!(h.recovery_list()?.as_array().unwrap().iter().filter(|r|r[1]==true).count(),2);
  assert_eq!(h.roster()?.len(),2);
- assert!(h.roster()?.iter().all(|i|i.activity=="Recovery failed"));
+ assert!(h.roster()?.iter().all(|i|i.activity.starts_with("Recovery failed: ")));
  h.op(1,json!({"op":"close","id":"native-testcodex"}))?;
  assert_eq!(h.roster()?.len(),1);
  Ok(())

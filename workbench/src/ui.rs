@@ -705,10 +705,15 @@ fn recovery_panel(f:&mut Frame,a:&mut App,i:usize,r:Rect,foot:Rect){
     }
     if y<r.bottom(){
         let mut lines=vec![Line::styled(title,themed(a.color,Color::Yellow))];
+        if let Some(reason)=a.hub.activity.get(&w.id).filter(|s|s.starts_with("Recovery failed")){
+            lines.push(Line::styled(reason.clone(),themed(a.color,Color::LightRed)));
+            lines.push(Line::raw("All windows: maid --recovery"));
+        }
         if !a.note.is_empty(){lines.push(Line::raw(a.note.clone()));}
+        let height=lines.iter().map(|l|l.width().max(1).div_ceil(r.width.max(1) as usize)).sum::<usize>().min(r.height as usize) as u16;
         f.render_widget(Paragraph::new(lines).wrap(Wrap{trim:false}),Rect::new(r.x,y,r.width,r.bottom()-y));
+        y=y.saturating_add(height);
     }
-    y=y.saturating_add(if a.note.is_empty(){1}else{3});
     if !fresh && y<r.bottom() && !w.body.is_empty(){
         let area=Rect::new(r.x,y,r.width,r.bottom()-y);
         let limit=crate::transcript::draw_cached(f,area,&w.body,a.color,a.scroll);
@@ -2621,7 +2626,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         if previous!=current{
             if let (Some(db),Some(id))=(&registry,current.as_ref().filter(|id|id.starts_with("native-"))){
                 if let Ok((info,Some(key)))=crate::host::registry::read(db,id){
-                    let body=crate::history::messages(&key,Path::new(&info.cwd)).unwrap_or_else(|err|format!("Missing history or unreadable file: {err}. Check History."));
+                    let body=crate::history::messages(&key,Path::new(&info.cwd)).unwrap_or_else(|err|format!("Preview unavailable: {err}"));
                     if xtx.send(Update::Saved(id.clone(),body)).is_err(){return}
                 }
             }

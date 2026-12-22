@@ -241,6 +241,7 @@ pub(super) fn stage_ready(state:&Path)->Result<()> {
     let host=Host::negotiated_existing(state)?;
     ensure!(host.skew && host.warning().is_some_and(|s|s.starts_with("Update ready.")),"No eligible host upgrade");
     ensure!(host.durable_stage,"This older host cannot save individual exits. Resolve Wait items and use maid --upgrade-host.");
+    storage_check(state)?;
     let plan=inspect_batch(&host,true)?;
     drain_batch(&host,&plan,true)?;
     let until=Instant::now()+Duration::from_secs(8);
@@ -313,13 +314,18 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
     println!("Upgrade client: {} | Running host: {}",env!("CARGO_PKG_VERSION"),host.version);
     if !host.skew { println!("Host compatible.");return Ok(()) }
     ensure!(host.warning().is_some_and(|s|s.starts_with("Update ready.")),"Cannot replace a newer or unknown host");
-    let plan=inspect(&host)?;
+    let inventory=inspect(&host);
+    let storage=storage_check(state);
+    if let Err(reason)=&storage{println!("Wait   Workspace - {reason}");}
+    let plan=inventory?;
+    storage?;
     if check { println!("Check only. No input sent.");return Ok(()) }
     ensure!(std::env::var_os("MAID_REPLY_STATE").is_none(),"Run from a terminal outside MAID.");
     let expected=expected_windows(&host,&plan)?;
     let mut before=None;
     // watch_upgrade binds newly discovered Codex histories under our leases.
     drain_checked(&host,&plan,false,||{
+        storage_check(state)?;
         before=host.upgrade_identities()?;
         if let Some(map)=&before {
             for w in &expected {
@@ -364,14 +370,22 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
     let mut rows=next.list()?;
     label_windows(&mut rows,false);
     let after=next.upgrade_identities()?;
+    let mut failures=0;
     for w in &expected {
-        rows.iter().find(|v|v.id==w.id && v.alive && v.cwd==w.cwd && v.kind==w.kind && v.secretary==w.secretary)
-            .with_context(||format!("Check Resume for {}",w.name))?;
-        if let Some(map)=&before {
-            verify_binding(&w.id,map,after.as_ref().context("Replacement cannot verify saved identities")?)
-                .with_context(||format!("Check Resume for {}",w.name))?;
+        let row=rows.iter().find(|v|v.id==w.id);
+        let reason=match row {
+            None=>Some("Not listed"),
+            Some(v) if v.cwd!=w.cwd || v.kind!=w.kind || v.secretary!=w.secretary=>Some("Window identity changed"),
+            Some(v) if !v.alive=>Some(v.activity.as_str()),
+            Some(_) if before.as_ref().is_some_and(|map|after.as_ref().is_none_or(|m|verify_binding(&w.id,map,m).is_err()))=>Some("Saved identity not verified"),
+            _=>None,
+        };
+        if let Some(msg)=reason{
+            failures+=1;
+            println!("Review {}: {}",w.name,crate::plain(msg));
         }
     }
+    ensure!(failures==0,"{} of {} need review. Run maid --recovery.",failures,expected.len());
     if !expected.is_empty() && before.is_none() {
         println!("Saved chat IDs could not be compared. Verify reopened chats in MAID.");
     } else if !expected.is_empty() {
@@ -763,6 +777,8 @@ fn assess<'a>(host:&Host,w:&'a Info,blocker:Option<UpgradeBlocker>)->Result<Resu
     Ok(match blocker {
         Some(UpgradeBlocker::AwaitingClientCheckpoint)=>{
             if let Some(reason)=checkpoint_wait(host,w){Err(reason)}
+            else if !Path::new(&w.cwd).is_dir(){Err("Project directory unavailable")}
+            else if !cfg!(test) && !crate::session::available(&w.kind){Err("Client executable unavailable")}
             else {
                 let shot=host.snapshot(&w.id,0)?;
                 if empty(&w.kind,&shot){Ok(shot.generation)}else{Err("Cannot confirm an empty prompt")}
@@ -833,5 +849,59 @@ pub(super) fn manage(state:&Path)->Result<()>{
         ensure!(host.list()?.iter().any(|r|r.id==w.id && r.cwd==w.cwd && r.kind==w.kind && r.secretary==w.secretary),"Window changed");
         crate::host::registry::keep(state,w,key.as_ref())?;
         println!("Saved for migration. Existing verified entries take priority. After normal exit run maid --upgrade-host --check.");
+    }
+}
+
+fn storage_check(state:&Path)->Result<()>{
+    let file=state.join("window-tasks.sqlite3");
+    std::fs::OpenOptions::new().read(true).write(true).open(&file)
+        .context("Cannot open the existing recovery database for writing")?;
+    ensure!(!state.metadata()?.permissions().readonly() || cfg!(windows),"State directory is read-only");
+    #[cfg(windows)] {
+        use std::os::windows::ffi::OsStrExt;
+        let path:Vec<_>=state.as_os_str().encode_wide().chain([0]).collect();
+        let mut free=0u64;
+        let ok=unsafe{winapi::um::fileapi::GetDiskFreeSpaceExW(path.as_ptr(),(&mut free as *mut u64).cast(),
+            std::ptr::null_mut(),std::ptr::null_mut())};
+        ensure!(ok!=0,"Cannot check free disk space");
+        let db=rusqlite::Connection::open_with_flags(&file,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let migrating:bool=db.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name='conversations')",[],|r|r.get(0))?;
+        let mut needed=16*1024*1024u64;
+        if migrating{
+            for p in [&file,&state.join("external-bindings.sqlite3"),&state.join("../roles.sqlite3")]{
+                if p.try_exists()?{needed=needed.saturating_add(p.metadata()?.len());}
+            }
+        }
+        ensure!(free>=needed,"Insufficient space for recovery and backup (need at least {} MiB)",needed.div_ceil(1048576));
+    }
+    Ok(())
+}
+
+pub(super) fn recovery(state:&Path,interactive:bool)->Result<()>{
+    let host=Host::negotiated_existing(state).context("Open MAID first")?;
+    ensure!(!host.skew,"Finish the host switch first: maid --upgrade-host --manage");
+    loop{
+        let (mut rows,eligible):(Vec<_>,Vec<_>)=host.recovery_list()?.into_iter().unzip();
+        label_windows(&mut rows,true);
+        let live=rows.iter().filter(|w|w.alive).count();
+        let retry=eligible.iter().filter(|&&v|v).count();
+        println!("Session recovery | {} total | {live} live | {retry} retryable | {} other stopped",rows.len(),rows.len()-live-retry);
+        for (n,w) in rows.iter().enumerate(){
+            let status=if !w.alive && w.starts_new{"No verified history. Open History / Relink in MAID"}else{&w.activity};
+            println!("{}  {} | {} {}",n+1,w.name,crate::plain(status),if eligible[n]{"[Retry]"}else{""});
+        }
+        if !interactive || retry==0{return Ok(())}
+        let line=answer("[F] Retry failed  [number] Retry one  [R] Refresh  [Enter] Back >")?;
+        if line.is_empty(){return Ok(())}
+        let all=line.eq_ignore_ascii_case("f");
+        let selected=line.parse::<usize>().ok();
+        for (n,w) in rows.iter().enumerate(){
+            if !eligible[n] || (!all && selected!=Some(n+1)){continue}
+            match host.retry_failure(&w.id){
+                Ok(())=>println!("Started {}",w.name),
+                Err(e)=>println!("{}: {}",w.name,crate::plain(&e.to_string())),
+            }
+        }
+        if !host.connected(){anyhow::bail!("Connection lost. Recheck before retrying.")}
     }
 }

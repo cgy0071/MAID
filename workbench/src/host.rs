@@ -939,7 +939,7 @@ impl Hub{
         if let Err(error) = result {
             eprintln!("Saved conversation could not be restored: {error:#}");
             crate::upgrade::fail(self.db()?, &id)?;
-            self.db()?.execute("UPDATE conversations SET problem='Recovery failed' WHERE id=?",[&id])?;
+            registry::failure(self.db()?,&id,&error)?;
         }
     }
     Ok(())
@@ -1327,6 +1327,18 @@ impl Hub{
  if self.registry_error.is_some(){for row in &mut roster{row.activity="Registry write failed - check disk".into();}}
  Ok(json!(roster))},
  "relink"=>self.relink(v["id"].as_str().context("Missing window")?,serde_json::from_value(v["key"].clone())?),
+ "recovery-list"=>self.recovery_list(),
+ "retry-failure"=>{
+    let id=v["id"].as_str().context("Missing window")?;
+    let (info,key)=registry::read(self.db()?,id)?;
+    ensure!(key.is_some() && !info.starts_new && !self.entries.contains_key(id)
+        && self.db()?.query_row("SELECT problem!='' FROM conversations WHERE id=?",[id],|r|r.get::<_,bool>(0))?,
+        "Recovery state changed. Refresh first.");
+    let result=self.revive(id,None);
+    if let Err(e)=&result {registry::failure(self.db()?,id,e)?;}
+    result
+ }
+
  "restore-group"=>self.restore_group(v["root"].as_str()),
  "close"=>{let id=v["id"].as_str().context("Select a conversation")?;
  if let Some(entry)=self.entries.get(id){
@@ -1698,6 +1710,8 @@ impl Host{
         "hello"=>6000,
         "resize"|"fit-view"|"release-view"=>350,
         "acquire"|"release"|"input"|"paste"|"wheel"|"pointer"=>750,
+        "restore-group"=>60000,
+        "retry-failure"=>5000,
         "create"|"resume"|"close"|"restart-client"=>5000,
         _=>2000,
     };
@@ -1711,7 +1725,7 @@ impl Host{
             *slot=None;
             self.connected.store(false,Ordering::Release);
             return Err(err.context(match op{
-                "create"|"resume"|"close"|"restart-client"|"queue"|"dispatch"|"cancel-queued"|"input"|"reply"|"receive-grant"|"receive-stop"|"receive-policy"|"close-receipt-wait"=>
+                "retry-failure"|"restore-group"|"create"|"resume"|"close"|"restart-client"|"queue"|"dispatch"|"cancel-queued"|"input"|"reply"|"receive-grant"|"receive-stop"|"receive-policy"|"close-receipt-wait"=>
                     "Session host connection lost. Check the conversation or task before retrying",
                 _=>"Session host connection lost",
             }));
@@ -1840,6 +1854,12 @@ impl Host{
     self.rpc(json!({"op":"restart-pi","id":id,"saved":saved}))?;Ok(())
  }
  pub fn relink(&self,id:&str,key:&crate::history::Key)->Result<Info>{Ok(serde_json::from_value(self.rpc(json!({"op":"relink","id":id,"key":key}))?)?)}
+ pub fn retry_failure(&self,id:&str)->Result<()>{
+    self.rpc(json!({"op":"retry-failure","id":id}))?;Ok(())
+ }
+ pub fn recovery_list(&self)->Result<Vec<(Info,bool)>>{
+    Ok(serde_json::from_value(self.rpc(json!({"op":"recovery-list"}))?)?)
+ }
  pub fn restore_group(&self,root:Option<&Path>)->Result<String>{Ok(serde_json::from_value(self.rpc(json!({"op":"restore-group","root":root}))?)?)}
  pub fn restart_client(&self,id:&str)->Result<()>{
     self.rpc(json!({"op":"restart-client","id":id}))?;Ok(())

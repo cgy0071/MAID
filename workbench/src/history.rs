@@ -344,10 +344,15 @@ fn file_uri(path: &Path) -> String {
 // AGY persists --add-dir in its workspace list even after the MCP overlay
 // is removed. Keep the association outside the client and project directories.
 fn overlay_record(path: &Path) -> Option<PathBuf> {
-    let temp = std::env::temp_dir();
+    let temp = path.parent()?;
+    // A launcher may override TEMP. Accept only our own temp or the user's
+    // conventional Windows temp, and still require an exact recorded project.
+    let local=std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        .filter(|p|p.is_absolute()).map(|p|p.join("Temp"));
+    if temp!=std::env::temp_dir() && local.as_deref()!=Some(temp){return None}
     let leaf = path.file_name()?.to_str()?;
     let suffix = leaf.strip_prefix("maid-mcp-")?;
-    if path.parent()? != temp || suffix.len() > 72 ||
+    if suffix.len() > 72 ||
         suffix.split('-').count() != 3 ||
         !suffix.split('-').all(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())) {
         return None;
@@ -1345,6 +1350,17 @@ mod tests {
             child.wait()?;
             assert_eq!(result?.id,AGY);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_preview_does_not_reject_native_identity()->Result<()>{
+        let f=Fixture::new()?;
+        let key=f.log(Client::Codex,OLD,&f.project,10,"large")?;
+        let path=f.roots.codex.join("sessions").join(key.log.as_ref().unwrap());
+        File::options().write(true).open(path)?.set_len(128*1024*1024+1)?;
+        verify_identity_in(&f.roots,&key,&f.project)?;
+        assert!(messages_in(&f.roots,&key,&f.project).unwrap_err().to_string().contains("Large history"));
         Ok(())
     }
 

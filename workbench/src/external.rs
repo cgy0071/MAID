@@ -178,10 +178,18 @@ pub fn preview(state:&Path,r:&Row)->Result<String>{
 
 /// Compare the client's actual resume ID when the optional read-only adapter has one.
 pub fn active_history(state: &Path, project: &Path, key: &crate::history::Key) -> Result<bool> {
-    let Some(exe) = live::sources(state)?.herdr else { return Ok(false); };
-    let scope = canonical(project)?;
-    let rows = live::panes(&scope, &live::inventory(&exe)?)?;
-    Ok(rows.iter().any(|record| matches_history(&record.row, key)))
+    // Native clients with verified writer locks can recover without Herdr.
+    // Keep positive ownership matches and fail closed for clients without locks.
+    let scope=canonical(project)?;
+    let check=||->Result<bool>{
+        let Some(exe)=live::sources(state)?.herdr else{return Ok(false)};
+        let rows=live::panes(&scope,&live::inventory(&exe)?)?;
+        Ok(rows.iter().any(|record|matches_history(&record.row,key)))
+    };
+    match check(){
+        Err(_) if matches!(key.client,crate::history::Client::Codex|crate::history::Client::Agy)=>Ok(false),
+        result=>result,
+    }
 }
 
 // Both callers pass project-scoped inventory. Never infer ownership from cwd alone.
@@ -204,6 +212,23 @@ pub fn saved_identity(row:&Row,key:&crate::history::Key)->bool{
 use super::*;
 use serde_json::json;
 fn temp()->Result<PathBuf>{static NEXT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);let s=std::env::temp_dir().join(format!("maid-ext-{}-{}-{}",std::process::id(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));fs::create_dir(&s)?;Ok(s)}
+#[test] fn unavailable_herdr_does_not_block_native_lock_checks()->Result<()>{
+    use crate::history::{Key, Client};
+    let state=temp()?;
+    fs::write(state.join("external-sources.json"),json!({"herdr":state.join("herdr.exe")}).to_string())?;
+    for client in [Client::Codex,Client::Agy,Client::Pi] {
+        let key=Key{client,id:"saved".into(),log:None};
+        let check=active_history(&state,&state,&key);
+        if client==Client::Pi {assert!(check.is_err())} else {assert!(!check?)}
+    }
+    fs::write(state.join("external-sources.json"),b"invalid")?;
+    let key=Key{client:Client::Codex,id:"saved".into(),log:None};
+    assert!(!active_history(&state,&state,&key)?);
+    fs::remove_file(state.join("external-sources.json"))?;
+    assert!(!active_history(&state,&state,&key)?);
+    fs::remove_dir(state)?;
+    Ok(())
+}
 #[test] fn fake_transport_refuses_recycled_pane_and_keeps_unbind_safe()->Result<()>{
  let state=temp()?;let p=state.join("alpha");let q=state.join("beta");fs::create_dir(&p)?;fs::create_dir(&q)?;
  let source=|instance:&str,output:&str|{

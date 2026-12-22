@@ -34,7 +34,7 @@ pub(super) fn unread(a:&App,t:&Value)->bool{
     matches!(t["status"].as_str(),Some("done"|"failed")) && t["task_id"].as_str().is_some_and(|id|!a.hub.seen.contains(id))
 }
 pub(super) fn status<'a>(a:&'a App,w:&Win)->&'a str{
-    if !w.alive{return a.hub.activity.get(&w.id).filter(|v|matches!(v.as_str(),"Recovery failed"|"No verified history"|"Stopped / previous")).map_or("Stopped",String::as_str)}
+    if !w.alive{return a.hub.activity.get(&w.id).filter(|v|v.starts_with("Recovery failed")||matches!(v.as_str(),"No verified history"|"Stopped / previous")).map_or("Stopped",String::as_str)}
     if a.hub.occupied.contains(&w.id){return "Occupied"}
     if a.host.skew && w.agy_busy && w.displayed_scroll==0 && !w.output_unavailable && a.window().is_some_and(|i|a.wins[i].id==w.id){return "Working"}
     a.hub.activity.get(&w.id).filter(|s|!s.is_empty()).map_or("Unknown",String::as_str)

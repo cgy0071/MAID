@@ -97,6 +97,32 @@ def exercise(root, old, new):
             assert len(rows) == 1 and rows[0][1:] == (None, 0), rows
             assert json.loads(rows[0][0])["starts_new"]
         print("PASS fallback, blocked client kept alive, manual exit, one stopped entry")
+        # Seed only this disposable host with two failed entries, one repairable.
+        with closing(sqlite3.connect(db)) as conn, conn:
+            for n in (1, 2):
+                item = json.loads(rows[0][0])
+                item.update(id=f"native-test{n}", starts_new=False)
+                sid = f"019b1234-5678-7000-8000-00000000000{n}"
+                log = f"2026/12/10/rollout-2026-12-10T00-00-00-{sid}.jsonl"
+                if n == 1:
+                    path = root / "codex" / "sessions" / log
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(json.dumps({"type": "session_meta", "payload": {
+                        "id": sid, "cwd": str(project), "source": "cli"}}) + "\n")
+                key = dict(client="codex", id=sid, log=log)
+                conn.execute("INSERT INTO conversations(id,info,saved,was_running,problem) VALUES(?,?,?,?,?)",
+                             (item["id"], json.dumps(item), json.dumps(key), 1, "Recovery failed: fixture"))
+        (project / "exit-test").unlink()
+        recovery = launch(after, "--recovery")
+        wait(recovery, "2 retryable")
+        recovery.write("3\r")
+        wait(recovery, "Saved conversation changed")
+        recovery.write("f\r")
+        wait(recovery, "1 live | 1 retryable")
+        with closing(sqlite3.connect(db)) as conn:
+            issues = dict(conn.execute("SELECT id,problem FROM conversations"))
+            assert not issues["native-test1"] and issues["native-test2"] not in ("", "Recovery failed: fixture")
+        print("PASS individual retry and mixed batch recovery")
     finally:
         for t in terminals:
             if t.isalive():

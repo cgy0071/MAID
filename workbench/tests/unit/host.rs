@@ -1554,6 +1554,8 @@ wire_api = "responses"
     verify(&old)?;
     ensure!(install("MAID_TEST_NEW_EXE","check")?.args(["--upgrade-host","--check"]).status()?.success(),"Preflight failed");
     verify(&old)?;
+    // Restoring native clients must not require the optional pane provider.
+    std::fs::write(state.join("external-sources.json"),json!({"herdr":base.join("missing/herdr.exe")}).to_string())?;
     ensure!(next.arg("--upgrade-host").status()?.success(),"Upgrade failed");
     let new=Host::negotiated_existing(&state)?;
     let result=verify(&new).and_then(|_|->Result<()>{
@@ -2269,6 +2271,18 @@ fn registry_after_forced_host_exit_two_frontends()->Result<()>{
     child.0.kill()?;
     child.0.wait()?;
     drop(first);
+    let roles=state.join("test-roles.sqlite3");
+    let fields=["Planner".into(),"Review".into(),"Pending".into()];
+    crate::ledger::edit_fields(&roles,&info.id,&Default::default(),&fields)?;
+    for _ in 0..9 {
+        let mut next=Guard(fixture(&state,false));
+        let view=ready(&state);
+        let rows=view.list()?;
+        ensure!(rows.len()==1 && rows[0].id==info.id && !rows[0].alive,"Lost registry");
+        ensure!(crate::ledger::snapshot(&roles,&info.id)?==fields,"Lost roles");
+        next.0.kill()?;
+        next.0.wait()?;
+    }
     let _second=Guard(fixture(&state,false));
     let a=ready(&state);
     let b=ready(&state);
