@@ -1686,6 +1686,35 @@ wire_api = "responses"
     ensure!(install("MAID_TEST_NEW_EXE","check")?.args(["--upgrade-host","--check"]).status()?.success(),"Preflight failed");
     verify(&old)?;
     let review=matches!(gate,PackageGate::LaunchReview);
+    if matches!(gate,PackageGate::PlainUpgrade) {
+        let id=&expected[0].0;
+        let draft=b"unsent draft";
+        old.acquire(id)?;
+        old.input(id,draft)?;
+        old.release(id)?;
+        let visible=||->Result<bool>{
+            let shot=settled_frame(&old,id)?;
+            let mut parser=vt100::Parser::new(shot.rows,shot.cols,0);
+            parser.process(&shot.data);
+            Ok(parser.screen().contents().contains("unsent draft"))
+        };
+        let until=Instant::now()+Duration::from_secs(5);
+        while !visible()? {
+            ensure!(Instant::now()<until,"Draft not visible");
+            thread::sleep(Duration::from_millis(50));
+        }
+        let blocked=install("MAID_TEST_NEW_EXE","blocked")?.arg("--upgrade-host").output()?;
+        ensure!(!blocked.status.success() && String::from_utf8_lossy(&blocked.stdout).contains("Wait")
+            && String::from_utf8_lossy(&blocked.stderr).contains("Upgrade paused"),"Expected draft blocker: {blocked:?}");
+        ensure!(guard.0.try_wait()?.is_none() && old.staged_windows()?.is_empty() && visible()?,
+            "Blocked upgrade must preserve host, both windows and draft");
+        for (window,..) in &expected {
+            old.acquire(window)?;
+            if window==id {old.input(window,&[127;12])?;}
+            old.release(window)?;
+        }
+        verify(&old)?;
+    }
     if review || matches!(gate,PackageGate::PartialExit|PackageGate::PartialCrash) {
         let checker=Host::negotiated_existing(&state)?;
         crate::switch_host::interrupt_second_exit(&checker,&old)?;
