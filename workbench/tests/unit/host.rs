@@ -1517,7 +1517,12 @@ wire_api = "responses"
  fn packaged_codex_partial_crash()->Result<()> {
     packaged_upgrade(PackageGate::PartialCrash,None,None)
  }
- enum PackageGate {Upgrade,Context,Crash,PlainCrash,PartialExit,PartialCrash}
+ #[test]
+ #[ignore = "requires Codex and a target host supporting interrupted launch review"]
+ fn packaged_codex_partial_launch_review()->Result<()> {
+    packaged_upgrade(PackageGate::LaunchReview,None,None)
+ }
+ enum PackageGate {Upgrade,Context,Crash,PlainCrash,PartialExit,PartialCrash,LaunchReview}
  fn packaged_upgrade(gate:PackageGate,agy:Option<(std::path::PathBuf,crate::history::Key)>,secretary:Option<std::path::PathBuf>)->Result<()> {
     let probe=matches!(gate,PackageGate::Context);
     let plain=matches!(gate,PackageGate::PlainCrash);
@@ -1675,11 +1680,12 @@ wire_api = "responses"
     }
     ensure!(install("MAID_TEST_NEW_EXE","check")?.args(["--upgrade-host","--check"]).status()?.success(),"Preflight failed");
     verify(&old)?;
-    if matches!(gate,PackageGate::PartialExit|PackageGate::PartialCrash) {
+    let review=matches!(gate,PackageGate::LaunchReview);
+    if review || matches!(gate,PackageGate::PartialExit|PackageGate::PartialCrash) {
         let checker=Host::negotiated_existing(&state)?;
         crate::switch_host::interrupt_second_exit(&checker,&old)?;
         ensure!(guard.0.try_wait()?.is_none(),"Original host exited during interruption");
-        if matches!(gate,PackageGate::PartialCrash) {
+        if review || matches!(gate,PackageGate::PartialCrash) {
             let staged=checker.staged_windows()?;
             ensure!(staged.len()==1,"Expected exactly one confirmed exit");
             guard.0.kill()?;
@@ -1687,6 +1693,10 @@ wire_api = "responses"
             drop(checker);
             drop(old);
             let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
+            if review {
+                // Recreate the persisted state between begin() and finish().
+                crate::upgrade::begin(&db,&staged[0])?;
+            }
             db.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,status)
                 VALUES('interrupted',?1,?2,'offline test',0,'sent')",
                 [&expected[0].0,&expected[1].0])?;
@@ -1694,14 +1704,29 @@ wire_api = "responses"
             let _replacement=ChildGuard(next.arg("--native-host").arg(&state).spawn()?);
             let host=ready(&state);
             let rows=host.list()?;
-            ensure!(rows.len()==2 && rows.iter().all(|r|r.alive==(r.id==staged[0])),
+            ensure!(rows.len()==2 && rows.iter().all(|r|r.alive==(!review && r.id==staged[0])),
                 "Only the confirmed exit should be automatically replayed");
             host.restore_group(None)?;
+            if review {
+                let id=&staged[0];
+                ensure!(host.recovery_list()?.iter().any(|(w,retry)|w.id==*id && !w.alive && !retry),
+                    "Batch restore bypassed manual review");
+                ensure!(host.retry_failure(id).is_err(),"Unexpected retry");
+                host.restart_client(id)?;
+                ensure!(!registry::needs_launch_review(&db,id)?,"Review flag still present");
+            }
             verify(&host)?;
             ensure!(db.query_row("SELECT count(*)=1 AND min(status)='failed' AND min(failure_reason)='host_restarted' FROM tasks",
                 [],|r|r.get::<_,bool>(0))?,"Interrupted task replayed or lost");
-            ensure!(db.query_row("SELECT count(*)=0 FROM upgrade_checkpoints",[],|r|r.get::<_,bool>(0))?,
-                "Stale upgrade checkpoints remain after verified recovery");
+            let until=Instant::now()+Duration::from_secs(22);
+            while db.query_row("SELECT count(*) FROM upgrade_checkpoints",[],|r|r.get::<_,usize>(0))?!=0 {
+                ensure!(review && Instant::now()<until,"Stale upgrade checkpoints remain after verified recovery");
+                thread::sleep(Duration::from_millis(250));
+            }
+            if review {
+                ensure!(db.query_row("SELECT count(*) FROM upgrade_recovered_failures WHERE id=?",
+                    [&staged[0]],|r|r.get::<_,usize>(0))?==1,"Expected one archived failure");
+            }
             for (window,..) in &expected {host.close(window)?;}
             host.stop_if_idle()?;
             return Ok(())

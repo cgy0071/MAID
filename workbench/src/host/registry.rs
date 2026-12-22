@@ -49,6 +49,12 @@ fn rows(db:&Connection)->Result<Vec<Info>>{
 fn previously_running(db:&Connection,id:&str)->Result<bool>{
  Ok(db.query_row("SELECT was_running FROM conversations WHERE id=?",[id],|r|r.get(0))?)
 }
+// Registry-only metadata: a successful explicit restart writes a fresh Info
+// snapshot, clearing this flag together with the problem in the same upsert.
+pub(super) fn needs_launch_review(db:&Connection,id:&str)->Result<bool>{
+    Ok(db.query_row("SELECT json_extract(info,'$.review_launch') IS 1 FROM conversations WHERE id=?",
+        [id],|r|r.get(0))?)
+}
 pub(super) fn find(db:&Connection,key:&Key)->Result<Option<String>>{
  Ok(db.query_row("SELECT id FROM conversations WHERE json_extract(saved,'$.id')=? AND json_extract(info,'$.kind')=? LIMIT 1",params![key.id,key.client.kind()],|r|r.get(0)).optional()?)
 }
@@ -68,7 +74,8 @@ pub(super) fn interrupted_launches(db:&Connection)->Result<()> {
         let Ok((info,Some(key)))=read(&tx,&id) else {continue};
         if cp.validate_identity(&id).is_err() || info.cwd!=cp.info.cwd || info.secretary!=cp.info.secretary
             || key.client!=cp.key.client || key.id!=cp.key.id || key.log!=cp.key.log {continue}
-        failure(&tx,&id,&anyhow!("Host stopped during launch. Check the original client before retrying."))?;
+        tx.execute("UPDATE conversations SET info=json_set(info,'$.review_launch',1) WHERE id=?",[&id])?;
+        failure(&tx,&id,&anyhow!("Host stopped during launch. Check the original client, then use Restart individually in MAID."))?;
         crate::upgrade::fail(&tx,&id)?;
     }
     tx.commit()?;
@@ -182,7 +189,7 @@ impl Hub {
  for i in rows(self.db()?)?{
     if root.is_some_and(|p|i.secretary||p!=i.cwd){continue}
     if self.entries.contains_key(&i.id)||i.starts_new||matches!(i.kind.as_str(),"shell"|"pi")||
-       (root.is_none()&&!previously_running(self.db()?,&i.id)?){
+       needs_launch_review(self.db()?,&i.id)? || (root.is_none()&&!previously_running(self.db()?,&i.id)?){
         skipped+=1;
         continue
     }
@@ -197,7 +204,8 @@ impl Hub {
     let mut out=Vec::new();
     for mut i in self.roster()?{
         let issue=self.db()?.query_row("SELECT problem FROM conversations WHERE id=?",[&i.id],|r|r.get::<_,String>(0)).optional()?.unwrap_or_default();
-        let retry=!i.alive&&!i.starts_new&&!issue.is_empty()&&!self.entries.contains_key(&i.id)&&!matches!(i.kind.as_str(),"shell"|"pi");
+        let retry=!i.alive&&!i.starts_new&&!issue.is_empty()&&!self.entries.contains_key(&i.id)
+            && !matches!(i.kind.as_str(),"shell"|"pi") && !needs_launch_review(self.db()?,&i.id)?;
         if !i.alive && !i.starts_new && i.kind=="pi" {
             i.activity.push_str(" | Confirm Restart individually in MAID");
         }
@@ -313,8 +321,20 @@ fn interrupted_launch_requires_review_without_replay()->Result<()>{
         assert_eq!(read(&db,id)?.1.unwrap().id,cp.key.id);
         assert!(rows(&db)?[0].activity.contains("Recovery failed"));
     }
-    crate::upgrade::archive_resolved(&db,id,&cp)?;
-    assert!(!crate::upgrade::needs_review(&db,target)?);
+    let mut h=Hub{db:Some(db),..Default::default()};
+    // A changed display message must not re-enable batch recovery.
+    failure(h.db()?,id,&anyhow!("different diagnostic"))?;
+    for root in [None,Some(cp.info.cwd.as_str())] {
+        assert_eq!(h.restore_group(root)?,"Restarted 0; failed 0; skipped 1. Details: maid --recovery");
+    }
+    assert_eq!(h.recovery_list()?[0][1],false);
+    assert!(h.op(1,json!({"op":"retry-failure","id":id})).unwrap_err().to_string().contains("Restart individually"));
+    let db=h.db()?;
+    assert!(needs_launch_review(db,id)?);
+    save(db,&cp.info,Some(&cp.key),true)?;
+    assert!(!needs_launch_review(db,id)?);
+    crate::upgrade::archive_resolved(db,id,&cp)?;
+    assert!(!crate::upgrade::needs_review(db,target)?);
     Ok(())
 }
 

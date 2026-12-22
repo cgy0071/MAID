@@ -1358,6 +1358,7 @@ impl Hub{
  "retry-failure"=>{
     let id=v["id"].as_str().context("Missing window")?;
     let (info,key)=registry::read(self.db()?,id)?;
+    ensure!(!registry::needs_launch_review(self.db()?,id)?,"Check the original client and use Restart individually in MAID.");
     ensure!(key.is_some() && !info.starts_new && !self.entries.contains_key(id)
         && self.db()?.query_row("SELECT problem!='' FROM conversations WHERE id=?",[id],|r|r.get::<_,bool>(0))?,
         "Recovery state changed. Refresh first.");
