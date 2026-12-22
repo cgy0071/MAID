@@ -886,6 +886,8 @@ chat.deliver(db, sys.argv[3], submit, now=1)
     def test_cross_platform_draft_ids_after_reopen(self):
         from secretary_demo import event
         drafts.initialize(self.db)
+        dispatch.initialize(self.db)
+        confirmations = []
         current = ("p", "w1", "draw", "instance")
         routes = []
         for platform in ("qq", "weixin"):
@@ -907,6 +909,41 @@ chat.deliver(db, sys.argv[3], submit, now=1)
                 self.assertTrue(first["confirmation"])
                 replay = WorkChat(peer, binding).preview(db, raw, target=target, current=current, now=13)
                 self.assertEqual(first["confirmation"], replay["confirmation"])
+                confirmations.append(first["confirmation"])
+
+        from threading import Barrier
+        packets = []
+
+        class Queue:
+            def enqueue(self, **packet):
+                packets.append(packet)
+
+            def lookup(self, key):
+                return None  # No acknowledgement; never infer that a retry is safe.
+
+        for i, (peer, binding, _, _) in enumerate(routes):
+            with closing(sc.open_store(self.path)) as db:
+                with self.assertRaises(PermissionError):
+                    dispatch.approve_local(db, peer, binding, current, confirmations[1-i],
+                                           now=14, queue=Queue())
+            args = peer, binding, current, confirmations[i]
+            barrier = Barrier(2, timeout=10)
+
+            def approve():
+                with closing(sc.open_store(self.path)) as db:
+                    barrier.wait()
+                    return dispatch.approve_local(db, *args, now=15, queue=Queue())
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = [pool.submit(approve) for _ in range(2)]
+                first, second = (result.result() for result in results)
+            self.assertEqual(first, second)
+            self.assertEqual(first["status"], "unknown")
+            with closing(sc.open_store(self.path)) as db:
+                self.assertEqual(dispatch.approve_local(db, *args, now=16, queue=Queue()), first)
+            self.assertEqual(len(packets), i + 1)
+            self.assertEqual(packets[i]["key"], first["key"])
+        self.assertNotEqual(packets[0]["key"], packets[1]["key"])
 
     def test_local_decisions_are_mutually_exclusive_across_connections(self):
         from threading import Barrier
