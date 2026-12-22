@@ -170,18 +170,22 @@ function Prepare-MaidWorkspaceHost([string]$Destination) {
             if ($check.ExitCode) { Write-Warning 'The host for this workspace could not be checked. Open MAID to inspect it.' }
             elseif ($check.Output -match 'Kept this workspace.s previous host') {
                 Write-Warning 'Host update pending. Closing the workbench leaves clients running.'
+                # Managed updates skip PATH edits even when this launcher is already first.
+                $launcher = Get-Command maid -ErrorAction SilentlyContinue
+                $useShort = (-not $NoPath) -or ($launcher -and $launcher.Source -ieq (Join-Path $bin 'maid.cmd'))
                 if ($check.Output -match 'Upgrade target paused:' -and $help.Output -match '--upgrade-host\b') {
                     Write-Host 'Resolve the previous plan first. Check this installation from PowerShell outside MAID:'
-                    if ($NoPath) { Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --upgrade-host --check') } else { Write-Host '   maid --upgrade-host --check' }
+                    if (-not $useShort) { Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --upgrade-host --check') } else { Write-Host '   maid --upgrade-host --check' }
                     Write-Host 'Switch only after the check succeeds. Do not reinstall to clear the previous plan.'
                 } elseif ($help.Output -match '--upgrade-host\b') {
                     Write-Host 'Save drafts, finish tasks and release typing (Ctrl+]). Open a new PowerShell outside MAID.'
-                    if (-not $NoPath) {
-                        Write-Host '   maid --upgrade-host'
-                        Write-Host 'Preview blockers with maid --upgrade-host --check. If blocked, resolve the listed items and retry.'
+                    if ($useShort) {
+                        Write-Host '   maid --upgrade-host --check'
+                        Write-Host 'When all windows are ready: maid --upgrade-host'
+                        if ($help.Output -match '--manage') { Write-Host 'If blocked: maid --upgrade-host --manage' }
                         if ($help.Output -match '--recovery') { Write-Host 'After switching, inspect failed sessions with maid --recovery.' }
                     }
-                    if ($NoPath) { Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --upgrade-host') }
+                    if (-not $useShort) { Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --upgrade-host') }
                     Write-Host 'Reopen MAID and verify saved chats. Check host compatibility with --diagnose.'
                 } else {
                     Write-Host '1. Save drafts and Shell work. Release typing with Ctrl+]. Check tasks (Alt+J) and replies (Alt+I).'
