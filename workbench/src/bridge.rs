@@ -145,7 +145,7 @@ fn identity(db:&Connection,e:&Entry)->Result<Value>{
 }
 
 // Chosen by the launching frontend, never by an incoming bridge request.
-static INDEX:std::sync::OnceLock<std::path::PathBuf>=std::sync::OnceLock::new();
+pub(super) static INDEX:std::sync::OnceLock<std::path::PathBuf>=std::sync::OnceLock::new();
 pub(crate) fn configure_index(path:&Path)->Result<()>{
     INDEX.set(std::path::absolute(path)?).map_err(|_|anyhow!("Index already set"))
 }

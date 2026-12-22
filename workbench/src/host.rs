@@ -1917,6 +1917,7 @@ fn start_task_ledger(db:&rusqlite::Connection)->Result<()> {
 }
 pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  let name=pipe::name(state)?;let mut listener=pipe::listener(&name,true)?;let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
+ registry::backup_before_import(&db,state).context("Cannot back up workspace before registry migration")?;
  start_task_ledger(&db)?;
  crate::upgrade::init(&db)?;
  let mut hub=Hub{db:Some(db),state:state.to_string_lossy().into_owned(),..Default::default()};

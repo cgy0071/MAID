@@ -262,3 +262,56 @@ fn copied_pins()->Result<()>{
  Ok(())
 }
 }
+
+// Capture committed WAL contents before the first registry schema change.
+pub(super) fn backup_before_import(db:&Connection,state:&Path)->Result<()> {
+    use std::fs;
+    if db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='conversations')",[],|r|r.get::<_,bool>(0))? {
+        return Ok(())
+    }
+    let has_tasks=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table')",[],|r|r.get::<_,bool>(0))?;
+    if !has_tasks && !state.join("external-bindings.sqlite3").try_exists()? && !state.join("secretary.json").try_exists()? {
+        return Ok(())
+    }
+    let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let dir=state.join(format!("before-registry-{stamp}"));
+    fs::create_dir(&dir)?;
+    let copy=|source:&Connection,name:&str|->Result<()> {
+        let path=dir.join(name);
+        source.execute("VACUUM INTO ?1",[path.to_str().context("Invalid backup path")?])?;
+        let check=Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        ensure!(check.query_row("PRAGMA quick_check",[],|r|r.get::<_,String>(0))?=="ok","Backup integrity check failed");
+        Ok(())
+    };
+    copy(db,"window-tasks.sqlite3")?;
+    for (path,name) in [(state.join("external-bindings.sqlite3"),"external-bindings.sqlite3"),
+        (bridge::role_path(&state.to_string_lossy())?,"roles.sqlite3")] {
+        if path.try_exists()? {
+            copy(&Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?,name)?;
+        }
+    }
+    let index=bridge::INDEX.get().cloned().unwrap_or_else(||state.join("../../projects.json"));
+    for (path,name) in [(index,"projects.json"),(state.join("secretary.json"),"secretary.json")] {
+        if path.try_exists()? { fs::copy(path,dir.join(name))?; }
+    }
+    Ok(())
+}
+
+#[test]
+fn backup_includes_committed_wal_and_runs_once()->Result<()> {
+    let root=std::env::temp_dir().join(format!("maid-backup-{}",crate::test_run_id()));
+    let state=root.join("state");
+    std::fs::create_dir_all(&state)?;
+    let db=Connection::open(state.join("window-tasks.sqlite3"))?;
+    db.execute_batch("CREATE TABLE old(id INTEGER)")?;
+    let pins=Connection::open(state.join("external-bindings.sqlite3"))?;
+    pins.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE pins(id INTEGER); INSERT INTO pins VALUES(42)")?;
+    backup_before_import(&db,&state)?;
+    init(&db)?;
+    backup_before_import(&db,&state)?;
+    let dirs=std::fs::read_dir(state)?.filter_map(Result::ok).filter(|e|e.path().is_dir()).collect::<Vec<_>>();
+    assert_eq!(dirs.len(),1);
+    let backup=Connection::open(dirs[0].path().join("external-bindings.sqlite3"))?;
+    assert_eq!(backup.query_row("SELECT id FROM pins",[],|r|r.get::<_,i64>(0))?,42);
+    Ok(())
+}
