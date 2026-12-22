@@ -244,6 +244,57 @@
         Ok(())
     }
 
+    #[cfg(windows)]
+    fn supervise_contract(child:&mut std::process::Child,limit:Duration)
+        ->Result<(std::sync::mpsc::Sender<()>,std::thread::JoinHandle<bool>)> {
+        use std::os::windows::io::AsRawHandle;
+        use std::io::Write;
+        let job=crate::session::job::Job::attach(child.as_raw_handle()).inspect_err(|_|{
+            let _=child.kill();
+            let _=child.wait();
+        })?;
+        let (stop,rx)=std::sync::mpsc::channel();
+        let watcher=std::thread::spawn(move ||{
+            let expired=matches!(rx.recv_timeout(limit),Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            if expired {
+                eprintln!("Offline workflow exceeded {limit:?}; stopping its process tree");
+            }
+            drop(job);
+            expired
+        });
+        child.stdin.as_mut().context("Missing supervisor pipe")?.write_all(b"start\n")?;
+        Ok((stop,watcher))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore="requires MAID_TEST_PYTHON; local sleeping processes only"]
+    fn offline_supervisor_releases_descendants()->Result<()> {
+        use std::process::{Command,Stdio};
+        use std::io::{BufRead,BufReader};
+        for cancel in [true,false] {
+            let mut child=Command::new(std::env::var("MAID_TEST_PYTHON")?)
+                .args(["-I","-B","-c",r#"
+import subprocess, sys, time
+if input() != 'start': sys.exit(2)
+p = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(10)'], stdout=sys.stdout)
+print('ready', flush=True)
+time.sleep(10)
+"#]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+            let start=Instant::now();
+            let (stop,watcher)=supervise_contract(&mut child,Duration::from_secs(if cancel {8}else{2}))?;
+            let mut lines=BufReader::new(child.stdout.take().unwrap()).lines();
+            assert_eq!(lines.next().context("Missing worker")??,"ready");
+            if cancel {drop(stop);}
+            // The grandchild holds a duplicate of stdout. EOF requires both exits.
+            assert!(lines.next().is_none());
+            child.wait()?;
+            assert_eq!(watcher.join().unwrap(),!cancel);
+            assert!(start.elapsed()<Duration::from_secs(6));
+        }
+        Ok(())
+    }
+
     fn run_awo_contract(plan:bool,service:Option<&str>) -> Result<()> {
         use std::io::{BufRead, BufReader, Write};
         use std::process::{Command, Stdio};
@@ -316,13 +367,17 @@
         let (mut lead,mut draw)=(lead.clone(),draw);
         let mut command=Command::new(std::env::var("AWO_PYTHON")?);
         command
-            .args(["-I", "-B", "-X", "utf8", "tests/awo_rounds.py"])
-            .arg(std::env::var("AWO_ROOT")?).arg(root);
+            .args(["-I", "-B", "-X", "utf8", "tests/awo_rounds.py"]);
+        #[cfg(windows)]
+        command.arg("--guarded");
+        command.arg(std::env::var("AWO_ROOT")?).arg(root);
         if let Some(mode)=service {
             command.arg(Path::new(&std::env::var("AWO_ROOT")?).join("examples/maid-plan.json")).arg(mode);
         }else if plan {command.arg(std::env::var("AWO_TEST_PLAN")?);}
         let mut child = command
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        #[cfg(windows)]
+        let (stop,watcher)=supervise_contract(&mut child,Duration::from_secs(300))?;
         let mut input = child.stdin.take().unwrap();
         let mut replacement=false;
         for line in BufReader::new(child.stdout.take().unwrap()).lines() {
@@ -505,7 +560,15 @@
             writeln!(input, "{reply}")?;
             input.flush()?;
         }
-        ensure!(child.wait()?.success(), "AWO workflow failed");
+        drop(input);
+        let status=child.wait()?;
+        #[cfg(windows)]
+        {
+            drop(stop);
+            ensure!(!watcher.join().map_err(|_|anyhow::anyhow!("Supervisor failed"))?,
+                "AWO workflow timed out");
+        }
+        ensure!(status.success(), "AWO workflow failed");
         if pending_review {
             let db=h.db()?;
             assert_eq!(saved_reports(db)?.len(),2);

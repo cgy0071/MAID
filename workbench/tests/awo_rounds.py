@@ -9,6 +9,13 @@ import threading
 from pathlib import Path
 import sys
 
+if sys.argv[1:2] == ["--guarded"]:
+    # The parent binds this controller to its own kill-on-close job first.
+    # Remove the flag so scheduler workers do not repeat the handshake.
+    del sys.argv[1]
+    if sys.stdin.readline().strip() != "start":
+        raise SystemExit("Missing offline test supervisor")
+
 awo, root = map(Path, sys.argv[1:3])
 plan = Path(sys.argv[3]) if len(sys.argv) >= 4 else None
 restart_codex = sys.argv[4:] == ["--codex-restart"]

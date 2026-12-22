@@ -565,7 +565,7 @@ pub(crate) mod job {
                     std::mem::size_of_val(&info) as u32,std::ptr::null_mut())!=0 && info.ActiveProcesses==0
             }
         }
-        pub(super) fn attach(process: RawHandle) -> Result<Self> {
+        pub(crate) fn attach(process: RawHandle) -> Result<Self> {
             Self::with_flags(process, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
         }
         pub(crate) fn frontend(child: &std::process::Child) -> Result<Self> {
