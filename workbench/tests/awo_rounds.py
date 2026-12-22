@@ -291,8 +291,30 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
         assert len(chain) == 2 and chain[1]["parent"] == chain[0]["task"]
         assert [r["delivery"] for r in chain] == list(host.packets)
         assert chain[0]["review"]["verdict"] == "repair" and not chain[1]["review"]
+        old = host.caller()
+        old_keys = [item["key"] for item in host.events()]
+        assert len(old_keys) == 2
         assert host.call("fixture_restart") is True
         verify_controller_retired()
+        fresh = host.caller()
+        for field in ("host_id", "session_id", "conversation_id", "launch_cwd"):
+            assert fresh[field] != old[field], field
+        assert not host.events() and all(host.lookup(key) is None for key in old_keys)
+        project = Path(fresh["launch_cwd"])
+        fresh_state = project / "new-controller"
+        assert not run(fresh_state, host, ["init-isolated", "--project", str(project)])["dispatched"]
+        path = fresh_state / "maid-grant.json"
+        fresh_grant = json.loads(path.read_text(encoding="utf-8"))
+        for role in ("controller", "worker"):
+            assert fresh_grant[role] != grant[role]
+        fresh_grant.update(reviewer_constraint=reviewer_rule,
+                           routing=dict(harness="codex", policy="strict", model=worker_model, reasoning="high"))
+        path.write_text(json.dumps(fresh_grant), encoding="utf-8")
+        preflight = run(fresh_state, host, ["check-models", "--to", "draw"])
+        assert not preflight["dispatched"] and preflight["worker"]["model"] == worker_model
+        assert preflight["reviewer"]["model"] == reviewer_rule["models"][0]
+        verify_controller_retired()
+        assert json.loads(grant_path.read_text(encoding="utf-8")) == grant
         assert host.enqueues == 2 and len(host.notices) == 2
         assert original.read_bytes() == saved and output.read_text(encoding="utf-8") == svg
         sys.exit(0)

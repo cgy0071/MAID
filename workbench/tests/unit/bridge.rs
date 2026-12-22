@@ -313,7 +313,7 @@
         }
         crate::ledger::edit_fields(&Path::new(&h.state).parent().unwrap().join("roles.sqlite3"), lead["session_id"].as_str().unwrap(),
             &["lead".into(), String::new(), String::new()], &["PaperLead".into(), String::new(), String::new()])?;
-        let lead_id = lead["session_id"].as_str().unwrap();
+        let (mut lead,mut draw)=(lead.clone(),draw);
         let mut command=Command::new(std::env::var("AWO_PYTHON")?);
         command
             .args(["-I", "-B", "-X", "utf8", "tests/awo_rounds.py"])
@@ -324,8 +324,14 @@
         let mut child = command
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let mut input = child.stdin.take().unwrap();
+        let mut replacement=false;
         for line in BufReader::new(child.stdout.take().unwrap()).lines() {
             let q: Value = serde_json::from_str(&line?)?;
+            let lead_id=field(&lead,"session_id")?;
+            if replacement {
+                ensure!(matches!(q["op"].as_str(),Some("caller"|"agents"|"lookup"|"events")),
+                    "Replacement preflight attempted a write");
+            }
             if q["op"]=="fixture_secretary_snapshot" {
                 let request=json!({"op":"workspace_status","progress":true});
                 assert!(call(&mut h,&lead,request.clone()).is_err());
@@ -353,6 +359,22 @@
                 assert_ne!(old["host_id"],identity(h.db()?,&h.entries[lead_id])?["host_id"]);
                 h.pump()?;
                 assert_eq!(saved_reports(h.db()?)?,before);
+                if pending_review {
+                    let (next,a,b)=fixture_with_roles("replacement-preflight",false)?;
+                    h.entries=next.entries;
+                    let src=field(&a,"session_id")?;
+                    let dst=field(&b,"session_id")?;
+                    let roles=role_path(&h.state)?;
+                    for (id,role) in [(src,"PaperLead"),(dst,"draw")] {
+                        assert_eq!(crate::ledger::seed_role(&roles,id,role)?,role);
+                        let entry=h.entries.get_mut(id).unwrap();
+                        entry.history.as_mut().unwrap().id=format!("fresh-{id}");
+                        assert!(entry.grant.is_none());
+                    }
+                    lead=identity(h.db()?,&h.entries[src])?;
+                    draw=identity(h.db()?,&h.entries[dst])?;
+                    replacement=true;
+                }
                 writeln!(input,"true")?;
                 input.flush()?;
                 continue
