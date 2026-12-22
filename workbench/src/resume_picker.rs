@@ -13,6 +13,7 @@ pub(super) struct Picker {
     pub(super) project: PathBuf,
     pub(super) section: Section,
     pub(super) selected: usize,
+    pub(super) relink:Option<String>,
     pub(super) origin: Option<external::Row>,
     pub(super) snapshot: Option<(String,usize,usize)>,
     reading: Option<Receiver<Result<String>>>,
@@ -40,7 +41,7 @@ fn source_hint(row: &history::Row, windows: &[external::Row]) -> &'static str {
 impl Picker {
     pub(super) fn scan(project: PathBuf, state: PathBuf, clients: Vec<String>, demo: bool) -> Result<Self> {
         let inbox = Self::discover(project.clone(), state, clients, demo)?;
-        Ok(Self { project, section: Section::Resume, selected: 0, origin:None, snapshot:None, reading:None, query:String::new(), searching:false, history: None, external: None, inbox, scanning: true, launch: None, launch_role: None, error: None })
+        Ok(Self { project, section: Section::Resume, selected: 0, relink:None, origin:None, snapshot:None, reading:None, query:String::new(), searching:false, history: None, external: None, inbox, scanning: true, launch: None, launch_role: None, error: None })
     }
 
     fn discover(project: PathBuf, state: PathBuf, clients: Vec<String>, demo: bool) -> Result<Receiver<Discovery>> {
@@ -230,12 +231,13 @@ impl Picker {
         let (tx, rx) = mpsc::channel();
         let state = state.to_owned();
         let folder = self.project.clone();
+        let relink=self.relink.clone();
         thread::Builder::new().name("maid-history-resume".into()).spawn(move || {
-            let result = Host::negotiated_existing(&state).and_then(|host| host.resume_selected(&folder, &key, size.0, size.1,manual_native));
+            let result = Host::negotiated_existing(&state).and_then(|host| if let Some(id)=relink{host.relink(&id,&key)}else{host.resume_selected(&folder, &key, size.0, size.1,manual_native)});
             let _ = tx.send(result);
         }).context("Start managed conversation restore")?;
         self.error = None;
-        self.launch_role = self.role_hint(None);
+        self.launch_role = if self.relink.is_some(){None}else{self.role_hint(None)};
         self.launch = Some(rx);
         Ok(())
     }
@@ -243,7 +245,7 @@ impl Picker {
     pub(super) fn draw(&self, f: &mut Frame, r: Rect, color: bool, buttons: &mut Vec<(Rect, Click)>) {
         if r.is_empty() { return; }
         let mut x = r.x;
-        for (section, label) in [(Section::Resume, "[Resume]"), (Section::External, "[External]")] {
+        for (section, label) in [(Section::Resume, if self.relink.is_some(){"[Relink]"}else{"[Resume]"}), (Section::External, "[External]")] {
             let label = if section == Section::External && r.width < 31 { "[Read-only]" } else { label };
             let width = label.len() as u16;
             if x + width > r.right() { break; }

@@ -67,7 +67,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Reader(reader::View), Skills(String,String,serde_json::Value,u16), Reply(String,u16,bool), Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{ReadOnly,RemoteMode,Document(usize),SkillToggle,BrowseRow(usize),Address,Client(usize),Mode(usize),Cycle(bool),Restart,Shell,InboxRead,InboxOpen,ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize,bool),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{Restore(bool),SavedHistory,ReadOnly,RemoteMode,Document(usize),SkillToggle,BrowseRow(usize),Address,Client(usize),Mode(usize),Cycle(bool),Restart,Shell,InboxRead,InboxOpen,ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize,bool),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -210,7 +210,7 @@ impl App {
         for p in 0..self.projects.len(){v.push(Node::Project(p));v.extend(self.wins.iter().enumerate().filter(|(_,w)|w.p==p && w.visible && !w.secretary).map(|(i,_)|Node::Window(i)));}
         v.push(Node::AddProject);v
     }
-    fn window(&self)->Option<usize>{match self.selected{Node::Window(i)=>Some(i),Node::Secretary=>self.wins.iter().rposition(|w|w.secretary && w.alive).or_else(||self.wins.iter().rposition(|w|w.visible && w.secretary && w.kind.starts_with("recovery-"))),_=>None}}
+    fn window(&self)->Option<usize>{match self.selected{Node::Window(i)=>Some(i),Node::Secretary=>self.wins.iter().rposition(|w|w.secretary && w.alive).or_else(||self.wins.iter().rposition(|w|w.visible && w.secretary && (w.kind.starts_with("recovery-") || w.id.starts_with("native-")))),_=>None}}
     fn waiting_receipt(&self)->Option<(&str,&str)>{
         if !self.host.receipt_review{return None}
         let w=self.wins.get(self.window()?)?;
@@ -676,10 +676,11 @@ fn recovery_panel(f:&mut Frame,a:&mut App,i:usize,r:Rect,foot:Rect){
     let w=&a.wins[i];
     let fresh=w.starts_new_chat();
     let shell=w.alive && !w.output_unavailable;
-    let title=if fresh{"Client exited. No verified history."}else{"Client exited. Role and task retained."};
+    let title=if fresh{"Stopped. No verified history. R starts a new chat."}else if crate::host::registry::mode()=="manual"{"Stopped. Manual recovery: press R."}else{"Stopped. Enter to restart. Role and task retained."};
     let primary=if fresh{"[R New chat]"}else{"[R Restart]"};
     let mut y=r.y;
-    for (label,action) in [(primary,Click::Restart),("[S Use Shell]",Click::Shell),("[Delete Close]",Click::Close)] {
+    for (label,action) in [(primary,Click::Restart),("[S Use Shell]",Click::Shell),("[A History / Relink]",Click::SavedHistory),("[Alt+E Edit role]",Click::Role),("[Delete Remove]",Click::Close)] {
+        if matches!(action,Click::SavedHistory|Click::Role) && w.kind=="shell"{continue}
         if action==Click::Shell && !shell{continue}
         if y>=r.bottom(){break}
         let area=Rect::new(r.x,y,r.width.min(label.len() as u16),1);
@@ -693,6 +694,13 @@ fn recovery_panel(f:&mut Frame,a:&mut App,i:usize,r:Rect,foot:Rect){
         let mut lines=vec![Line::styled(title,themed(a.color,Color::Yellow))];
         if !a.note.is_empty(){lines.push(Line::raw(a.note.clone()));}
         f.render_widget(Paragraph::new(lines).wrap(Wrap{trim:false}),Rect::new(r.x,y,r.width,r.bottom()-y));
+    }
+    y=y.saturating_add(if a.note.is_empty(){1}else{3});
+    if !fresh && y<r.bottom() && !w.body.is_empty(){
+        let area=Rect::new(r.x,y,r.width,r.bottom()-y);
+        let limit=crate::transcript::draw_cached(f,area,&w.body,a.color,a.scroll);
+        a.scroll=a.scroll.min(limit);
+        a.wins[i].max_scroll=limit;
     }
     let actions=[("R",if fresh{"New chat"}else{"Restart"}),("Esc","Projects")];
     footer(f,foot,&actions,a.color);
@@ -1050,7 +1058,15 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
                         Span::styled(format!("{live} running"),themed(a.color,if live>0{Color::Green}else{Color::Gray}))]));
                 }
                 if inside.height>=6 {
-                    conversations.push(Line::default());
+                    let mut controls=Line::default();
+                    for (label,all) in [("[Restore project]",false),("[Restore previous session]",true)]{
+                        let x=controls.width();
+                        if x+label.len()<=width{
+                            a.buttons.push((Rect::new(inside.x+x as u16,inside.y+2,label.len() as u16,1),Click::Restore(all)));
+                            controls.spans.push(Span::styled(format!("{label} "),themed(a.color,Color::Cyan)));
+                        }
+                    }
+                    conversations.push(controls);
                     let header=fit_label("Client / Role",column);
                     conversations.push(Line::styled(format!("{header:<column$}Status"),muted.add_modifier(Modifier::BOLD)));
                     conversations.push(Line::styled("─".repeat(width),themed(a.color,Color::Rgb(61,88,101))));
@@ -1312,6 +1328,7 @@ fn wheel(a:&mut App,sidebar:Rect,m:event::MouseEvent)->Result<()>{
             a.navigate(nodes[next]);
             a.page=if conversation && a.window().is_some(){Page::Conversation}else{Page::Home};
         }
+    }else if a.recovery().is_some(){a.slide(down,3);
     }else if let Page::Folder(path,j,entries)|Page::SecBrowse(path,j,entries,..)=&mut a.page{
         if a.picker_area.contains(pos){
             let len=entries.len()+if path.as_os_str().is_empty(){0}else{2};
@@ -1471,7 +1488,21 @@ fn sidebar_click(a:&mut App,hit:&(Rect,Vec<Option<Node>>),x:u16,y:u16)->Result<(
     Ok(())
 }
 fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
-    if a.recovery().is_some() && !matches!(action,Click::Restart|Click::Shell|Click::Close|Click::SwitchPane|Click::Inbox|Click::Cancel){return Ok(())}
+    if a.recovery().is_some() && !matches!(action,Click::Role|Click::SavedHistory|Click::Restart|Click::Shell|Click::Close|Click::SwitchPane|Click::Inbox|Click::Cancel){return Ok(())}
+    if let Click::Restore(all)=action{
+        ensure!(matches!(a.page,Page::Home),"Return to project first");
+        let p=a.project().context("Select project")?;
+        a.note=a.host.restore_group((!all).then_some(a.projects[p].1.as_path()))?;
+        return Ok(())
+    }
+    if action==Click::SavedHistory{
+        let w=&a.wins[a.recovery().context("Select stopped chat")?];
+        let root=if w.secretary{load_secretary(&a.state,&a.index,&a.clients).0}else{a.projects[w.p].1.clone()};
+        let mut picker=Picker::scan(root,a.state.clone(),vec![w.kind.splitn(3,'-').last().unwrap().to_owned()],a.demo)?;
+        picker.relink=Some(w.id.clone());
+        a.page=Page::Reopen(picker);
+        return Ok(())
+    }
     let press=|a:&mut App,code,mods|key(a,KeyEvent::new(code,mods),db,1).map(|_|());
     match action {
         Click::Document(i)=>{
@@ -1610,7 +1641,9 @@ fn click(a:&mut App,db:&Path,action:Click)->Result<()>{
             a.note.clear();
         }else if matches!(a.page,Page::Home){
             let target=a.window().or_else(||a.project().and_then(|p|a.wins.iter().position(|w|w.visible && !w.secretary && w.p==p)));
-            if let Some(i)=target{a.open_conversation(i);}
+            if let Some(i)=target{a.open_conversation(i);
+                if crate::host::registry::mode()=="lazy"&&a.recovery()==Some(i)&&!a.wins[i].starts_new_chat()&&a.wins[i].kind!="shell"{return click(a,db,Click::Restart)}
+            }
             else{a.note="No conversation selected. Select a session or start one.".into();}
         }
         return Ok(())
@@ -1756,8 +1789,17 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
     }
     if k.kind==KeyEventKind::Release || (k.kind==KeyEventKind::Repeat && matches!(k.code,K::Enter|K::Delete)){return Ok(true)}
     if let Some(i)=a.recovery(){
+        if a.wins[i].kind!="shell" && k.modifiers==Mod::ALT && k.code==K::Char('e'){
+            a.original=ledger::snapshot(db,&a.wins[i].id)?;
+            a.page=Page::Edit(a.original.clone(),0);
+            return Ok(true)
+        }
         if k.modifiers.is_empty(){
             match k.code{
+                K::Enter if crate::host::registry::mode()=="manual"=>{a.note="Manual recovery: press R to restart.".into();return Ok(true)}
+                K::Enter if !a.wins[i].starts_new_chat() && a.wins[i].kind!="shell"=>{click(a,db,Click::Restart)?;return Ok(true)}
+                K::PageUp|K::PageDown=>{a.slide(k.code==K::PageDown,10);return Ok(true)}
+                K::Char('a'|'A') if a.wins[i].kind!="shell"=>{click(a,db,Click::SavedHistory)?;return Ok(true)}
                 K::Char('r'|'R'|'s'|'S') if k.kind==KeyEventKind::Press=>{
                     click(a,db,if matches!(k.code,K::Char('r'|'R')){Click::Restart}else{Click::Shell})?;
                     return Ok(true)
@@ -2207,7 +2249,7 @@ fn valid_dir(p:&Path)->Result<PathBuf>{ensure!(p.is_absolute() && p.is_dir(),"En
 fn sec_browse(dir:PathBuf,original:PathBuf,c:usize)->Result<Page>{let dir=valid_dir(&dir)?;let Page::Folder(_,_,rows)=folder(dir.clone())? else{unreachable!()};Ok(Page::SecBrowse(dir,0,rows,original,c))}
 fn drive_picker(original:PathBuf,c:usize)->Page{let roots=(b'A'..=b'Z').map(|v|PathBuf::from(format!("{}:/",v as char))).filter(|p|p.is_dir()).collect();Page::SecBrowse(PathBuf::new(),0,roots,original,c)}
 fn load_secretary(state:&Path,index:&Path,clients:&[String])->(PathBuf,usize){let data=std::fs::read(state.join("secretary.json")).ok().and_then(|v|serde_json::from_slice::<serde_json::Value>(&v).ok()).unwrap_or_default();let dir=data["cwd"].as_str().map(Path::new).map(Path::to_path_buf).unwrap_or_else(||recommended_dir(index));(dir,clients.iter().position(|c|Some(c.as_str())==data["client"].as_str()).unwrap_or(0))}
-enum Update{Catalog(Vec<(String,PathBuf)>,Option<std::collections::HashMap<String,String>>),Pinned(String,usize,crate::host::Snapshot),ConnectionPending,HostOffline,HostRecovered(Host,Vec<Info>),HostUpgraded(Host),UpgradeBlockers(std::collections::BTreeMap<String, UpgradeBlocker>),Roster(Vec<Info>),Available(String),Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),ScreenUnavailable(String),Error(String)}
+enum Update{Saved(String,String),Catalog(Vec<(String,PathBuf)>,Option<std::collections::HashMap<String,String>>),Pinned(String,usize,crate::host::Snapshot),ConnectionPending,HostOffline,HostRecovered(Host,Vec<Info>),HostUpgraded(Host),UpgradeBlockers(std::collections::BTreeMap<String, UpgradeBlocker>),Roster(Vec<Info>),Available(String),Tasks(Vec<serde_json::Value>),External(PathBuf,Vec<(external::Row,Option<String>)>),List(Vec<Info>),Screen(String,usize,crate::host::Snapshot),ScreenUnavailable(String),Error(String)}
 fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Catalog(entries,roles)=>{
     // Append only: open editors and selections reference project indices.
     for (name,path) in entries {
@@ -2239,7 +2281,7 @@ fn apply(a:&mut App,db:&Path,u:Update)->Result<()>{match u{Update::Catalog(entri
     apply(a,db,Update::Roster(roster))?;
     a.note=if lost{"Background host reconnected. The previous conversation is no longer running. Check Resume."}
         else{"Background host reconnected. Check the conversation or task before retrying an interrupted action."}.into();
-},Update::ConnectionPending=>{},Update::UpgradeBlockers(blockers)=>a.upgrade_blockers=blockers,Update::Roster(items)=>{
+},Update::Saved(id,body)=>{if let Some(w)=a.wins.iter_mut().find(|w|w.id==id&&!w.managed_live()){w.body=body;}},Update::ConnectionPending=>{},Update::UpgradeBlockers(blockers)=>a.upgrade_blockers=blockers,Update::Roster(items)=>{
         if let Some(i)=a.window(){
             let w=&a.wins[i];
             if items.iter().any(|row|row.id==w.id && row.kind!=w.kind && row.kind.starts_with("recovery-")){
@@ -2554,7 +2596,21 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
     }
     let watch=Arc::new(Mutex::new(None::<String>));
     let reader_watch=watch.clone();let xroots=Arc::new(Mutex::new(projects.iter().map(|(_,p)|p.clone()).collect::<Vec<_>>()));let xread=xroots.clone();let xtx=tx.clone();let xstate=state.to_owned();
-    let external_reader=std::thread::spawn(move||loop{let roots=xread.lock().unwrap().clone();
+    let external_reader=std::thread::spawn(move||{
+        let mut previous=None;
+        loop{
+        let registry=rusqlite::Connection::open_with_flags(xstate.join("window-tasks.sqlite3"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok();
+        let current=reader_watch.lock().unwrap().clone();
+        if previous!=current{
+            if let (Some(db),Some(id))=(&registry,current.as_ref().filter(|id|id.starts_with("native-"))){
+                if let Ok((info,Some(key)))=crate::host::registry::read(db,id){
+                    let body=crate::history::messages(&key,Path::new(&info.cwd)).unwrap_or_else(|err|format!("Missing history or unreadable file: {err}. Check History."));
+                    if xtx.send(Update::Saved(id.clone(),body)).is_err(){return}
+                }
+            }
+            previous=current;
+        }
+        let roots=xread.lock().unwrap().clone();
         for p in roots{
         let selected=reader_watch.lock().unwrap().clone();
         let saved=match external::saved(&xstate,&p) {
@@ -2564,14 +2620,15 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                 continue
             }
         };
-        let rows=saved.into_iter().map(|r|{
+        let rows=saved.into_iter().filter_map(|r|{
             let id=format!("external:{}",serde_json::to_string(&(&r.project,&r.source,&r.id,&r.instance)).unwrap_or_default());
+            if registry.as_ref().is_some_and(|db|crate::host::registry::imported(db,&id).unwrap_or(false)){return None}
             let body=(Some(&id)==selected.as_ref()).then(||match external::preview(&xstate,&r){
                 Ok(v) if !v.trim().is_empty()=>v, Ok(_)=>"This window has no readable output yet.".into(),
-                Err(e)=>format!("Cannot read saved messages: {e}")});(r,body)
+                Err(e)=>format!("Cannot read saved messages: {e}")});Some((r,body))
         }).collect();
         if xtx.send(Update::External(p,rows)).is_err(){return}
-    }std::thread::park_timeout(Duration::from_millis(1200));});
+    }std::thread::park_timeout(Duration::from_millis(1200));}});
     let pinned=Arc::new(Mutex::new(None::<(String,usize)>));
     let peer=pinned.clone();
     let host_state=state.to_owned();
@@ -2756,7 +2813,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         }
         *pinned.lock().unwrap()=a.layout.pinned.clone().filter(|_|!a.layout.area.is_empty()).map(|id|(id,a.layout.offset));
         dirty=false;
-        let selection=a.window().filter(|&i|a.wins[i].external.is_some()).map(|i|a.wins[i].id.clone());
+        let selection=a.window().filter(|&i|a.wins[i].external.is_some()||a.recovery()==Some(i)).map(|i|a.wins[i].id.clone());
         {let mut watched=watch.lock().unwrap();if *watched!=selection{*watched=selection;external_reader.thread().unpark();}}
         {let next=a.snapshot_request();
             let mut demand=want.lock().unwrap();

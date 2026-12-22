@@ -6,6 +6,7 @@
 //! host.snapshot(id:&str,scroll:usize) -> Result<Snapshot>;
 //! Snapshot {data:Vec<u8> (formatted VT bytes), rows:u16, cols:u16, scroll:usize, generation:u64}.
 //! main internal command: --native-host STATE => host::serve(&state).
+pub(crate) mod registry;
 mod notifications;
 mod sounds;
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -363,7 +364,7 @@ fn automatic_quit_requires_an_empty_current_composer() {
 }
 
 #[derive(Default)]
-struct Hub{notifications:notifications::Monitor,upgrade_version:Option<String>,staged:std::collections::BTreeSet<String>,last_dispatch:BTreeMap<String,(Instant,u64)>,db:Option<rusqlite::Connection>,state:String,entries:BTreeMap<String,Entry>,next:u64,upgrading:Option<(String,std::collections::BTreeSet<String>)>}
+struct Hub{registry_error:Option<String>,notifications:notifications::Monitor,upgrade_version:Option<String>,staged:std::collections::BTreeSet<String>,last_dispatch:BTreeMap<String,(Instant,u64)>,db:Option<rusqlite::Connection>,state:String,entries:BTreeMap<String,Entry>,next:u64,upgrading:Option<(String,std::collections::BTreeSet<String>)>}
 const MAX:usize=4*1024*1024;
 pub(crate) const TERMINAL_UNAVAILABLE: &str = "Terminal unavailable";
 const STOP_BUSY:&str="Host still owns a live session, input lease, or unfinished task";
@@ -704,6 +705,7 @@ impl Entry {
     }
     if self.history.is_some(){return Ok(())}
     let key=match self.info.kind.as_str(){
+        "agy"|"claude"=>crate::history::discover_owned(project,&self.session,&self.info.kind)?,
         "codex"=>crate::history::discover_codex(project,&self.session)?,
         "grok"=>crate::history::grok_saved(project,self.launch_session_id.as_deref().context("Missing Grok launch ID")?)?,
         _=>return Ok(())
@@ -916,6 +918,12 @@ impl Hub{
         let result = (||{
             let cp: crate::upgrade::Checkpoint = serde_json::from_str(&record)?;
             cp.validate_identity(&id)?;
+            registry::checkpoint(self.db()?,&cp)?;
+            if registry::mode()!="smart" {
+                crate::upgrade::begin(self.db()?,&id)?;
+                crate::upgrade::finish(self.db()?,&id)?;
+                return Ok(())
+            }
             validate(&cp)?;
             ensure!(!self.entries.contains_key(&id) && !self.entries.values().any(|e|
                 e.history.as_ref().is_some_and(|key|key.client==cp.key.client && key.id==cp.key.id)),
@@ -931,6 +939,7 @@ impl Hub{
         if let Err(error) = result {
             eprintln!("Saved conversation could not be restored: {error:#}");
             crate::upgrade::fail(self.db()?, &id)?;
+            self.db()?.execute("UPDATE conversations SET problem='Recovery failed' WHERE id=?",[&id])?;
         }
     }
     Ok(())
@@ -1022,6 +1031,7 @@ impl Hub{
             [id],|row|row.get(0))?;
         ensure!(!reserved,"Window has an unfinished upgrade checkpoint");
     }
+    if !self.entries.contains_key(id){return self.revive(id,None)}
     ensure!(!self.entries.get(id).is_some_and(|e|e.info.secretary) ||
         !self.entries.values().any(|e|e.info.secretary && e.info.id!=id && e.session.alive()),"Another secretary is running");
     let e=self.entries.get_mut(id).context("Window unavailable")?;
@@ -1051,6 +1061,7 @@ impl Hub{
     let history=e.history.clone();
     let color=e.color;
     let entry=self.spawn_entry(info,history,rows,cols,color)?;
+    registry::record(self.db()?,&entry)?;
     self.last_dispatch.remove(id);
     self.entries.insert(id.to_owned(),entry);
     Ok(Value::Null)
@@ -1139,8 +1150,10 @@ impl Hub{
  match op{
  #[cfg(test)]
  "upgrade-blockers" if std::env::var_os("MAID_OLD_PROTOCOL_FIXTURE").is_some()=>bail!("Unknown host operation"),
- "upgrade-identities"=>Ok(json!(self.entries.iter().filter_map(|(id,e)|
-    e.history.as_ref().map(|k|(id,&k.id))).collect::<BTreeMap<_,_>>())),
+ "upgrade-identities"=>{let mut map=BTreeMap::new();
+ for i in self.roster()?{
+ if let Some(k)=self.entries.get(&i.id).and_then(|e|e.history.clone()).or_else(||registry::read(self.db.as_ref()?,&i.id).ok()?.1){map.insert(i.id,k.id);}
+ } Ok(json!(map))},
  "staged-windows"=>{self.stage_clean_exits()?;Ok(json!(self.staged))}
  "upgrade-blockers"=>Ok(serde_json::to_value(self.upgrade_blockers()?)?),
  "check-target"=>{self.check_target(v["build"].as_str().context("Missing replacement build")?,v["version"].as_str(),conn)?;Ok(Value::Null)}
@@ -1148,6 +1161,7 @@ impl Hub{
  "upgrade-recovery"=>Ok(json!(crate::upgrade::needs_review(self.db()?, reported_host_build())?)),
  "restart-pi"=>{
     let id=v["id"].as_str().context("Missing window")?;
+    if !self.entries.contains_key(id){return self.revive(id,v["saved"].as_str())}
     let entry=self.entries.get(id).context("Window unavailable")?;
     ensure!(matches!(entry.info.kind.as_str(),"recovery-resume-pi"|"pi"),"Pi window changed");
     let key=entry.history.as_ref().context("No saved Pi conversation. Open History.")?;
@@ -1309,14 +1323,19 @@ impl Hub{
      *at=Instant::now();
  }
  Ok(Value::Null)}
- "list"=>Ok(json!(self.entries.values().map(getinfo).collect::<Vec<_>>())),
+ "list"=>{let mut roster=self.roster()?;
+ if self.registry_error.is_some(){for row in &mut roster{row.activity="Registry write failed - check disk".into();}}
+ Ok(json!(roster))},
+ "relink"=>self.relink(v["id"].as_str().context("Missing window")?,serde_json::from_value(v["key"].clone())?),
+ "restore-group"=>self.restore_group(v["root"].as_str()),
  "close"=>{let id=v["id"].as_str().context("Select a conversation")?;
- let entry=self.entries.get(id).context("Conversation no longer available")?;
+ if let Some(entry)=self.entries.get(id){
  ensure!(entry.writer.is_none()||entry.writer==Some(conn),"Release input in the other window before closing");
  ensure!(!entry.quit.in_progress() || !entry.session.alive(), "Conversation is saving for the upgrade");
- ensure!(!self.staged.contains(id),"Already saved for host upgrade. Finish the switch before removing this window.");
+ ensure!(!self.staged.contains(id),"Already saved for host upgrade. Finish the switch before removing this window.");}
  let tx=self.db()?.unchecked_transaction()?;
  crate::upgrade::discard_reservation(&tx,id)?;
+ tx.execute("DELETE FROM conversations WHERE id=?",[id])?;
  tx.execute("UPDATE tasks SET status='failed',failure_reason='target_closed',delivery_started=0 WHERE to_window=? AND status IN ('sent','queued')",[id])?;
  tx.commit()?;
  // A deliberate close is not a client exit to replay at upgrade time.
@@ -1328,7 +1347,7 @@ impl Hub{
  let kind=history.as_ref().map_or_else(||v["kind"].as_str().unwrap_or("").to_ascii_lowercase(),|key|key.client.kind().into());
  ensure!(crate::session::CLIENTS.contains(&kind.as_str()),"Unsupported client");
  let sec=history.is_none() && v["secretary"].as_bool().unwrap_or(false);
- if sec {if let Some(e)=self.entries.values().find(|e|e.info.secretary&&e.session.alive()){ensure!(e.info.kind==kind && Path::new(&e.info.cwd)==cwd,"A different secretary is already running");return Ok(json!(getinfo(e)));}}
+ if sec {ensure!(!self.roster()?.iter().any(|i|i.secretary&&!i.alive),"Restart the saved secretary or remove it first");if let Some(e)=self.entries.values().find(|e|e.info.secretary&&e.session.alive()){ensure!(e.info.kind==kind && Path::new(&e.info.cwd)==cwd,"A different secretary is already running");return Ok(json!(getinfo(e)));}}
  if let Some(key)=&history{
      key.client.resume_spec(&key.id)?;
      if let Some(existing)=self.entries.values().find(|e|e.session.alive() && !e.info.kind.starts_with("recovery-") && e.history.as_ref().is_some_and(|h|h.client==key.client && h.id==key.id)){
@@ -1362,10 +1381,20 @@ impl Hub{
         return Ok(json!(getinfo(&self.entries[&id])))
     }
  }
+ if let Some(key)=&history{
+ if let Some(id)=registry::find(self.db()?,key)?{
+ let (old,_)=registry::read(self.db()?,&id)?;
+ ensure!(Path::new(&old.cwd)==cwd && !old.secretary,"Original window is in a different scope");
+ self.revive(&id,Some(&key.id))?;
+ return Ok(json!(getinfo(&self.entries[&id])))
+ }
+ }
  ensure!(self.entries.len()<256,"Session history limit reached");let (r,c)=dims(&v)?;
- self.next+=1;let n=self.next;let id=format!("native-{:x}-{:x}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos(),n);
+ self.next+=1;let n=self.next;let id:String=self.db()?.query_row("SELECT 'native-'||lower(hex(randomblob(16)))",[],|r|r.get(0))?;
  let name=format!("{kind} #{n}");let info=Info{id:id.clone(),cwd:cwd.to_string_lossy().into_owned(),kind,name,secretary:sec,alive:true,receive_left:0,policy:Default::default(),activity:String::new(),starts_new:false};
  let entry=self.spawn_entry(info.clone(),history,r,c,v["color"].as_bool())?;
+ registry::record(self.db()?,&entry)?;
+ if sec{self.db()?.execute("INSERT OR IGNORE INTO imported_pins VALUES('secretary-config','')",[])?;}
  self.entries.insert(id,entry);Ok(json!(info))}
  _=>{let e=self.entries.get_mut(v["id"].as_str().unwrap_or("")).context("Conversation no longer available")?;
  match op{
@@ -1419,7 +1448,10 @@ impl Hub{
     let b:Vec<u8>=serde_json::from_value(v["bytes"].clone())?;
     ensure!(b.len()<=65536,"Input too large");
     #[cfg(windows)]
-    if b==[3] || b==[4] {let _=e.bind_saved_client();}
+    if b==[3] || b==[4] {
+        let _=e.bind_saved_client();
+        if let Some(db)=&self.db{registry::record(db,e)?;}
+    }
     if e.info.kind.starts_with("recovery-resume-") && e.history.as_ref().is_some_and(|key|
         e.info.kind==format!("recovery-resume-{}",key.client.kind()) && bound_resume(&mut e.first_line,key,&b)){
         // Consume Enter before CMD launches a nested client. Restart validates
@@ -1808,6 +1840,8 @@ impl Host{
     ensure!(!self.skew,SKEW_NOTE);
     self.rpc(json!({"op":"restart-pi","id":id,"saved":saved}))?;Ok(())
  }
+ pub fn relink(&self,id:&str,key:&crate::history::Key)->Result<Info>{Ok(serde_json::from_value(self.rpc(json!({"op":"relink","id":id,"key":key}))?)?)}
+ pub fn restore_group(&self,root:Option<&Path>)->Result<String>{Ok(serde_json::from_value(self.rpc(json!({"op":"restore-group","root":root}))?)?)}
  pub fn restart_client(&self,id:&str)->Result<()>{
     self.rpc(json!({"op":"restart-client","id":id}))?;Ok(())
  }
@@ -1857,6 +1891,7 @@ fn idle_timeout()->Duration{
  Duration::from_secs(45)
 }
 fn init_task_ledger(db:&rusqlite::Connection)->Result<()> {
+ registry::init(db)?;
  bridge::init(db)?;
  crate::project_skill::init(db)?;
  db.execute_batch("CREATE TABLE IF NOT EXISTS receiving(window_id TEXT PRIMARY KEY,policy TEXT NOT NULL); CREATE TABLE IF NOT EXISTS tasks(task_id TEXT PRIMARY KEY,from_window TEXT NOT NULL,to_window TEXT NOT NULL,body TEXT NOT NULL,auto_return INTEGER NOT NULL,status TEXT DEFAULT 'queued',reply_summary TEXT DEFAULT '');")?;
@@ -1892,11 +1927,13 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
         "Saved conversation is already open in an external window");
     Ok(())
  })?;
+ if let Err(err)=registry::migrate(hub.db()?,state){eprintln!("Pin import: {err}");}
  let hub=Arc::new(Mutex::new(hub));
  let clients=Arc::new(Mutex::new((0usize,std::time::Instant::now())));
  let observers=clients.clone();
  let mute=state.join("mute-sounds");
  let worker=hub.clone();thread::spawn(move||{
+ let mut persisted=BTreeMap::new();
  #[cfg(windows)]
  let mut probes=std::collections::HashMap::<String,Instant>::new();
  #[cfg(windows)]
@@ -1925,7 +1962,7 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
     }
     }
     if let Some(e)=h.entries.values_mut().find(|e|(e.info.kind=="pi" || (e.history.is_none()
-        && matches!(e.info.kind.as_str(),"codex"|"grok"))) && e.session.alive()
+        && matches!(e.info.kind.as_str(),"codex"|"grok"|"agy"|"claude"|"dsh"))) && e.session.alive()
         && probes.get(&e.info.id).is_none_or(|t|t.elapsed()>=Duration::from_secs(5))) {
         probes.insert(e.info.id.clone(),Instant::now());
         // An unchanged observer does not need a catalog scan under the hub lock.
@@ -1937,6 +1974,18 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  if let Err(e)=h.stage_clean_exits(){eprintln!("Saving exited windows: {e}");}
  if let Err(e)=h.advance_upgrade(){eprintln!("Upgrade shutdown: {e}");}
  if let Err(e)=h.pump(){eprintln!("Task queue: {e}");}h.recover_interrupts();
+ let mut write_error=None;
+ persisted.retain(|id,_|h.entries.contains_key(id));
+ if let Some(db)=&h.db{for e in h.entries.values(){
+ let stamp=(e.launch_id.clone(),e.info.kind.clone(),e.session.alive(),e.history.as_ref().map(|k|(k.id.clone(),k.log.clone())));
+ if persisted.get(&e.info.id)!=Some(&stamp){
+ match registry::record(db,e){
+ Ok(())=>{persisted.insert(e.info.id.clone(),stamp);}
+ Err(err)=>write_error=Some(err.to_string()),
+ }
+ }
+ }}
+ h.registry_error=write_error;
  let Hub{notifications,entries,..}=&mut *h;
  let events=notifications.poll(entries);
  drop(h);

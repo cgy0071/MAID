@@ -1,0 +1,264 @@
+use super::*;
+use crate::history::Key;
+use rusqlite::{Connection,OptionalExtension,params};
+
+pub(super) fn init(db:&Connection)->Result<()>{
+ db.execute_batch("CREATE TABLE IF NOT EXISTS conversations(
+ id TEXT PRIMARY KEY, info TEXT NOT NULL, saved TEXT, was_running INTEGER NOT NULL,
+ problem TEXT NOT NULL DEFAULT '');
+ CREATE TABLE IF NOT EXISTS imported_pins(source_id TEXT PRIMARY KEY, target TEXT NOT NULL);")?;
+ Ok(())
+}
+pub(crate) fn mode()->String{
+ match std::env::var("MAID_RESTORE").unwrap_or_default().to_ascii_lowercase().as_str(){
+ "manual"=>"manual","lazy"=>"lazy",_=>"smart"}.into()
+}
+fn save(db:&Connection,info:&Info,key:Option<&Key>,running:bool)->Result<()>{
+ let mut clean=info.clone();
+ if clean.kind.starts_with("recovery-"){clean.kind=clean.kind.splitn(3,'-').last().unwrap().into();}
+ clean.receive_left=0;clean.alive=false;clean.activity.clear();clean.starts_new=key.is_none()&&clean.kind!="shell";
+ let data=serde_json::to_string(&clean)?;
+ let saved=key.map(serde_json::to_string).transpose()?;
+ db.execute("INSERT INTO conversations(id,info,saved,was_running) VALUES(?,?,?,?)
+ ON CONFLICT(id) DO UPDATE SET info=excluded.info,saved=excluded.saved,was_running=excluded.was_running,problem=''
+ WHERE info!=excluded.info OR saved IS NOT excluded.saved OR was_running!=excluded.was_running",params![clean.id,data,saved,running]).context("Cannot save conversation registry; check disk space")?;
+ Ok(())
+}
+pub(super) fn record(db:&Connection,e:&Entry)->Result<()>{
+ save(db,&e.info,e.history.as_ref(),e.session.alive()&&!e.info.kind.starts_with("recovery-"))
+}
+pub(crate) fn read(db:&Connection,id:&str)->Result<(Info,Option<Key>)>{
+ let (info,key):(String,Option<String>)=db.query_row("SELECT info,saved FROM conversations WHERE id=?",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+ let info:Info=serde_json::from_str(&info)?;
+ let key:Option<Key>=key.map(|v|serde_json::from_str(&v)).transpose()?;
+ ensure!(info.id==id&&key.as_ref().is_none_or(|k|k.client.kind()==info.kind),"Registry identity mismatch");
+ Ok((info,key))
+}
+fn rows(db:&Connection)->Result<Vec<Info>>{
+ let mut stmt=db.prepare("SELECT info,problem,was_running FROM conversations ORDER BY rowid")?;
+ let mut out=vec![];
+ let mut q=stmt.query([])?;
+ while let Some(r)=q.next()?{
+ let mut info:Info=serde_json::from_str(&r.get::<_,String>(0)?)?;
+ let issue:String=r.get(1)?;
+ info.activity=if !issue.is_empty(){issue}else if info.starts_new{"No verified history".into()}else if r.get::<_,bool>(2)?{"Stopped / previous".into()}else{"Stopped".into()};
+ out.push(info);
+ }
+ Ok(out)
+}
+pub(super) fn find(db:&Connection,key:&Key)->Result<Option<String>>{
+ Ok(db.query_row("SELECT id FROM conversations WHERE json_extract(saved,'$.id')=? AND json_extract(info,'$.kind')=? LIMIT 1",params![key.id,key.client.kind()],|r|r.get(0)).optional()?)
+}
+pub(super) fn checkpoint(db:&Connection,cp:&crate::upgrade::Checkpoint)->Result<()>{
+ save(db,&cp.info,Some(&cp.key),true)
+}
+pub(super) fn migrate(db:&Connection,state:&Path)->Result<()>{
+ let sec=state.join("secretary.json");
+ if sec.exists()&&!imported(db,"secretary-config")?{
+ let config:Value=serde_json::from_slice(&std::fs::read(sec)?)?;
+ if let (Some(cwd),Some(kind))=(config["cwd"].as_str(),config["client"].as_str()){
+ let tx=db.unchecked_transaction()?;
+ if !rows(&tx)?.iter().any(|i|i.secretary)&&Path::new(cwd).is_absolute()&&crate::session::CLIENTS.contains(&kind){
+ let id:String=tx.query_row("SELECT 'native-'||lower(hex(randomblob(16)))",[],|r|r.get(0))?;
+ let info=Info{id,cwd:cwd.into(),kind:kind.into(),name:"Secretary".into(),secretary:true,alive:false,receive_left:0,policy:Default::default(),activity:String::new(),starts_new:true};
+ save(&tx,&info,None,false)?;
+ }
+ tx.execute("INSERT INTO imported_pins VALUES('secretary-config','')",[])?;
+ tx.commit()?;
+ }
+ }
+ let path=state.join("external-bindings.sqlite3");
+ if !path.exists(){return Ok(())}
+ let old=Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+ let mut stmt=old.prepare("SELECT project,source,window,instance,label FROM external_claims WHERE source='history'")?;
+ let mut q=stmt.query([])?;
+ while let Some(row)=q.next()?{
+ let [root,src,window,instance,label]:[String;5]=[row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?];
+ let alias=format!("external:{}",serde_json::to_string(&(&root,&src,&window,&instance))?);
+ if imported(db,&alias)?{continue}
+ let Ok(key)=serde_json::from_str::<Key>(&instance) else{continue};
+ let cwd=crate::projects::friendly_path(Path::new(&root)).to_string_lossy().into_owned();
+ let tx=db.unchecked_transaction()?;
+ let id=if let Some(id)=find(&tx,&key)?{
+ if read(&tx,&id)?.0.cwd!=cwd{continue}
+ id
+ }else{
+ let id:String=tx.query_row("SELECT 'native-'||lower(hex(randomblob(16)))",[],|r|r.get(0))?;
+ let kind=key.client.kind().to_owned();
+ let info=Info{id:id.clone(),cwd,kind:kind.clone(),name:kind,secretary:false,alive:false,receive_left:0,policy:Default::default(),activity:String::new(),starts_new:false};
+ save(&tx,&info,Some(&key),false)?;
+ let ledger=bridge::role_path(&state.to_string_lossy())?;
+ let mut fields=crate::ledger::snapshot(&ledger,&alias)?;
+ if fields[0].is_empty(){fields[0]=label.split_once('[').and_then(|(_,s)|s.strip_suffix(']')).unwrap_or("").into();}
+ if fields!=crate::ledger::Fields::default(){crate::ledger::edit_fields(&ledger,&id,&Default::default(),&fields)?;}
+ id
+ };
+ tx.execute("INSERT INTO imported_pins VALUES(?,?)",params![alias,id])?;
+ tx.commit()?;
+ }
+ Ok(())
+}
+pub(crate) fn imported(db:&Connection,id:&str)->Result<bool>{
+ Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM imported_pins WHERE source_id=?)",[id],|r|r.get(0))?)
+}
+
+impl Hub {
+ pub(super) fn relink(&mut self,id:&str,key:Key)->Result<Value>{
+ ensure!(self.upgrading.is_none(),"Upgrade in progress");
+ let (mut info,old)=read(self.db()?,id)?;
+ ensure!(info.kind==key.client.kind(),"Choose the same client");
+ if let Some(e)=self.entries.get(id){
+ ensure!(e.session.tree_exited()&&e.delivery.is_none()&&e.writer.is_none(),"Exit the client or Shell first");
+ }
+ ensure!(find(self.db()?,&key)?.is_none_or(|other|other==id),"Already registered in another window");
+ let cwd=Path::new(&info.cwd);
+ if let Some(k)=old{ensure!(k.id==key.id||crate::history::verify_saved_identity(&k,cwd).is_err(),"Saved identity is still valid. Resume it or create another window.")}
+ crate::history::validate(&key,cwd)?;
+ ensure!(!crate::external::active_history(Path::new(&self.state),cwd,&key)?,"In use");
+ info.alive=true;info.starts_new=false;
+ let entry=self.spawn_entry(info.clone(),Some(key),24,80,None)?;
+ record(self.db()?,&entry)?;
+ self.entries.insert(id.into(),entry);
+ Ok(json!(info))
+ }
+
+ pub(super) fn roster(&self)->Result<Vec<Info>>{
+ let mut all=self.entries.values().map(getinfo).collect::<Vec<_>>();
+ if let Some(db)=&self.db{
+ all.extend(rows(db)?.into_iter().filter(|i|!self.entries.contains_key(&i.id)));
+ }
+ Ok(all)
+ }
+ pub(super) fn revive(&mut self,id:&str,pi:Option<&str>)->Result<Value>{
+ ensure!(self.upgrading.is_none()&&!self.entries.contains_key(id),"Host switching or client already open");
+ let (mut info,key)=read(self.db()?,id)?;
+ ensure!(!info.secretary||!self.entries.values().any(|e|e.info.secretary&&e.session.alive()),"Secretary already active");
+ if let Some(k)=&key{
+ let cwd=Path::new(&info.cwd);
+ ensure!(!crate::external::active_history(Path::new(&self.state),cwd,k)?,"In use by another window");
+ if k.client==crate::history::Client::Pi{
+ ensure!(pi==Some(&k.id),"Confirm Pi restart individually");
+ crate::history::verify_saved_identity(k,cwd)?;
+ }else{crate::history::validate(k,cwd)?;}
+ }
+ info.alive=true;info.starts_new=false;
+ ensure!(self.entries.len()<256,"Session limit reached");
+ let e=self.spawn_entry(info,key,24,80,None)?;
+ record(self.db()?,&e)?;
+ self.entries.insert(id.into(),e);
+ Ok(Value::Null)
+ }
+ pub(super) fn restore_group(&mut self,root:Option<&str>)->Result<Value>{
+ let mut ok=0;let mut failed=vec![];
+ for i in rows(self.db()?)?{
+ if self.entries.contains_key(&i.id)||i.secretary&&root.is_some()||i.starts_new||i.kind=="shell"||root.map_or(!i.activity.ends_with("previous"),|p|p!=i.cwd){continue}
+ match self.revive(&i.id,None){
+ Ok(_)=>ok+=1,
+ Err(err)=>{failed.push(format!("{}: {err}",i.name));self.db()?.execute("UPDATE conversations SET problem='Recovery failed' WHERE id=?",[i.id])?;}
+ }
+ }
+ Ok(json!(format!("Restarted {ok}; skipped {}. {}",failed.len(),failed.first().cloned().unwrap_or_default())))
+ }
+}
+
+#[cfg(test)]
+mod tests{
+use super::*;
+fn sample()->Info{
+ Info{id:"native-test".into(),cwd:std::env::temp_dir().to_string_lossy().into_owned(),name:"Demo".into(),kind:"codex".into(),alive:true,secretary:false,receive_left:3,policy:Default::default(),activity:"Working".into(),starts_new:false}
+}
+#[test]
+fn ten_boots_keep_identity_and_clear_runtime()->Result<()>{
+ let root=std::env::temp_dir().join(format!("registry-{}",std::process::id()));
+ std::fs::create_dir_all(&root)?;
+ let file=root.join("ledger.db");
+ let ledger=root.join("roles.db");
+ let info=sample();
+ let fields=["Planner".into(),"check".into(),"pending".into()];
+ crate::ledger::edit_fields(&ledger,&info.id,&Default::default(),&fields)?;
+ {
+ let db=Connection::open(&file)?;
+ start_task_ledger(&db)?;
+ save(&db,&info,None,true)?;
+ db.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,status) VALUES('old','a','native-test','test',0,'sent')",[])?;
+ }
+ for _ in 0..10{
+ let db=Connection::open(&file)?;
+ start_task_ledger(&db)?;
+ let all=rows(&db)?;
+ assert_eq!(all.len(),1);
+ assert!(!all[0].alive && all[0].starts_new && all[0].receive_left==0);
+ assert_eq!(crate::ledger::snapshot(&ledger,&all[0].id)?,fields);
+ assert!(db.query_row("SELECT status='failed' AND failure_reason='host_restarted' FROM tasks WHERE task_id='old'",[],|r|r.get::<_,bool>(0))?);
+ }
+ Ok(())
+}
+#[test]
+fn disk_full_preserves_previous_row()->Result<()>{
+ let db=Connection::open_in_memory()?;
+ init(&db)?;
+ let mut i=sample();
+ save(&db,&i,None,false)?;
+ db.execute_batch("PRAGMA max_page_count=5")?;
+ i.name="x".repeat(200000);
+ assert!(save(&db,&i,None,true).is_err());
+ assert_eq!(read(&db,&i.id)?.0.name,"Demo");
+ Ok(())
+}
+#[test]
+fn mixed_failures_keep_entries_and_remove_is_durable()->Result<()>{
+ let db=Connection::open_in_memory()?;
+ start_task_ledger(&db)?;
+ crate::upgrade::init(&db)?;
+ for client in [crate::history::Client::Codex,crate::history::Client::Agy]{
+ let mut info=sample();
+ info.kind=client.kind().into();info.id.push_str(&info.kind);
+ save(&db,&info,Some(&Key{client,id:"invalid".into(),log:None}),true)?;
+ }
+ let mut h=Hub{db:Some(db),..Default::default()};
+ h.restore_group(None)?;
+ assert_eq!(h.roster()?.len(),2);
+ assert!(h.roster()?.iter().all(|i|i.activity=="Recovery failed"));
+ h.op(1,json!({"op":"close","id":"native-testcodex"}))?;
+ assert_eq!(h.roster()?.len(),1);
+ Ok(())
+}
+#[test]
+#[ignore="isolated backup copy only"]
+fn copied_pins()->Result<()>{
+ let base=std::path::PathBuf::from(std::env::var("MAID_TEST_COPY_ROOT")?);
+ let index=base.join("projects.json");
+ let root=crate::startup::installed_host_state(&index)?;
+ std::fs::create_dir_all(root.parent().unwrap())?;
+ std::fs::create_dir(&root)?;
+ for f in ["external-bindings.sqlite3","secretary.json","window-tasks.sqlite3"]{std::fs::copy(Path::new(&std::env::var("MAID_COPY_FIXTURE")?).join(f),root.join(f))?;}
+ std::fs::copy(Path::new(&std::env::var("MAID_COPY_FIXTURE")?).join("roles.sqlite3"),root.parent().unwrap().join("roles.sqlite3"))?;
+ let db=Connection::open(root.join("window-tasks.sqlite3"))?;
+ init(&db)?;
+ migrate(&db,&root)?;
+ migrate(&db,&root)?;
+ let all=rows(&db)?;
+ assert_eq!(all.len(),15);
+ assert!(all.iter().all(|i|!i.alive));
+ assert_eq!(all.iter().filter(|i|i.secretary&&i.starts_new).count(),1);
+ let mut verified=0;
+ for i in &all{
+ if let Some(key)=read(&db,&i.id)?.1{
+ match crate::history::verify_saved_identity(&key,Path::new(&i.cwd)){
+ Ok(())=>verified+=1,
+ Err(err)=>println!("Unverified: {}: {err}",crate::ledger::role(&root.parent().unwrap().join("roles.sqlite3"),&i.id)?)
+ }
+ }
+ }
+ println!("Verified {verified}/14 identities; no clients started");
+ assert_eq!(verified,14);
+ if std::env::var_os("MAID_KEEP_TEST_COPY").is_some(){
+ std::fs::copy(Path::new(&std::env::var("MAID_COPY_FIXTURE")?).join("projects.json"),index)?;
+ return Ok(())
+ }
+ db.execute("DELETE FROM conversations",[])?;
+ migrate(&db,&root)?;
+ assert!(rows(&db)?.is_empty());
+ Ok(())
+}
+}

@@ -734,6 +734,35 @@ fn writer_pid(file: &File) -> Result<Option<u32>> {
 }
 
 #[cfg(windows)]
+pub(crate) fn discover_owned(project:&Path,session:&crate::session::Session,kind:&str)->Result<Key>{
+    let roots=Roots::current()?;
+    let project=project.canonicalize()?;
+    let mut found=Vec::new();
+    if kind=="agy"{
+        for row in scan_agy(&roots,&project,None)?{
+            let path=roots.agy.join("presence").join(format!("{}.lock",row.key.id));
+            if let Ok(file)=File::open(path){
+                if writer_pid(&file)?.is_some_and(|pid|session.owns_pid(pid)){found.push(row.key)}
+            }
+        }
+    }else{
+        let mut owned=std::collections::HashSet::new();
+        for item in fs::read_dir(roots.claude.join("sessions"))?{
+            let item=item?;
+            if !item.file_type()?.is_file()||item.path().extension().is_none_or(|e|e!="json"){continue}
+            let Ok(v)=serde_json::from_reader::<_,Value>(File::open(item.path())?.take(65536)) else{continue};
+            if v["pid"].as_u64().and_then(|p|u32::try_from(p).ok()).is_some_and(|pid|session.owns_pid(pid)) && claude_process_alive(&v)?{
+                if let Some(id)=v["sessionId"].as_str(){owned.insert(id.to_ascii_lowercase());}
+            }
+        }
+        ensure!(owned.len()==1,"Need one verified Claude writer");
+        for row in scan_logs(&roots,Client::Claude,&project)?{if owned.contains(&row.key.id){found.push(row.key)}}
+    }
+    ensure!(found.len()==1,"Need one verified client writer");
+    Ok(found.pop().unwrap())
+}
+
+#[cfg(windows)]
 pub(crate) fn discover_codex(project:&Path, session:&crate::session::Session)->Result<Key>{
     discover_in(&Roots::current()?,project,|pid|session.owns_pid(pid))
 }

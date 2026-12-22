@@ -54,8 +54,7 @@ def package_contents(exe, app, dependencies):
     if "-" in app["version"]:
         preview = b'@echo off\r\nsetlocal DisableDelayedExpansion\r\nset MAID_CODEX_COPY_ON_SELECT=1\r\nset CLAUDE_CODE_NO_FLICKER=1\r\n'
         yield "MAID-Preview.cmd", preview + (
-            b'if not defined MAID_PROJECT_INDEX if not defined MAID_WORKBENCH_CONFIG if not exist "%~dp0maid-install.json" '
-            b'set "MAID_PROJECT_INDEX=%LOCALAPPDATA%\\MAID\\workbench\\maid-data\\projects.json"\r\n'
+            b'set "MAID_WORKBENCH_CONFIG="\r\nset "MAID_PROJECT_INDEX=%~dp0maid-data\\projects.json"\r\n'
             b'"%~dp0maid.exe" %*\r\nexit /b %errorlevel%\r\n'
         )
         yield "MAID-Demo.cmd", preview + b'"%~dp0maid.exe" --demo\r\n'

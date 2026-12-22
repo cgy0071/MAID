@@ -2254,3 +2254,30 @@ wire_api = "responses"
  }
  assert!(server.0.wait().unwrap().success());
  }
+
+#[test]
+fn registry_after_forced_host_exit_two_frontends()->Result<()>{
+    struct Guard(std::process::Child);
+    impl Drop for Guard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+    let state=std::env::temp_dir().join(format!("maid-kill-{}",crate::test_run_id()));
+    std::fs::create_dir_all(&state)?;
+    let mut child=Guard(fixture(&state,false));
+    let first=ready(&state);
+    let info=first.create(&state,"shell",false,24,80)?;
+    child.0.kill()?;
+    child.0.wait()?;
+    drop(first);
+    let _second=Guard(fixture(&state,false));
+    let a=ready(&state);
+    let b=ready(&state);
+    let rows=a.list()?;
+    assert_eq!(rows.len(),1);
+    assert!(!rows[0].alive);
+    assert_eq!(rows[0].id,info.id);
+    a.restart_client(&info.id)?;
+    assert!(b.restart_client(&info.id).is_err());
+    assert_eq!(b.list()?.iter().filter(|w|w.alive).count(),1);
+    a.close(&info.id)?;
+    assert!(b.list()?.is_empty());
+    Ok(())
+}

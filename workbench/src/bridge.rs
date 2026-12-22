@@ -141,7 +141,7 @@ fn identity(db:&Connection,e:&Entry)->Result<Value>{
     ensure!(key.client.kind()==e.info.kind && !key.id.is_empty(),"Invalid resume identity");
     let host:String=db.query_row("SELECT id FROM bridge_instance",[],|r|r.get(0))?;
     Ok(json!({"kind":e.info.kind,"launch_cwd":e.info.cwd,"conversation_id":key.id,
-        "branch_id":key.id,"session_id":e.info.id,"host_id":host}))
+        "branch_id":key.id,"session_id":e.info.id,"host_id":host,"launch_id":e.launch_id}))
 }
 
 // Chosen by the launching frontend, never by an incoming bridge request.
@@ -163,7 +163,7 @@ pub(super) fn configure_child(cmd:&mut std::process::Command){
     if let Some(path)=LEDGER.get(){cmd.env("MAID_HOST_ROLES_DB",path);}
 }
 
-fn role_path(state:&str)->Result<std::path::PathBuf>{
+pub(super) fn role_path(state:&str)->Result<std::path::PathBuf>{
     if let Some(path)=LEDGER.get(){return Ok(path.clone())}
     let root=Path::new(state).parent().context("Missing workspace")?;
     Ok(root.join("roles.sqlite3"))
