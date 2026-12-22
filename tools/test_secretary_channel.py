@@ -588,9 +588,13 @@ class DraftContract(unittest.TestCase):
                 states = dispatch.sweep_revoked(db, queue=queue)
                 self.assertEqual([states[k] for k in keys], ["unverified", "pending", "cancelled"])
                 self.assertCountEqual(queue.calls, [("1", "w"), ("2", "w")])
+                queue.rows[keys[0]] = dict(key=keys[0], target=current, delivery="0", status="sent")
+                self.assertEqual(dispatch.cancellation_intent(db, keys[0], queue=queue), {"status": "sent"})
             with closing(sc.open_store(path)) as db:
+                queue.rows[keys[0]]["status"] = "queued"
                 queue.rows[keys[1]]["delivery"] = "changed"
                 states = dispatch.sweep_revoked(db, queue=queue)
+                self.assertEqual(states[keys[0]], "unverified")
                 self.assertEqual(states[keys[1]], "unverified")
                 self.assertEqual(len(queue.calls), 2)
                 # Another worker settles the same key while this lookup is in flight.
@@ -654,6 +658,11 @@ class DraftContract(unittest.TestCase):
                 self.assertEqual(dispatch.approve_local(db, *args, now=601, queue=queue)["status"], "unknown")
                 queue.status = dict(key=queue.packet["key"], target=current, delivery="a", status="queued")
                 self.assertEqual(dispatch.reconcile(db, *args, queue=queue)["delivery"], "a")
+                queue.status.update(status="sent")
+                self.assertEqual(dispatch.reconcile(db, *args, queue=queue)["status"], "sent")
+                queue.status.update(status="queued")
+                with self.assertRaises(ValueError):
+                    dispatch.reconcile(db, *args, queue=queue)
                 queue.status.update(delivery="b")
                 with self.assertRaises(ValueError):
                     dispatch.reconcile(db, *args, queue=queue)

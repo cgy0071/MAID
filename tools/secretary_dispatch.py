@@ -10,6 +10,8 @@ def initialize(db):
         confirmation TEXT PRIMARY KEY REFERENCES previews(confirmation),
         dispatch_key TEXT UNIQUE NOT NULL,
         delivery TEXT UNIQUE)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS sent_attempts (
+        delivery TEXT PRIMARY KEY REFERENCES direct_attempts(delivery))""")
     db.execute("""CREATE TABLE IF NOT EXISTS terminal_attempts (
         delivery TEXT PRIMARY KEY REFERENCES direct_attempts(delivery),
         outcome TEXT NOT NULL CHECK(outcome IN ('cancelled','failed','done')))""")
@@ -148,8 +150,7 @@ def reconcile(db, peer, binding, current, confirmation, *, queue):
             result["receipt"] = seq
         # A terminal observation may precede its receipt. Pin the outcome now
         # so a late queued snapshot cannot trigger cancellation after revocation.
-        if status["status"] in ("cancelled", "failed", "done"):
-            _settle(db, identifier, status["status"])
+        _record_progress(db, identifier, status["status"])
         return result
 
 
@@ -162,9 +163,17 @@ def _check_outcome(db, delivery, observed):
         raise ValueError("Conflicting terminal delivery state")
 
 
-def _settle(db, delivery, outcome):
-    db.execute("INSERT INTO terminal_attempts VALUES(?,?) ON CONFLICT(delivery) DO NOTHING",
-               (delivery, outcome))
+def _record_progress(db, delivery, outcome):
+    # Called under the same write lock as the verified key-to-delivery binding.
+    # A late lookup must not make an already submitted task cancellable again.
+    if outcome == "sent":
+        db.execute("INSERT INTO sent_attempts VALUES(?) ON CONFLICT(delivery) DO NOTHING", (delivery,))
+    elif outcome == "queued":
+        if db.execute("SELECT 1 FROM sent_attempts WHERE delivery=?", (delivery,)).fetchone():
+            raise ValueError("Stale queued observation after submission")
+    else:
+        db.execute("INSERT INTO terminal_attempts VALUES(?,?) ON CONFLICT(delivery) DO NOTHING",
+                   (delivery, outcome))
 
 
 def pending_receipts(db, peer, binding, current, *, now=0):
@@ -261,8 +270,7 @@ def cancellation_intent(db, key, *, queue):
             (identifier, key, identifier)).rowcount
         if changed != 1:
             raise ValueError("Delivery changed during lookup")
-        if status["status"] in ("cancelled", "failed", "done"):
-            _settle(db, identifier, status["status"])
+        _record_progress(db, identifier, status["status"])
     if status["status"] != "queued":
         return dict(status=status["status"])
     return dict(status="cancel_requested", task=identifier, window=row[1])
