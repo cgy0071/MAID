@@ -461,6 +461,12 @@ Python 3.12.4，快照 SHA-256 333f6dc7aff4981be0f70e4b332adafb1f5748dfd2374c230
 - rc.20 ZIP SHA-256: b7a3bd4b67757d99cb8edc420190a7ca3214a31fa97d1c037757b20604448da1
 - 0.12.0 ZIP SHA-256: 0868fde794872337d589aa26508b639d0d732f66bc54b7688c0543622ca25e80
 
+## 2026-12-22 · M03 跨项目消息证据边界
+
+12 月 16 日联调记录中的双向 delivered 只证明终端提交。移除旧 live_m03 探针：它用客户端名称填充历史编号、自动确认信任，还会将任何已定义的发送变量（包括 0）视为授权。不得用旧状态或额度重跑。
+
+开发树默认 Rust 315 通过、46 跳过。另串行复测 resumed_codex_project_pair_offline 和 mixed_agy_codex_startup_offline，2/2 通过。前者验证两份真实恢复的 Codex 历史、跨项目普通消息双向投递与撤权、工作流拒投；后者验证 AGY 启动阻塞和反向投递。两者均由测试端调用 bridge。登录后自主互发须另用新隔离身份，由各自子进程发起，分别核对原键、接收记录及回复。
+
 ## Windows 提示音
 
 2026-12-22，设置 MAID_TEST_NEW_EXE 指向 rc.20 解包的 maid.exe，独立 TEMP 下运行 `cargo test --locked --manifest-path workbench/Cargo.toml -- --ignored codex_approval_notification_offline resumed_codex_notifications_offline`。两项并行 2/2 通过（13.53 秒），Rust 默认 299 通过、41 默认跳过。真实 Codex 使用隔离配置、回环模型和测试 MCP，弹出 maid_receipts.reply 审批。120×36 → 84×24 → 160×48 各观察到五次 Approval，共一个审批事件。按 Esc 后连续六次 Idle，无完成事件，本地记录仅一条。未批准调用、未接入生产宿主、未测试扬声器。
