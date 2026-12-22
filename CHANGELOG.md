@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.12.0-rc.31 - Preview candidate
+
+- Clarify Move role choices for keeping or closing the old chat, including the post-transfer confirmation.
+- Forward preview installer options so isolated installs honor -InstallDir, -DataDir and -NoPath.
+
 ## v0.12.0-rc.30 - Preview candidate
 
 - Make offline QQ and Weixin private channels list only explicitly authorized projects.
