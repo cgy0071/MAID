@@ -1,6 +1,6 @@
 [package]
 name = "maid"
-version = "0.12.0-rc.28"
+version = "0.12.0-rc.29"
 edition = "2021"
 publish = false
 

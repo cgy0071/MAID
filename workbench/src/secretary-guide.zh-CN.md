@@ -146,6 +146,12 @@ already_reviewed 表示宿主已撤回尚未开始投递的提醒。notice_alrea
 在 MAID 对话内向 maid bridge 的标准输入发送一行 UTF-8 JSON。用 {"op":"help"} 查看本窗口能力，用 {"op":"role"} 查看当前角色。用户要求设置角色时，用 {"op":"set_role","role":"设计文档负责人"} 初始化本窗口角色。已有角色或发生过交接时，使用 Alt+E 人工编辑。旧宿主若返回 unauthorized，可直接按 Alt+E 保存角色，无需关闭会话。
 
 
+## 秘书配置保存或迁移失败
+
+看到“Secretary started. Settings not saved”时，秘书已启动，请继续使用现有窗口，勿重复创建。检查磁盘空间、写权限和文件占用。原配置仍保留在磁盘上。
+
+用 `maid --diagnose` 和 `maid --recovery` 核对工作区和恢复状态。secretary.json 损坏时，其他固定历史仍可导入。若 upgrade-keep.sqlite3 无法读取，迁移会暂停以保留原窗口身份。不要删除该库或猜测绑定。请由用户在宿主停止后备份工作区，从已核实的备份还原受影响的文件，下次启动宿主后再核对。
+
 ## Windows 提示音
 
 宿主默认在工作转为稳定空闲时播放系统信息音，明确需要审批时播放警告音。依据客户端画面判断，停止工作不代表任务验收成功。多个前端共享提醒。在项目索引旁的 native-workbench-state/host-*/ 下对应宿主目录创建空文件 mute-sounds 即可静音，移除后恢复，无需重启。

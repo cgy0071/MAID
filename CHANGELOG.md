@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.12.0-rc.29 - Preview candidate
+
+- Save Secretary settings by replacing the file after a successful write. A failed save keeps the existing settings and the newly started window.
+- Continue importing pinned histories when Secretary settings cannot be parsed. Defer migration if retained window identities cannot be read.
+
 ## v0.12.0-rc.28 - Preview candidate
 
 - Explicit host upgrades recognize an empty NO_COLOR Codex editor without a divider. The cursor, placeholder, status and footer must match before the upgrade proceeds.

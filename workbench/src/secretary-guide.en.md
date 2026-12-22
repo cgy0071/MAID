@@ -146,6 +146,12 @@ already_reviewed means the host withdrew the reminder before delivery started. W
 Inside the MAID conversation, send one UTF-8 JSON line to maid bridge on stdin. Use {"op":"help"} for capabilities and {"op":"role"} for the current role. When requested, use {"op":"set_role","role":"Documentation lead"} to initialize this window. For an existing role, a previous transfer or an older host returning unauthorized, use Alt+E without closing the chat.
 
 
+## Secretary settings or migration errors
+
+If you see “Secretary started. Settings not saved”, use the existing window. Do not create another. Check free space, write permissions and file locks. The previous settings remain on disk.
+
+Check `maid --diagnose` and `maid --recovery` for the correct workspace. A damaged secretary.json does not block unrelated history pins. If upgrade-keep.sqlite3 is unreadable, migration waits to preserve original window IDs. Never delete it or guess a binding. Ask the owner to back up the workspace and restore the affected file from a verified backup with the host stopped. Recheck after the next host start.
+
 ## Windows sounds
 
 The host plays the system information sound when work settles to idle and the warning sound for an approval prompt. These reflect visible client activity, not verified success. All frontends share alerts. To mute, create an empty mute-sounds file in the matching native-workbench-state/host-* folder beside the project index. Remove it to unmute without restarting.
