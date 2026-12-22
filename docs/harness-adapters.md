@@ -10,6 +10,8 @@ The setup form and the designated secretary's `window_context.secretary_policy.c
 
 ## Adding a client
 
+AGY and Claude Code receive a request to use the native maid_receipts reply tool first. The quoted shell command is only for sessions where the tool is absent. A denial, timeout or uncertain result is not permission to submit a second receipt. This is an instruction to the client, not a guarantee that it loaded the tool.
+
 Set `receipt` on the adapter for ordinary tasks: `CodexTool` and `DshTool` name their MCP tools, `Bash` quotes the executable for Claude and Pi, and the default uses PowerShell. This setting does not grant bridge access. Plain messages, direct Shell input and checked workflow packets bypass this formatter.
 
 Register an `editor` probe before enabling follow-up delivery. Codex and AGY

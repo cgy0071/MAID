@@ -265,7 +265,12 @@ pub fn task_prompt(kind: &str, body: &str, task: &str) -> std::io::Result<String
         Receipt::DshTool => format!("Call the mcp__maid_receipts__reply tool once with task_id {task} and your result as summary."),
         Receipt::Bash | Receipt::PowerShell => {
             let command = receipt_command(receipt, &std::env::current_exe()?, task);
-            format!("When finished, {command} (replace SUMMARY with your result as one quoted argument).")
+            let fallback = format!("{command} (replace SUMMARY with your result as one quoted argument).");
+            if matches!(launch(kind), Launch::ClaudeConfig | Launch::AgyDirectory) {
+                format!("When finished, use the maid_receipts reply tool once with task_id {task} and your result as summary. Never retry via shell after a tool attempt, denial or timeout. Only if the tool is absent, {fallback}")
+            } else {
+                format!("When finished, {fallback}")
+            }
         }
     };
     Ok(format!("{body} [MAID task {task}. {instruction}]"))
@@ -288,6 +293,23 @@ fn receipt_paths_are_quoted_for_the_target_shell() {
     assert!(receipt_command(find("claude").unwrap().receipt, exe, "abc").contains(r"'D:/A B/it'\''s here/maid.exe' reply abc"));
     assert!(receipt_command(find("pi").unwrap().receipt, exe, "abc").contains(r"'D:/A B/it'\''s here/maid.exe' reply abc"));
     assert!(receipt_command(find("agy").unwrap().receipt, exe, "abc").contains(r"& 'D:\A B\it''s here\maid.exe' reply abc"));
+}
+
+#[test]
+fn optional_mcp_receipts_precede_shell_fallback_only_for_configured_clients() {
+    for (kind, shell) in [("agy", "run in PowerShell"), ("claude", "use the bash tool")] {
+        let prompt = task_prompt(kind, "交付", "abc").unwrap();
+        let (native, fallback) = prompt.split_once("Only if the tool is absent").unwrap();
+        assert!(native.contains("maid_receipts reply tool once with task_id abc"));
+        assert!(native.contains("Never retry via shell") && !native.contains(shell));
+        assert!(fallback.contains(shell) && fallback.contains("reply abc"));
+    }
+    for kind in ["pi", "grok", "unknown"] {
+        assert!(!task_prompt(kind, "text", "abc").unwrap().contains("maid_receipts"));
+    }
+    for kind in ["codex", "dsh"] {
+        assert!(!task_prompt(kind, "text", "abc").unwrap().contains("SUMMARY"));
+    }
 }
 
 #[test]
