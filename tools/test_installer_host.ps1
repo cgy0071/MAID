@@ -20,19 +20,31 @@ function Invoke-MaidInstallerCommand($Executable, $Argument) {
     }
 }
 
-foreach ($NoPath in @($true, $false)) {
+function Get-Command($Name, $ErrorAction) {
+    if ($Name -ne 'maid') { throw "Unexpected command: $Name" }
+    if ($resolved) { return @{Source=$resolved;CommandType='Application'} }
+}
+$expectedLauncher = "C:\Owner's tools\bin\maid.cmd"
+foreach ($resolved in @($null, $expectedLauncher, 'E:\Other\maid.cmd')) {
+  foreach ($NoPath in @($true, $false)) {
     foreach ($paused in @($true, $false)) {
         $fixture = "Kept this workspace's previous host."
         if ($paused) { $fixture += ' Upgrade target paused: previous plan' }
-        $output = Prepare-MaidWorkspaceHost "C:\Owner's tools" 3>&1 6>&1 | Out-String
+        $output = Prepare-MaidWorkspaceHost "C:\Owner's tools" $expectedLauncher 3>&1 6>&1 | Out-String
         $switch = $output -match '(?m)--upgrade-host\s*$'
         if ($switch -eq $paused) { throw "Unexpected switch guidance: $output" }
-        if ($paused -and !$output.Contains("Owner''s tools\maid.exe' --upgrade-host --check")) {
-            throw "Missing quoted preflight: $output"
+        $short = $resolved -eq $expectedLauncher -or (!$resolved -and !$NoPath)
+        if ($short) {
+            if (!$output.Contains('maid --upgrade-host --check') -or $output.Contains('maid.exe')) {
+                throw "Unexpected short guidance: $output"
+            }
+        } elseif (!$output.Contains("Owner''s tools\maid.exe' --upgrade-host")) {
+            throw "Missing quoted command: $output"
         }
     }
+  }
 }
-Write-Output 'PASS: installer host guidance (4 cases)'
+Write-Output 'PASS: installer host guidance (12 cases)'
 
 $assetFunction = $tree.Find({
     param($node)

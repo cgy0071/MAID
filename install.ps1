@@ -158,7 +158,7 @@ function Invoke-MaidInstallerCommand([string]$Executable, [string]$Argument) {
     }
 }
 
-function Prepare-MaidWorkspaceHost([string]$Destination) {
+function Prepare-MaidWorkspaceHost([string]$Destination, [string]$LauncherPath) {
     try {
         $candidateExe = Join-Path $Destination 'maid.exe'
         # Reinstalling or rolling back an older release must not probe or
@@ -172,7 +172,9 @@ function Prepare-MaidWorkspaceHost([string]$Destination) {
                 Write-Warning 'Host update pending. Closing the workbench leaves clients running.'
                 # Managed updates skip PATH edits even when this launcher is already first.
                 $launcher = Get-Command maid -ErrorAction SilentlyContinue
-                $useShort = (-not $NoPath) -or ($launcher -and $launcher.Source -ieq (Join-Path $bin 'maid.cmd'))
+                $useShort = if ($launcher) {
+                    $LauncherPath -and $launcher.CommandType -eq 'Application' -and $launcher.Source -ieq $LauncherPath
+                } else { -not $NoPath }
                 if ($check.Output -match 'Upgrade target paused:' -and $help.Output -match '--upgrade-host\b') {
                     Write-Host 'Resolve the previous plan first. Check this installation from PowerShell outside MAID:'
                     if (-not $useShort) { Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --upgrade-host --check') } else { Write-Host '   maid --upgrade-host --check' }
@@ -405,7 +407,7 @@ exit /b 2
                 Write-Warning 'Channel changed. Check the host with maid --diagnose.'
             }
         } else {
-            Prepare-MaidWorkspaceHost $destination
+            Prepare-MaidWorkspaceHost $destination $launcher
         }
         Write-Host "Installed MAID $number. Run maid update to stay on this channel."
         Write-Host 'Switch channels with maid install stable or maid install preview.'
