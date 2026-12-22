@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.12.0-rc.28 - Preview candidate
+
+- Explicit host upgrades recognize an empty NO_COLOR Codex editor without a divider. The cursor, placeholder, status and footer must match before the upgrade proceeds.
+
 ## v0.12.0-rc.27 - Preview candidate
 
 - Show already saved windows separately on upgrade retry and explain changes after preflight.

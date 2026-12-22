@@ -1523,7 +1523,7 @@ wire_api = "responses"
     packaged_upgrade(PackageGate::LaunchReview,None,None)
  }
  #[test]
- #[ignore = "requires installed Codex and two packages; source must support NO_COLOR exit (rc.26+)"]
+ #[ignore = "requires installed Codex and two packages; explicit NO_COLOR host upgrade"]
  fn packaged_plain_upgrade_offline()->Result<()> {
     packaged_upgrade(PackageGate::PlainUpgrade,None,None)
  }
