@@ -1512,7 +1512,12 @@ wire_api = "responses"
  fn packaged_codex_partial_exit_retry()->Result<()> {
     packaged_upgrade(PackageGate::PartialExit,None,None)
  }
- enum PackageGate {Upgrade,Context,Crash,PlainCrash,PartialExit}
+ #[test]
+ #[ignore = "requires Codex and verified source and target packages"]
+ fn packaged_codex_partial_crash()->Result<()> {
+    packaged_upgrade(PackageGate::PartialCrash,None,None)
+ }
+ enum PackageGate {Upgrade,Context,Crash,PlainCrash,PartialExit,PartialCrash}
  fn packaged_upgrade(gate:PackageGate,agy:Option<(std::path::PathBuf,crate::history::Key)>,secretary:Option<std::path::PathBuf>)->Result<()> {
     let probe=matches!(gate,PackageGate::Context);
     let plain=matches!(gate,PackageGate::PlainCrash);
@@ -1670,10 +1675,37 @@ wire_api = "responses"
     }
     ensure!(install("MAID_TEST_NEW_EXE","check")?.args(["--upgrade-host","--check"]).status()?.success(),"Preflight failed");
     verify(&old)?;
-    if matches!(gate,PackageGate::PartialExit) {
+    if matches!(gate,PackageGate::PartialExit|PackageGate::PartialCrash) {
         let checker=Host::negotiated_existing(&state)?;
         crate::switch_host::interrupt_second_exit(&checker,&old)?;
         ensure!(guard.0.try_wait()?.is_none(),"Original host exited during interruption");
+        if matches!(gate,PackageGate::PartialCrash) {
+            let staged=checker.staged_windows()?;
+            ensure!(staged.len()==1,"Expected exactly one confirmed exit");
+            guard.0.kill()?;
+            guard.0.wait()?;
+            drop(checker);
+            drop(old);
+            let db=rusqlite::Connection::open(state.join("window-tasks.sqlite3"))?;
+            db.execute("INSERT INTO tasks(task_id,from_window,to_window,body,auto_return,status)
+                VALUES('interrupted',?1,?2,'offline test',0,'sent')",
+                [&expected[0].0,&expected[1].0])?;
+            next.env_remove("NO_COLOR");
+            let _replacement=ChildGuard(next.arg("--native-host").arg(&state).spawn()?);
+            let host=ready(&state);
+            let rows=host.list()?;
+            ensure!(rows.len()==2 && rows.iter().all(|r|r.alive==(r.id==staged[0])),
+                "Only the confirmed exit should be automatically replayed");
+            host.restore_group(None)?;
+            verify(&host)?;
+            ensure!(db.query_row("SELECT count(*)=1 AND min(status)='failed' AND min(failure_reason)='host_restarted' FROM tasks",
+                [],|r|r.get::<_,bool>(0))?,"Interrupted task replayed or lost");
+            ensure!(db.query_row("SELECT count(*)=0 FROM upgrade_checkpoints",[],|r|r.get::<_,bool>(0))?,
+                "Stale upgrade checkpoints remain after verified recovery");
+            for (window,..) in &expected {host.close(window)?;}
+            host.stop_if_idle()?;
+            return Ok(())
+        }
     }
     if let Some((row,_))=&sec {
         let checker=Host::negotiated_existing(&state)?;

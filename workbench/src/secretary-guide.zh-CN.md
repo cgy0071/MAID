@@ -51,6 +51,8 @@ MAID 启动 Codex、Claude Code、AGY 或 DSH 时自动提供 maid_receipts MCP 
 
 ## 更新后仍显示 Update ready
 
+若显示 Host stopped during launch，说明宿主在启动客户端时中断，无法确认是否已成功打开。先检查原客户端及 `maid --recovery`，确认没有同一对话的活动副本后再单独重试。对于中断的任务，先按原任务键核对结果，不要自动重发。
+
 若部分客户端已退出，重试时 Saved 表示已登记、等待切换后恢复；Ready 表示仍在运行、可退出。只处理 Wait 项。不要为 Saved 窗口另开副本。切换后的恢复总数包括 Saved 和 Ready。
 
 Ready 只表示预检当时可切换。若出现 no longer has an empty prompt 或 prompt changed after preflight，打开所列窗口，等启动问候或任务完成，处理审批并保存草稿。确认空闲后重新执行 `maid --upgrade-host --check`，不要连续强制退出。

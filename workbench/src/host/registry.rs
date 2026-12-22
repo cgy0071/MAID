@@ -55,6 +55,25 @@ pub(super) fn find(db:&Connection,key:&Key)->Result<Option<String>>{
 pub(super) fn checkpoint(db:&Connection,cp:&crate::upgrade::Checkpoint)->Result<()>{
  save(db,&cp.info,Some(&cp.key),true)
 }
+
+// Only the new pipe owner can establish that the previous launch was interrupted.
+// Never requeue an ambiguous launch, or attach its warning to a relinked window.
+pub(super) fn interrupted_launches(db:&Connection)->Result<()> {
+    let tx=db.unchecked_transaction()?;
+    let records=tx.prepare("SELECT id,record FROM upgrade_checkpoints WHERE progress='starting'")?
+        .query_map([],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id,data) in records {
+        let Ok(cp)=serde_json::from_str::<crate::upgrade::Checkpoint>(&data) else {continue};
+        let Ok((info,Some(key)))=read(&tx,&id) else {continue};
+        if cp.validate_identity(&id).is_err() || info.cwd!=cp.info.cwd || info.secretary!=cp.info.secretary
+            || key.client!=cp.key.client || key.id!=cp.key.id || key.log!=cp.key.log {continue}
+        failure(&tx,&id,&anyhow!("Host stopped during launch. Check the original client before retrying."))?;
+        crate::upgrade::fail(&tx,&id)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
 pub(super) fn migrate(db:&Connection,state:&Path)->Result<()>{
  import_kept(db,state)?;
  let sec=state.join("secretary.json");
@@ -269,6 +288,36 @@ fn disk_full_preserves_previous_row()->Result<()>{
  std::fs::remove_file(file)?;
  Ok(())
 }
+#[test]
+fn interrupted_launch_requires_review_without_replay()->Result<()>{
+    let db=Connection::open_in_memory()?;
+    start_task_ledger(&db)?;
+    crate::upgrade::init(&db)?;
+    let cp=crate::upgrade::Checkpoint{info:sample(),key:Key{client:crate::history::Client::Codex,
+        id:"10000000-0000-4000-8000-000000000001".into(),log:None},rows:24,cols:80,color:None};
+    let id=&cp.info.id;
+    let target="host-1-0123456789abcdef";
+    checkpoint(&db,&cp)?;
+    crate::upgrade::stage(&db,target,std::slice::from_ref(&cp))?;
+    crate::upgrade::begin(&db,id)?;
+    let mut changed=cp.info.clone();
+    changed.secretary=!changed.secretary;
+    save(&db,&changed,Some(&cp.key),true)?;
+    interrupted_launches(&db)?;
+    assert!(!rows(&db)?[0].activity.contains("Recovery failed"));
+    checkpoint(&db,&cp)?;
+    for _ in 0..2 {
+        interrupted_launches(&db)?;
+        assert!(crate::upgrade::pending(&db,target)?.is_empty());
+        assert!(previously_running(&db,id)?);
+        assert_eq!(read(&db,id)?.1.unwrap().id,cp.key.id);
+        assert!(rows(&db)?[0].activity.contains("Recovery failed"));
+    }
+    crate::upgrade::archive_resolved(&db,id,&cp)?;
+    assert!(!crate::upgrade::needs_review(&db,target)?);
+    Ok(())
+}
+
 #[test]
 fn all_eleven_failures_remain_retryable_without_starting_unbound_secretary()->Result<()>{
  let db=Connection::open_in_memory()?;

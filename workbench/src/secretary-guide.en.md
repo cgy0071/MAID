@@ -51,6 +51,8 @@ The client has ended. Its last screen can remain visible. Select the next window
 
 ## Update ready still appears after an upgrade
 
+Host stopped during launch means the host could not confirm whether the client opened. Check the original client and `maid --recovery` before retrying that window individually. Verify interrupted work by its original task key before considering any resend.
+
 On retry, Saved means the client has exited and is registered for recovery after the switch. Ready means it is still running and can exit. Resolve Wait items only. Do not open duplicates of Saved windows. The planned total includes both Saved and Ready.
 
 Ready applies only at preflight. For “no longer has an empty prompt” or “prompt changed after preflight”, open the named window. Wait for the startup greeting or work to finish, handle approvals and save drafts. When idle, repeat `maid --upgrade-host --check` instead of forcing an exit.

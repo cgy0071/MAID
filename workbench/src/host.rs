@@ -1966,6 +1966,7 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  registry::backup_before_import(&db,state).context("Cannot back up workspace before registry migration")?;
  start_task_ledger(&db)?;
  crate::upgrade::init(&db)?;
+ registry::interrupted_launches(&db)?;
  let mut hub=Hub{db:Some(db),state:state.to_string_lossy().into_owned(),..Default::default()};
  hub.restore_upgrade(|cp| {
     let cwd = Path::new(&cp.info.cwd);
