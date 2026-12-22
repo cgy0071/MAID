@@ -999,6 +999,35 @@ chat.deliver(db, sys.argv[3], submit, now=1)
                 self.assertFalse(read(601))
             self.assertEqual(db.execute("SELECT count(*) FROM direct_attempts").fetchone(), (0,))
 
+    def test_delayed_confirmation_reports_expiry_after_restart(self):
+        from secretary_demo import event
+        drafts.initialize(self.db)
+        dispatch.initialize(self.db)
+        current = ("p", "w1", "draw", "instance")
+        for platform in ("qq", "weixin"):
+            chat = self.adapter(platform)
+            target = drafts.allow_local(self.db, chat.binding, *current)
+            args = dict(target=target, current=current)
+            item = chat.preview(self.db, event(platform, 1, "draft\nfigure.svg\nDraw"), now=1, **args)
+            command = "confirm " + item["preview"]
+            confirmed = chat.preview(self.db, event(platform, 2, command), now=2, **args)
+            request, = chat.pending_previews(self.db, current=current, now=3)
+            self.assertEqual(chat.deliver(self.db, request, lambda _: "not_submitted",
+                                          now=599, current=current), "not_submitted")
+            with closing(sc.open_store(self.path)) as db:
+                restored = WorkChat(chat.peer, chat.binding)
+                restored.preview(db, event(platform, 3, command), now=601, **args)
+                self.assertFalse(dispatch.pending_local(db, chat.peer, chat.binding, current, now=601))
+                sent = []
+                restored.deliver(db, request, lambda payload: sent.append(payload) or "accepted",
+                                 now=601, current=current)
+                self.assertIn("expired", str(sent))
+                self.assertNotIn(confirmed["confirmation"], str(sent))
+                self.assertFalse(restored.pending_previews(db, current=current, now=602))
+                with self.assertRaisesRegex(ValueError, "Expired"):
+                    dispatch.approve_local(db, chat.peer, chat.binding, current, confirmed["confirmation"],
+                                           now=601, queue=None)
+
     def test_local_approval_during_confirmation_send_blocks_stale_retry(self):
         from secretary_demo import event
         drafts.initialize(self.db)

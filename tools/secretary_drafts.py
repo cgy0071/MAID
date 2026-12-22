@@ -172,8 +172,8 @@ def claim(db, peer, binding, request, current, now, context_request):
             return None
         if not context_ready(db, peer, binding, context_request):
             return None
-        kind, preview, body, output, confirmation = db.execute("""
-            SELECT e.kind,p.id,p.body,p.output,p.confirmation FROM inbox i
+        kind, preview, body, output, confirmation, expires = db.execute("""
+            SELECT e.kind,p.id,p.body,p.output,p.confirmation,p.expires FROM inbox i
             JOIN preview_events e USING(binding,event) JOIN previews p ON p.id=e.preview
             WHERE i.request=?""", (request,)).fetchone()
         project, window, role, _ = current
@@ -181,6 +181,8 @@ def claim(db, peer, binding, request, current, now, context_request):
         if kind == "draft":
             text = (f"Draft only: {header}\nOutput: {output}\nTask:\n{body}\n"
                     f"To confirm this draft only: confirm {preview}")
+        elif now >= expires:
+            text = f"{header}\nDraft {preview} expired. No task dispatched. Submit a new draft."
         else:
             text = f"{header}\nDraft {preview} confirmed: {confirmation}\nNo task dispatched."
         reply, attempt = db.execute("""UPDATE replies SET state='sending',attempt=attempt+1
