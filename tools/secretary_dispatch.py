@@ -2,7 +2,7 @@
 import sqlite3
 from uuid import uuid4
 
-from secretary_channel import authorize, check_peer, context_ready
+from secretary_channel import authorize, check_peer, context_ready, ensure_submission_history
 
 
 def initialize(db):
@@ -10,8 +10,7 @@ def initialize(db):
         confirmation TEXT PRIMARY KEY REFERENCES previews(confirmation),
         dispatch_key TEXT UNIQUE NOT NULL,
         delivery TEXT UNIQUE)""")
-    db.execute("""CREATE TABLE IF NOT EXISTS sent_attempts (
-        delivery TEXT PRIMARY KEY REFERENCES direct_attempts(delivery))""")
+    ensure_submission_history(db)
     db.execute("""CREATE TABLE IF NOT EXISTS terminal_attempts (
         delivery TEXT PRIMARY KEY REFERENCES direct_attempts(delivery),
         outcome TEXT NOT NULL CHECK(outcome IN ('cancelled','failed','done')))""")

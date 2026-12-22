@@ -654,12 +654,16 @@ class DraftContract(unittest.TestCase):
                                            args[-1], now=2, queue=queue)
                 with self.assertRaises(TimeoutError):
                     dispatch.approve_local(db, *args, now=2, queue=queue)
+                # Simulate the previous ledger format after an unacknowledged enqueue.
+                db.execute("DROP TABLE sent_attempts")
             with closing(sc.open_store(path)) as db:
                 self.assertEqual(dispatch.approve_local(db, *args, now=601, queue=queue)["status"], "unknown")
                 queue.status = dict(key=queue.packet["key"], target=current, delivery="a", status="queued")
                 self.assertEqual(dispatch.reconcile(db, *args, queue=queue)["delivery"], "a")
                 queue.status.update(status="sent")
                 self.assertEqual(dispatch.reconcile(db, *args, queue=queue)["status"], "sent")
+            with closing(sc.open_store(path)) as db:
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
                 queue.status.update(status="queued")
                 with self.assertRaises(ValueError):
                     dispatch.reconcile(db, *args, queue=queue)

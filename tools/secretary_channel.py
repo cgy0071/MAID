@@ -19,6 +19,11 @@ class Peer:
     private: bool
 
 
+def ensure_submission_history(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS sent_attempts (
+        delivery TEXT PRIMARY KEY REFERENCES direct_attempts(delivery))""")
+
+
 def open_store(path):
     db = sqlite3.connect(path, isolation_level="IMMEDIATE")
     db.execute("PRAGMA foreign_keys=ON")
@@ -71,6 +76,10 @@ def open_store(path):
                 db.execute("INSERT INTO query_permissions_next SELECT binding,project,action FROM query_permissions")
                 db.execute("DROP TABLE query_permissions")
                 db.execute("ALTER TABLE query_permissions_next RENAME TO query_permissions")
+    # Existing dispatch workers can reopen a ledger without running setup again.
+    # Do not enable dispatch on a query-only store or infer past submissions.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='direct_attempts'").fetchone():
+        ensure_submission_history(db)
     return db
 
 
