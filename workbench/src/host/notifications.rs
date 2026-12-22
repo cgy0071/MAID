@@ -37,8 +37,9 @@ impl Watch {
                 if self.stable >= 20 { self.working = false; }
             }
             "Working" => {
-                self.working = true;
+                // A dismissed approval can briefly expose the previous busy frame.
                 if self.stable >= 2 { self.approved_alert = false; }
+                self.working = !self.approved_alert;
             }
             "Approval" => {
                 self.working = false;

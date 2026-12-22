@@ -90,6 +90,13 @@
             [Cue::Approval, Cue::Approval]);
     }
     #[test]
+    fn approval_redraw_does_not_signal_completion() {
+        assert_eq!(run(&["Approval","Approval","Working","Idle","Idle","Idle","Idle"]),
+            [Cue::Approval]);
+        assert_eq!(run(&["Approval","Approval","Working","Working","Idle","Idle","Idle","Idle"]),
+            [Cue::Approval, Cue::Finished]);
+    }
+    #[test]
     fn blockers_are_not_approvals_or_completion() {
         for label in ["Error","Needs input","Occupied","Shell","Exited"] {
             assert!(run(&["Working",label,label,"Idle","Idle","Idle","Idle"]).is_empty());
