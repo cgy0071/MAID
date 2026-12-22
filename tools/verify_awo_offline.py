@@ -38,6 +38,18 @@ def snapshot(source, target):
     print("AWO snapshot SHA256:", digest.hexdigest(), flush=True)
 
 
+def contract_env(parent, target, runtime):
+    # A verifier launched from a managed window must not inherit that window's
+    # production identity, provider settings, or active plan/state overrides.
+    excluded = ("MAID_", "AWO_", "CODEX_", "OPENAI_", "ANTHROPIC_", "GEMINI_", "AGY_")
+    env = {k: v for k, v in parent.items() if not k.upper().startswith(excluded)
+           and k.upper() not in {"PYTHONPATH", "PYTHONHOME"}}
+    env.update(AWO_ROOT=str(target), AWO_PYTHON=sys.executable,
+               AWO_TEST_PLAN=str(target / PLANS[1]), TMP=runtime, TEMP=runtime,
+               TMPDIR=runtime, MAID_NO_UPDATE_CHECK="1", PYTHONNOUSERSITE="1")
+    return env
+
+
 def main():
     # Redirected Windows consoles may use GBK. Keep the actual cargo failure
     # visible even when a terminal fixture contains unrepresentable glyphs.
@@ -51,8 +63,7 @@ def main():
         # ConPTY children may still be releasing their profiles after cargo exits.
         runtime = tempfile.mkdtemp(prefix="maid-contracts-")
         print("Isolated test state:", runtime, flush=True)
-        env = dict(os.environ, AWO_ROOT=str(target), AWO_PYTHON=sys.executable,
-                   AWO_TEST_PLAN=str(target / PLANS[1]), TMP=runtime, TEMP=runtime, TMPDIR=runtime)
+        env = contract_env(os.environ, target, runtime)
         prefix = "host::bridge::tests::awo_"
         command = ["cargo", "test", "--locked", "--manifest-path", "workbench/Cargo.toml",
                    prefix, "--", "--ignored"]
