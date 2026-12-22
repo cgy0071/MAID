@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.12.0-rc.27 - Preview candidate
+
+- Show already saved windows separately on upgrade retry and explain changes after preflight.
+- Require explicit Restart for uncertain launches after a host interruption. Bulk recovery, Lazy navigation and Enter leave them pending review.
+
 ## v0.12.0-rc.26 - Preview candidate
 
 - Recognize idle Codex editors without a divider in NO_COLOR mode during host upgrades. Check the cursor, editor, native status and footer before automatic exit.
