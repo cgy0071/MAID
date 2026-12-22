@@ -1504,6 +1504,30 @@ chat.deliver(db, sys.argv[3], submit, now=1)
                 sc.receive(self.db, peer, event, self.snapshot)
             self.assertTrue(sc.receive(self.db, peer, dict(event, text=allowed), self.snapshot))
 
+    def test_exact_multiword_project_queries(self):
+        for platform in ("qq", "weixin"):
+            peer = replace(self.peer, channel=platform, chat="owner")
+            for bad in (" AI", "AI ", "AI\t组", "AI\n组", "AI\u200b组"):
+                with self.assertRaises(ValueError):
+                    sc.bind(self.db, peer, {bad: ["w1"]})
+            binding = sc.bind(self.db, peer, {"AI": ["w2"], "AI 组": ["w1"]})
+            chat = WorkChat(peer, binding)
+            text = "status AI 组"
+            raw = (dict(scope="c2c", senderId="owner", peerId="owner", messageId=1, text=text)
+                   if platform == "qq" else
+                   dict(message_type=1, from_user_id="owner", message_id=1, context_token="local",
+                        item_list=[dict(type=1, text_item=dict(text=text))]))
+            request = chat.ingest(self.db, raw, self.snapshot)
+            self.assertEqual(chat.pending(self.db, 0), [request])
+            sent = []
+            chat.deliver(self.db, request, lambda msg: sent.append(msg) or "accepted", now=1)
+            body = (sent[0]["text"] if platform == "qq" else
+                    sent[0]["msg"]["item_list"][0]["text_item"]["text"])
+            self.assertEqual(body, "AI 组: live=1/1 queued=1 sent=2 approval=1")
+            with self.assertRaises(PermissionError):
+                sc.receive(self.db, peer, dict(self.event, channel=platform, bindingId=binding,
+                           chatId="owner", text="status AI  组"), self.snapshot)
+
     def test_account_and_project_boundaries(self):
         for change in [dict(private=False), dict(sender="guest"), dict(account="fun"),
                        dict(chat="other"), dict(channel="weixin")]:

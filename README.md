@@ -159,6 +159,8 @@ To decline one draft, use `:reject qq <ID> <reason>` or substitute weixin. The r
 
 After rebinding a private chat, send a new message. The offline ledger rejects events already recorded for that work account and peer under a previous binding, even after restart. Other accounts can use the same event number independently.
 
+For custom offline bindings, use the exact registered project ID, including internal spaces. For example, `status Design Team` queries only `Design Team`, never `Design`. Do not add quotes or leading/trailing spaces.
+
 For a returned task, the local report links the next verified round by window and delivery ID. The original verdict stays visible. If the link is missing or ambiguous, the report keeps the follow-up open. Private replies contain counts only for review queries.
 
 Single-platform examples:

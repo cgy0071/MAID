@@ -107,6 +107,11 @@ def file_metadata(root, name):
     return name, info.st_size, datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(timespec="seconds")
 
 
+def valid_project_id(value):
+    """Preserve internal spaces exactly; reject invisible or multiline labels."""
+    return type(value) is str and value.isprintable() and bool(value) and value == value.strip()
+
+
 def bind(db, peer, projects, *, catalogs=None, queries=None):
     """Local owner operation. Changing the project allowlist requires a new binding."""
     check_peer(peer)
@@ -125,7 +130,7 @@ def bind(db, peer, projects, *, catalogs=None, queries=None):
                    (binding, peer.channel, peer.account, peer.sender, peer.chat))
         db.executemany("INSERT INTO file_catalog VALUES(?,?,?,?,?)", entries)
         for project, windows in projects.items():
-            if not isinstance(windows, (list, tuple)) or not windows or not project:
+            if not isinstance(windows, (list, tuple)) or not windows or not valid_project_id(project):
                 raise ValueError("Expected explicit project and window IDs")
             db.executemany("INSERT INTO grants VALUES(?,?,?)",
                            [(binding, project, window) for window in windows])
@@ -271,7 +276,7 @@ def receive_event(db, peer, event, snapshot):
     if (channel, chat) != (peer.channel, peer.chat):
         raise PermissionError("Channel mismatch")
     command, _, project = text.partition(" ")
-    if command not in ("status", "tasks", "files", "alerts", "reviews") or not project or any(c.isspace() for c in project):
+    if command not in ("status", "tasks", "files", "alerts", "reviews") or not valid_project_id(project):
         raise ValueError("Expected status, tasks, alerts, reviews or files followed by PROJECT_ID")
     key = channel, binding, chat, event_id
     with db:
