@@ -2348,8 +2348,27 @@ fn registry_after_forced_host_exit_two_frontends()->Result<()>{
     assert_eq!(rows.len(),1);
     assert!(!rows[0].alive);
     assert_eq!(rows[0].id,info.id);
-    a.restart_client(&info.id)?;
-    assert!(b.restart_client(&info.id).is_err());
+    // Release both independent pipe clients together, not after the first RPC returns.
+    let gate=std::sync::Barrier::new(2);
+    let (a,b,left,right)=thread::scope(|scope|{
+        let start=&gate;
+        let id=&info.id;
+        let peer=scope.spawn(move ||{
+            start.wait();
+            let result=b.restart_client(id);
+            (b,result)
+        });
+        gate.wait();
+        let left=a.restart_client(id);
+        let (b,right)=peer.join().unwrap();
+        (a,b,left,right)
+    });
+    let rejected=match (left,right){
+        (Ok(()),Err(e))|(Err(e),Ok(()))=>e,
+        results=>bail!("Expected exactly one restart: {results:?}"),
+    };
+    ensure!(rejected.to_string().contains("Exit the client first"),"Unexpected rejection: {rejected}");
+    ensure!(crate::ledger::snapshot(&roles,&info.id)?==fields,"Roles changed during restart");
     assert_eq!(b.list()?.iter().filter(|w|w.alive).count(),1);
     a.close(&info.id)?;
     assert!(b.list()?.is_empty());
