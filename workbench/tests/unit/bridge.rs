@@ -1401,12 +1401,15 @@ env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
                 VALUES(?1,?2,?3,'private',0,?1,'done')",
                 params![mode,a["session_id"].as_str().unwrap(),b["session_id"].as_str().unwrap()])?;
         }
+        h.op(2,json!({"op":"acquire","id":b["session_id"]}))?;
+        let task=h.op(1,json!({"op":"dispatch","mode":"task","from":a["session_id"],
+            "to":b["session_id"],"body":"Private workbench task"}))?;
         let snapshot=call(&mut h,&a,json!({"op":"workspace_status","progress":true}))?;
         let mut child=Command::new(std::env::var("MAID_TEST_PYTHON")?)
             .args(["-I","-B","-X","utf8","../tools/test_secretary_channel.py"])
             .stdin(Stdio::piped()).spawn()?;
         child.stdin.take().unwrap().write_all(&serde_json::to_vec(&json!({
-            "window":b["session_id"],"snapshot":snapshot
+            "window":b["session_id"],"snapshot":snapshot,"task":task
         }))?)?;
         ensure!(child.wait()?.success(),"Channel status contract failed");
         Ok(())

@@ -1338,6 +1338,18 @@ chat.deliver(db, sys.argv[3], submit, now=1)
             with self.assertRaises(ValueError):
                 sc.recent_tasks("p", [row])
 
+    def test_workbench_task_counts_without_certifying_review(self):
+        task = dict(mode="task", status="done", id="direct")
+        row = dict(secretary=False, role="draw", progress=dict(window="w", recent_incoming=[
+            task, task.copy(), dict(mode="task", status="sent", id="other"),
+            dict(mode="notice", status="done"), dict(mode="message", status="queued")]))
+        reviews = {("w", "direct"): {"review": "accepted"}}
+        report = progress_report(dict(windows=[row], reviews=reviews))
+        self.assertEqual([(r["status"], r["review"]) for r in report],
+                         [("replied", "unknown"), ("sent", "unknown")])
+        self.assertIn("queued=0 sent=1 replied=1", sc.recent_tasks("p", [row]))
+        self.assertIn("pending_review=0 repair=0 accepted=0 unknown=0", sc.recent_reviews("p", [row], reviews))
+
     def test_task_counts_filter_messages_and_freeze_on_replay(self):
         self.event["text"] = "tasks p"
         with self.assertRaises(ValueError):
@@ -1593,6 +1605,9 @@ chat.deliver(open_store(sys.argv[2]), sys.argv[4], lambda payload: os._exit(42),
 
 if __name__ == "__main__":
     sample = json.load(sys.stdin)
+    local = progress_report(sample["snapshot"])
+    assert [(r["delivery"], r["status"]) for r in local] == [(sample["task"], "queued"), ("awo", "replied")]
+    assert local[0]["next_step"] == "check_blocker"
     with closing(sc.open_store(":memory:")) as db:
         for channel in ("qq", "weixin"):
             peer = sc.Peer(channel, "work", "owner", "owner", True)
@@ -1608,7 +1623,7 @@ if __name__ == "__main__":
             sent = []
             chat.deliver(db, request, lambda p: sent.append(p) or "accepted", now=0)
             text = sent[0]["text"] if channel == "qq" else sent[0]["msg"]["item_list"][0]["text_item"]["text"]
-            assert text == "p: live=1/1 queued=0 sent=0 unknown=1", text
+            assert text == "p: live=1/1 queued=1 sent=0 unknown=1", text
             if channel == "qq":
                 raw.update(messageId="2", text="tasks p")
             else:
@@ -1618,7 +1633,7 @@ if __name__ == "__main__":
             sent.clear()
             chat.deliver(db, request, lambda p: sent.append(p) or "accepted", now=1)
             text = sent[0]["text"] if channel == "qq" else sent[0]["msg"]["item_list"][0]["text_item"]["text"]
-            assert text == "p: tasks in last 5 incoming/window: queued=0 sent=0 replied=1 failed=0 cancelled=0 other=0 review=unknown"
+            assert text == "p: tasks in last 5 incoming/window: queued=1 sent=0 replied=1 failed=0 cancelled=0 other=0 review=unknown"
             if channel == "qq":
                 raw.update(messageId="3", text="alerts p")
             else:

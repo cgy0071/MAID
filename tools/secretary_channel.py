@@ -179,7 +179,7 @@ def _task_records(rows):
         for item in recent:
             if not isinstance(item, dict):
                 raise ValueError("Invalid host record")
-            if item.get("mode") in ("legacy", "awo"):
+            if item.get("mode") in ("legacy", "task", "awo"):
                 status = item.get("status")
                 task_id = item.get("id")
                 if not isinstance(task_id, str) or not task_id.strip():
