@@ -1244,10 +1244,10 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
         f.render_widget(Paragraph::new(msg).style(themed(a.color,Color::Yellow)),foot);
     }
     else if full && workspace::native_drag(a) && notice.is_none(){
-        let label=a.window().and_then(|i|crate::host::native_selector(&a.wins[i].kind)).unwrap_or("Select");
+        let label=a.window().and_then(|i|crate::adapters::pointer(&a.wins[i].kind).selector).unwrap_or("Select");
         footer(f,foot,&[("Ctrl+]","Read only"),("Drag",label),("Alt+Drag","MAID copy")],a.color);
     }
-    else if full && a.typing && notice.is_none() && a.window().is_some_and(|i|matches!(a.wins[i].kind.as_str(),"agy"|"claude"|"codex")){
+    else if full && a.typing && notice.is_none() && a.window().is_some_and(|i|crate::adapters::pointer(&a.wins[i].kind).copy_hint){
         footer(f,foot,&[("Ctrl+]","Read only"),("Drag","Select"),("Ctrl+C","Copy selection")],a.color);
     }
     else if full { conversation_footer(f,foot,a.typing,writable,notice,a.color); }
@@ -1268,7 +1268,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     (inner,shown)
 }
 fn client_history(w:&Win)->bool{
-    w.kind=="codex" && w.alive && w.external.is_none() && w.mouse_mode
+    crate::adapters::pointer(&w.kind).history && w.alive && w.external.is_none() && w.mouse_mode
         && w.displayed_scroll==0 && !w.output_unavailable
         && w.screen.as_ref().is_some_and(|p|p.screen().size()==w.size)
 }

@@ -252,14 +252,6 @@ fn snapshot_at(parser:&mut vt100::Parser, requested:usize, generation:u64)->Snap
     snapshot
 }
 
-// Mouse reporting alone does not imply clipboard support.
-pub fn native_selector(kind:&str)->Option<&'static str>{
-    match kind {
-        "codex"=>Some("Codex select"),
-        "claude"=>Some("Claude select"),
-        _=>None,
-    }
-}
 pub fn drag_capable(screen:&vt100::Screen)->bool{
     matches!(screen.mouse_protocol_mode(),vt100::MouseProtocolMode::ButtonMotion|vt100::MouseProtocolMode::AnyMotion)
         && screen.mouse_protocol_encoding()==vt100::MouseProtocolEncoding::Sgr
@@ -1387,7 +1379,7 @@ impl Hub{
  let s=snapshot_at(&mut p,v["scroll"].as_u64().unwrap_or(0).min(4000) as usize,e.session.generation.load(Ordering::Relaxed));Ok(json!(s))}
  "pointer"=>{
     ensure!(e.writer==Some(conn),"Read only");
-    ensure!(native_selector(&e.info.kind).is_some() && e.session.alive() && !e.session.submitting(),"Client unavailable");
+    ensure!(crate::adapters::pointer(&e.info.kind).selector.is_some() && e.session.alive() && !e.session.submitting(),"Client unavailable");
     let size=serde_json::from_value(v["size"].clone())?;
     let pos=serde_json::from_value(v["pos"].clone())?;
     let parser=e.session.parser.lock().map_err(|_|anyhow!(TERMINAL_UNAVAILABLE))?;

@@ -324,7 +324,39 @@ fn task_instructions_follow_registered_receipt_protocol() {
     }
 }
 
+// Mouse reporting alone does not establish clipboard or history support.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Pointer {
+    pub selector: Option<&'static str>,
+    pub copy_hint: bool,
+    pub click: bool,
+    pub history: bool,
+}
+
+impl Pointer {
+    const LOCAL: Self = Self { selector: None, copy_hint: true, click: false, history: false };
+    const CLAUDE: Self = Self { selector: Some("Claude select"), ..Self::LOCAL };
+    const CODEX: Self = Self { selector: Some("Codex select"), click: true, history: true, ..Self::LOCAL };
+}
+
+pub fn pointer(kind: &str) -> Pointer {
+    find(kind).and_then(|a| a.pointer).unwrap_or_default()
+}
+
+#[test]
+fn pointer_forwarding_requires_explicit_support() {
+    for kind in ["shell", "pi", "grok", "unknown", "recovery-codex"] {
+        assert_eq!(pointer(kind), Pointer::default());
+    }
+    assert!(pointer("agy").copy_hint && pointer("agy").selector.is_none());
+    let claude = pointer("claude");
+    assert!(claude.selector.is_some() && !claude.history && !claude.click);
+    let codex = pointer("codex");
+    assert!(codex.selector.is_some() && codex.history && codex.click);
+}
+
 pub struct Adapter {
+    pointer: Option<Pointer>,
     receipt: Receipt,
     bridge: Option<BridgeAccess>,
     secretary: Option<Secretary>,
@@ -345,9 +377,10 @@ pub struct Adapter {
 }
 
 macro_rules! adapters {
-    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, receipt=$receipt:ident)? $(, bridge=$bridge:expr)? $(, secretary=$secretary:expr)? $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
+    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, pointer=$pointer:expr)? $(, receipt=$receipt:ident)? $(, bridge=$bridge:expr)? $(, secretary=$secretary:expr)? $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
         pub const CLIENTS: &[&str] = &[$($kind),+];
         const ALL: &[Adapter] = &[$(Adapter {
+            pointer: adapters!(@probe $($pointer)?),
             receipt: adapters!(@receipt $($receipt)?),
             bridge: adapters!(@probe $($bridge)?),
             secretary: adapters!(@probe $($secretary)?),
@@ -374,9 +407,9 @@ macro_rules! adapters {
 
 adapters! {
     ("shell", None, None, cfg!(windows), None, editor=DispatchEditor::Shell),
-    ("codex", None, Some(Resume::Id("resume")), true, Managed, receipt=CodexTool, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--sandbox", "read-only"], prompt_flag: None }, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle), editor=DispatchEditor::Rows(codex::ready), automatic=true),
-    ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, receipt=Bash, bridge=BridgeAccess::Messages, secretary=Secretary { limits: &["--permission-mode", "plan"], prompt_flag: None }, launch=ClaudeConfig, blocker=claude::blocker),
-    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--mode", "plan"], prompt_flag: Some("--prompt-interactive") }, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=('>',agy::idle), windows_input=agy::windows_input, prompt_limit=usize::MAX, editor=DispatchEditor::Rows(agy::ready), automatic=true),
+    ("codex", None, Some(Resume::Id("resume")), true, Managed, pointer=Pointer::CODEX, receipt=CodexTool, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--sandbox", "read-only"], prompt_flag: None }, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle), editor=DispatchEditor::Rows(codex::ready), automatic=true),
+    ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, pointer=Pointer::CLAUDE, receipt=Bash, bridge=BridgeAccess::Messages, secretary=Secretary { limits: &["--permission-mode", "plan"], prompt_flag: None }, launch=ClaudeConfig, blocker=claude::blocker),
+    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, pointer=Pointer::LOCAL, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--mode", "plan"], prompt_flag: Some("--prompt-interactive") }, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=('>',agy::idle), windows_input=agy::windows_input, prompt_limit=usize::MAX, editor=DispatchEditor::Rows(agy::ready), automatic=true),
     ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, receipt=DshTool, launch=DshPatch, blocker=dsh::blocker, editor=DispatchEditor::Text(dsh::dsh_editor_visible)),
     ("grok", None, Some(Resume::Id("--resume")), false, Managed, exit=exit::GROK, blocker=grok::blocker, activity=grok::activity),
     ("opencode", None, None, false, None, secretary=Secretary { limits: &[], prompt_flag: Some("--prompt") }),

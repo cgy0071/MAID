@@ -192,7 +192,7 @@ pub(super) fn native_drag(a:&App)->bool{
     a.typing && matches!(a.page,Page::Conversation) && !a.viewport.is_empty()
         && a.at_live_edge() && a.layout.find.is_none()
         && a.window().and_then(|i|a.wins.get(i)).is_some_and(|w|{
-            crate::host::native_selector(&w.kind).is_some() && w.external.is_none() && w.alive && !w.output_unavailable &&
+            crate::adapters::pointer(&w.kind).selector.is_some() && w.external.is_none() && w.alive && !w.output_unavailable &&
             w.displayed_scroll==0 && w.mouse_mode && w.screen.as_ref().is_some_and(|p|{
                 p.screen().size()==(a.viewport.height,a.viewport.width) && crate::host::drag_capable(p.screen())
             })
@@ -307,7 +307,7 @@ pub(super) fn select_text(a:&mut App,input:&Event)->bool {
                             if let Err(e)=a.enable_typing(i){a.note=format!("Read only. {e}");}
                         }
                         let w=&a.wins[i];
-                        if a.typing && w.kind=="codex" && w.mouse_mode && w.alive && !w.output_unavailable
+                        if a.typing && crate::adapters::pointer(&w.kind).click && w.mouse_mode && w.alive && !w.output_unavailable
                             && w.external.is_none() && a.at_live_edge() && w.displayed_scroll==0
                             && w.screen.as_ref().is_some_and(|p|p.screen().size()==(r.height,r.width)) {
                             let (x,y)=(m.column-r.x+1,m.row-r.y+1);
