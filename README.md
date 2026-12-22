@@ -153,6 +153,8 @@ If dragging is unavailable, press `Y` in a read-only chat. Use the arrow keys an
 
 After confirming, type `:pending qq` or `:pending weixin` in the local console. Check the work account, sender, destination, task, output and seconds remaining before copying the displayed simulation command. The list excludes expired drafts, changed target instances and previously approved attempts, even when the queue acknowledgement is missing.
 
+To decline one draft, use `:reject qq <ID> <reason>` or substitute weixin. The reason stays in the local ledger. Replaying the confirmation cannot reverse rejection. Submit a new draft to reconsider. The demo deletes its temporary ledger on exit.
+
 After rebinding a private chat, send a new message. The offline ledger rejects events already recorded for that work account and peer under a previous binding, even after restart. Other accounts can use the same event number independently.
 
 For a returned task, the local report links the next verified round by window and delivery ID. The original verdict stays visible. If the link is missing or ambiguous, the report keeps the follow-up open. Private replies contain counts only for review queries.

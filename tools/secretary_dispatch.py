@@ -16,6 +16,9 @@ def initialize(db):
     db.execute("""CREATE TABLE IF NOT EXISTS receipt_events (
         delivery TEXT PRIMARY KEY REFERENCES direct_attempts(delivery),
         seq INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS local_rejections (
+        confirmation TEXT PRIMARY KEY REFERENCES previews(confirmation),
+        reason TEXT NOT NULL, rejected_at INTEGER NOT NULL)""")
 
 
 def _verified(db, peer, binding, current, confirmation):
@@ -48,10 +51,39 @@ def pending_local(db, peer, binding, current, *, now):
           AND (t.project,t.window,t.role,t.generation)=(?,?,?,?)
           AND p.confirmation IS NOT NULL AND p.expires>?
           AND NOT EXISTS (SELECT 1 FROM direct_attempts a WHERE a.confirmation=p.confirmation)
+          AND NOT EXISTS (SELECT 1 FROM local_rejections x WHERE x.confirmation=p.confirmation)
         ORDER BY p.expires,p.rowid""",
         (binding, peer.channel, peer.account, peer.sender, peer.chat, *current, now))
     return [dict(confirmation=cid, body=body, output=output, expires=expires)
             for cid, body, output, expires in rows]
+
+
+def reject_local(db, peer, binding, current, confirmation, *, now, reason):
+    """Owner-only local rejection. It permanently prevents dispatch for this confirmation."""
+    check_peer(peer)
+    if type(now) is not int or now < 0:
+        raise ValueError("Invalid local clock")
+    reason = reason.strip()
+    if not reason or len(reason) > 500:
+        raise ValueError("Provide a short rejection reason")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        _, _, expires, key, _ = _verified(db, peer, binding, current, confirmation)
+        if key:
+            raise ValueError("Task was already approved")
+        if now >= expires:
+            raise ValueError("Expired draft")
+        if db.execute("SELECT 1 FROM local_rejections WHERE confirmation=?", (confirmation,)).fetchone():
+            raise ValueError("Already rejected")
+        db.execute("INSERT INTO local_rejections VALUES(?,?,?)",
+                   (confirmation, reason, now))
+        db.execute("""UPDATE replies SET state='superseded'
+                      WHERE state='pending' AND request IN (
+                        SELECT i.request FROM inbox i JOIN preview_events e USING(binding,event)
+                        JOIN previews p ON p.id=e.preview
+                        WHERE i.binding=? AND e.kind='confirm' AND p.confirmation=?)""",
+                   (binding, confirmation))
+    return {"confirmation": confirmation, "status": "rejected", "reason": reason}
 
 
 def approve_local(db, peer, binding, current, confirmation, *, now, queue):
@@ -63,6 +95,8 @@ def approve_local(db, peer, binding, current, confirmation, *, now, queue):
         body, output, expires, key, _ = _verified(db, peer, binding, current, confirmation)
         fresh = key is None
         if fresh:
+            if db.execute("SELECT 1 FROM local_rejections WHERE confirmation=?", (confirmation,)).fetchone():
+                raise ValueError("Draft rejected locally")
             if now >= expires:
                 raise ValueError("Expired draft")
             key = uuid4().hex

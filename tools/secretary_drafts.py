@@ -139,10 +139,11 @@ def _pending(db, peer, binding, now, *, current=None, request=None):
     # Preview-only stores have no dispatch schema. When enabled, check the
     # committed approval again at claim time: an in-flight confirmation may
     # have returned to pending after approve_local superseded queued replies.
-    approvals = ("SELECT confirmation FROM direct_attempts"
-                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                               "AND name='direct_attempts'").fetchone()
-                 else "SELECT NULL AS confirmation WHERE 0")
+    decisions = ["SELECT confirmation FROM " + table
+                 for table in ("direct_attempts", "local_rejections")
+                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                               (table,)).fetchone()]
+    approvals = " UNION ALL ".join(decisions) or "SELECT NULL AS confirmation WHERE 0"
     return db.execute(f"""
         WITH approvals AS ({approvals})
         SELECT i.request,t.project,t.window,t.role,t.generation

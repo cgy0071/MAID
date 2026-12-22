@@ -851,6 +851,32 @@ chat.deliver(db, sys.argv[3], submit, now=1)
                 replay = WorkChat(peer, binding).preview(db, raw, target=target, current=current, now=13)
                 self.assertEqual(first["confirmation"], replay["confirmation"])
 
+    def test_local_rejection_survives_reopen_and_blocks_approval(self):
+        drafts.initialize(self.db)
+        dispatch.initialize(self.db)
+        current = ("p", "w1", "Writer", "instance")
+        for chat in (self.adapter("qq"), self.adapter("weixin")):
+            target = drafts.allow_local(self.db, chat.binding, *current)
+            draft = drafts.record(self.db, chat.peer, target, "draft",
+                                  current=current, now=1, body="do not send", output="bad.md")
+            def confirm(db):
+                return drafts.record(db, chat.peer, target, "confirm", current=current,
+                                     now=2, confirm=draft["preview"])["confirmation"]
+            cid = confirm(self.db)
+            args = (chat.peer, chat.binding, current, cid)
+            dispatch.reject_local(self.db, *args, now=3, reason="Needs review")
+            with closing(sc.open_store(self.path)) as db:
+                self.assertEqual(confirm(db), cid)
+                self.assertFalse(dispatch.pending_local(db, *args[:3], now=4))
+                self.assertFalse(chat.pending_previews(db, current=current, now=4))
+                with self.assertRaisesRegex(ValueError, "rejected"):
+                    dispatch.approve_local(db, *args, now=4, queue=object())
+                with self.assertRaisesRegex(ValueError, "rejected"):
+                    dispatch.reject_local(db, *args, now=4, reason="again")
+        self.assertEqual(self.db.execute("SELECT reason FROM local_rejections").fetchall(),
+                         [("Needs review",)] * 2)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM direct_attempts").fetchone(), (0,))
+
     def test_pending_local_only_shows_current_unapproved_confirmations(self):
         drafts.initialize(self.db)
         dispatch.initialize(self.db)
@@ -910,6 +936,9 @@ chat.deliver(db, sys.argv[3], submit, now=1)
                                  "not_submitted")
                 self.assertEqual(len(packets), 1)
                 with closing(sc.open_store(self.path)) as reopened:
+                    with self.assertRaisesRegex(ValueError, "already approved"):
+                        dispatch.reject_local(reopened, chat.peer, chat.binding, current, cid,
+                                              now=9, reason="too late")
                     self.assertFalse(dispatch.pending_local(reopened, chat.peer, chat.binding,
                                                             current, now=9))
                     restored = WorkChat(chat.peer, chat.binding)

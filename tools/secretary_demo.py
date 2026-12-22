@@ -86,6 +86,21 @@ def session(db, root, platform, commands):
                       f"{project} / {role} [{window}] | {item['expires'] - now}s left")
                 print(f"Output: {item['output']!r}\nTask: {item['body']!r}")
                 print(f":simulate {local.peer.channel} {item['confirmation']}")
+                print(f":reject {local.peer.channel} {item['confirmation']} <reason>")
+            continue
+        if command.split()[0] == ":reject":
+            parts = command.split(maxsplit=3)
+            if len(parts) != 4 or parts[1] not in chats:
+                print("Usage: :reject <qq|weixin> <confirmation ID> <reason>")
+                continue
+            _, name, confirmation, reason = parts
+            local, _ = chats[name]
+            try:
+                dispatch.reject_local(db, local.peer, local.binding, identity,
+                                      confirmation, now=int(time.time()), reason=reason)
+                print(f"[{name} local] Draft rejected. No task dispatched.")
+            except (ValueError, PermissionError) as exc:
+                print(f"Rejected: {exc}")
             continue
         if command.split()[0] == ":simulate":
             parts = command.split()
