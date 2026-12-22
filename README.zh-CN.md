@@ -149,6 +149,8 @@ flowchart LR
 
 **本地进度清单（仅源码版）**：将已授权的 `workspace_status`（`progress=true`）返回值以 UTF-8 JSON 传给 `python -X utf8 tools/secretary_progress.py` 的标准输入。清单列出每个非秘书窗口最近五条入站记录中的任务、角色、投递编号、阻塞原因与下一步。已回复不等于已验收。普通 JSON 的审核状态始终为待核对，只有本地控制器能关联已核实的 AWO 证据。详细清单仅供本地查看。
 
+追加 `--handoff` 可按窗口查看交接清单，包含离线窗口。当前任务和交接备注与近期投递记录分开显示。`no_recent_task_evidence` 表示最近五条入站记录中没有任务，不能据此判断更早的工作已完成。交接内容仅供本地查看，不转发到私聊。
+
 **离线体验秘书私聊（仅源码版）**：在仓库根目录用 Python 3.10+ 运行 `python -X utf8 tools/secretary_demo.py qq`，将 `qq` 换成 `weixin` 即可模拟微信。换成 `both` 时，两个独立工作账号共用临时账本。模拟私聊消息时先写平台名。例如先输入 `qq draft q.md 撰写报告`，再输入 `weixin confirm`，微信无法确认 QQ 草稿。输入 `qq confirm` 可在本地确认。
 
 私聊确认后，在本机控制台输入 `:pending qq` 或 `:pending weixin`，核对工作账号、发送人、目标角色与窗口、正文、输出文件及剩余秒数，再复制对应的模拟命令。过期、目标实例已变化或本机已批准的草稿不会列出，即使队列尚未返回应答。

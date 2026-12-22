@@ -19,10 +19,36 @@ import secretary_drafts as drafts
 import secretary_dispatch as dispatch
 from secretary_worker import WorkEndpoint, receive_and_reply, reply_pending, serve, tick
 from secretary_review import review_snapshot, review_summary
-from secretary_progress import progress_report
+from secretary_progress import handoff_report, progress_report
 
 
 class ReviewContract(unittest.TestCase):
+    def test_local_handoff_separates_notes_from_delivery_evidence(self):
+        script = Path(__file__).with_name("secretary_progress.py")
+        first = dict(secretary=False, folder="same", role="draw", activity="Idle", alive=True,
+                     progress=dict(window="first", recent_incoming=[dict(mode="awo", id="one", status="done")],
+                                   task="画图", handoff="自述已验收"))
+        second = dict(secretary=False, folder="same", name="second client", alive=False,
+                      progress=dict(window="second", recent_incoming=[dict(mode="message", status="done")],
+                                    handoff="请核对原图", message_blocker="offline"))
+        snapshot = dict(windows=[first, second, dict(secretary=True)], reviews={"one": {"review": "accepted"}})
+        def invoke(*args):
+            return subprocess.run([sys.executable, "-B", "-X", "utf8", str(script), *args],
+                                  input=json.dumps(snapshot), encoding="utf-8", capture_output=True,
+                                  timeout=10, check=True).stdout
+        self.assertNotIn("notes", json.loads(invoke())[0])
+        text = invoke("--handoff")
+        self.assertIn("请核对原图", text)
+        a, b = json.loads(text)
+        self.assertEqual(a["notes"]["task"], "画图")
+        self.assertEqual(a["recent_tasks"][0]["review"], "unknown")
+        self.assertEqual(b["owner"], "second client")
+        self.assertEqual(b["message_blocker"], "offline")
+        self.assertEqual(b["evidence"], "no_recent_task_evidence")
+        self.assertEqual(b["recent_tasks"], [])
+        with self.assertRaises(ValueError):
+            handoff_report(dict(windows=[first, first]))
+
     def test_local_progress_keeps_delivery_and_review_distinct(self):
         incoming = [dict(id="one", mode="awo", status="done", review="accepted"),
                     dict(id="two", mode="legacy", status="sent"),
@@ -1605,6 +1631,9 @@ chat.deliver(open_store(sys.argv[2]), sys.argv[4], lambda payload: os._exit(42),
 
 if __name__ == "__main__":
     sample = json.load(sys.stdin)
+    handoff, = handoff_report(sample["snapshot"])
+    assert handoff["notes"] == {"task": "核对图注", "handoff": "仅本地交接"}
+    assert handoff["input_held"] and handoff["window"] == sample["window"]
     local = progress_report(sample["snapshot"])
     assert [(r["delivery"], r["status"]) for r in local] == [(sample["task"], "queued"), ("awo", "replied")]
     assert local[0]["next_step"] == "check_blocker"

@@ -1389,6 +1389,8 @@ env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
     fn secretary_channel_snapshot_contract()->Result<()>{
         use std::{io::Write, process::{Command,Stdio}};
         let (mut h,a,b)=fixture("secretary-channel")?;
+        crate::ledger::edit_fields(&role_path(&h.state)?,field(&b,"session_id")?,
+            &["draw".into(),String::new(),String::new()],&["draw".into(),"核对图注".into(),"仅本地交接".into()])?;
         h.entries.get_mut(a["session_id"].as_str().unwrap()).unwrap().info.secretary=true;
         for (text,ticks) in [("Working (esc to interrupt)",2),("› Ask Codex to do anything",4),("",1)] {
             let s=&h.entries[field(&b,"session_id")?].session;
