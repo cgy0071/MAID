@@ -1572,13 +1572,21 @@ wire_api = "responses"
             "cwd":dir,"rows":36,"cols":120,"color":true}))?)?;
         ensure!(row.secretary && row.alive,"Secretary not created");
         let until=Instant::now()+Duration::from_secs(75);
+        // Startup can briefly show an empty editor before the secretary brief runs.
+        let mut candidate=None;
         let native=loop {
             let live=old.list()?.into_iter().find(|r|r.id==row.id && r.alive).context("Secretary exited")?;
-            if live.activity=="Idle" {
-                if let Some(id)=old.upgrade_identities()?.and_then(|mut ids|ids.remove(&row.id)){
-                    if !id.is_empty(){break id}
-                }
-            }
+            let shot=settled_frame(&old,&row.id)?;
+            let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
+            p.process(&shot.data);
+            let id=old.upgrade_identities()?.and_then(|mut ids|ids.remove(&row.id));
+            if let Some(id)=id.filter(|id|!id.is_empty() && live.activity=="Idle"
+                && empty_dispatch_prompt("agy",p.screen()) && !client_blocks_submission("agy",p.screen())) {
+                let (seen,generation,since)=candidate.get_or_insert((id.clone(),shot.generation,Instant::now()));
+                if *seen!=id || *generation!=shot.generation {
+                    candidate=Some((id,shot.generation,Instant::now()));
+                }else if since.elapsed()>=Duration::from_secs(3){break id}
+            }else{candidate=None;}
             ensure!(Instant::now()<until,"Secretary unbound or not idle: {}",live.activity);
             thread::sleep(Duration::from_millis(500));
         };

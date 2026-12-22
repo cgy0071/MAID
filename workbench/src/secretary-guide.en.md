@@ -51,6 +51,8 @@ The client has ended. Its last screen can remain visible. Select the next window
 
 ## Update ready still appears after an upgrade
 
+Ready applies only at preflight. For “no longer has an empty prompt” or “prompt changed after preflight”, open the named window. Wait for the startup greeting or work to finish, handle approvals and save drafts. When idle, repeat `maid --upgrade-host --check` instead of forcing an exit.
+
 In NO_COLOR mode, Codex may omit the line above its empty editor. An older host can keep waiting for exit even after a new frontend is installed. Identify the window with `maid --upgrade-host --check`. Once native history is bound and no tasks or drafts remain, use `/exit` inside that Codex client and repeat the check from an external terminal. Avoid Close chat and forced termination.
 
 If a new Codex window has no verified conversation, save your draft and check History. MAID checks the writer process and project before binding a saved chat. If identification fails, exit the client normally and select the saved chat in Resume. Do not delete lock files. A failed checksum download can be retried by running `maid update` again.

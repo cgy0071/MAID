@@ -155,7 +155,8 @@ fn stable(host:&Host, w:&Info, generation:u64) -> Result<()> {
     let mut previous=generation;
     for attempt in 0..=3 {
         let shot=host.snapshot(&w.id,0)?;
-        ensure!(empty(&w.kind,&shot),"{} no longer has an empty prompt",w.name);
+        ensure!(empty(&w.kind,&shot),
+            "{}: prompt changed after preflight. Check for work, approvals or a draft. When idle, run maid --upgrade-host --check again.",w.name);
         if shot.generation==previous {return Ok(())}
         previous=shot.generation;
         if attempt<3 { sleep(Duration::from_millis(400)); }
