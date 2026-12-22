@@ -1,5 +1,9 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 工作台普通任务漏计
+
+开发树 21f3c1f、稳定树 cadb0b0。Rust 测试宿主持有目标输入权，通过 dispatch 创建 task；修复前秘书本地进度缺少该排队项。修复后本地进度与 QQ、微信离线任务查询均为一条排队、一条已回复，提醒不计入。普通任务按投递编号去重，已回复不计作 AWO 验收。两树分别使用 D:/anaconda/python.exe 3.12.4 和隔离 Python 3.10.11 各通过秘书 48 项，Rust 快照及私聊队列联测各通过 2 项。变更限源码工具和测试，未改变 Windows ZIP。
+
 ## 2026-12-22 换代后新控制方隔离预检
 
 在 pending_review_restart 的进程测试后，新建模拟 PaperLead 与 draw，使用原 MAID 任务和角色账本、全新窗口及对话编号、独立项目和新 AWO 状态目录。真实 AWO init-isolated 生成不同的两份角色绑定，check-models 按严格规则核对模拟画面并返回 dispatched=false。新控制方查询旧键无结果、事件为空；新绑定前后均拒绝推进旧计划。旧授权文件、原图与修正版不变。测试仅验证重新建立独立绑定，不支持自动接管旧任务。真实登录客户端未参与新绑定。D:/anaconda/python.exe 3.12.4，AWO 快照 333f6dc7aff4981be0f70e4b332adafb1f5748dfd2374c2301c5bbbdabe8b6c3，离线 12/12（42.05 秒）。
