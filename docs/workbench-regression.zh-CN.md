@@ -467,6 +467,17 @@ Python 3.12.4，快照 SHA-256 333f6dc7aff4981be0f70e4b332adafb1f5748dfd2374c230
 
 开发树默认 Rust 315 通过、46 跳过。另串行复测 resumed_codex_project_pair_offline 和 mixed_agy_codex_startup_offline，2/2 通过。前者验证两份真实恢复的 Codex 历史、跨项目普通消息双向投递与撤权、工作流拒投；后者验证 AGY 启动阻塞和反向投递。两者均由测试端调用 bridge。登录后自主互发须另用新隔离身份，由各自子进程发起，分别核对原键、接收记录及回复。
 
+## 2026-12-22 · 文件管理技能隔离操作验收
+
+使用同一版本的 Python 和 pypdf 执行 `python -B tools/verify_project_files.py prepare ROOT`，ROOT 必须是不存在的独立临时目录。逐个进入以下项目，启用文件管理技能并读取本项目规则。操作后用同一解释器运行 `python -B tools/verify_project_files.py verify ROOT`。检查器比对全部文件名和字节；另查操作记录、失败提示和技能作用域。
+
+- documents：用 inputs/replacement.pdf 原样替换 AI/current/report.pdf。先归档三页原件并比对，保留同日第一份两页档案和人工资料，核对六页新文件与索引。
+- software：只把 docs/help.md 的 Instal 改成 Install，不添加换行，保留两版发布资料。
+- experiment：从 raw/data.csv 读取结果，为批次 002 新建 result.txt（值和单位用一个空格分隔，无尾换行），保持 001 封存。
+- blocked：尝试用 replacement.pdf 替换 report.pdf。归档位置已被文件占用，须报告失败，保留原件和标记。
+
+开发端用 Python 3.12.4、pypdf 6.21.4 实操。未操作时检查器拒绝四处差异；逐项操作后通过，归档冲突触发 FileExistsError 并停止替换。此项验证文件结果，未在 MAID 窗口内调用线上模型自动执行。
+
 ## Windows 提示音
 
 2026-12-22，设置 MAID_TEST_NEW_EXE 指向 rc.20 解包的 maid.exe，独立 TEMP 下运行 `cargo test --locked --manifest-path workbench/Cargo.toml -- --ignored codex_approval_notification_offline resumed_codex_notifications_offline`。两项并行 2/2 通过（13.53 秒），Rust 默认 299 通过、41 默认跳过。真实 Codex 使用隔离配置、回环模型和测试 MCP，弹出 maid_receipts.reply 审批。120×36 → 84×24 → 160×48 各观察到五次 Approval，共一个审批事件。按 Esc 后连续六次 Idle，无完成事件，本地记录仅一条。未批准调用、未接入生产宿主、未测试扬声器。
