@@ -17,7 +17,9 @@ class QQ:
     def parse(peer, raw):
         if (raw.get("scope") != "c2c" or raw.get("senderId") != peer.sender
                 or raw.get("peerId") != peer.chat or peer.chat != peer.sender
-                or raw.get("groupId") or raw.get("forward") or raw.get("quote")):
+                or raw.get("groupId") not in (None, "")
+                or raw.get("forward") is not None and raw["forward"] is not False
+                or raw.get("quote") is not None):
             raise PermissionError("Expected bound QQ peer")
         message, text = event_id(raw.get("messageId")), raw.get("text")
         return message, text, None
@@ -34,7 +36,7 @@ class Weixin:
     @staticmethod
     def parse(peer, raw):
         if (type(raw.get("message_type")) is not int or raw["message_type"] != 1
-                or raw.get("group_id") or raw.get("from_user_id") != peer.sender
+                or raw.get("group_id") not in (None, "") or raw.get("from_user_id") != peer.sender
                 or peer.chat != peer.sender
                 or raw.get("to_user_id", peer.account) != peer.account):
             raise PermissionError("Expected bound Weixin peer")
@@ -43,7 +45,7 @@ class Weixin:
             raise ValueError("Expected one plain text item")
         item = items[0]
         if (type(item.get("type")) is not int or item["type"] != 1
-                or item.get("ref_msg") or not isinstance(item.get("text_item"), dict)):
+                or item.get("ref_msg") is not None or not isinstance(item.get("text_item"), dict)):
             raise ValueError("Expected direct text")
         context = raw.get("context_token")
         if not isinstance(context, str) or not context.strip():

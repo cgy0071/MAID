@@ -888,6 +888,14 @@ chat.deliver(db, sys.argv[3], submit, now=1)
                     chat.preview(self.db, raw(1, task), **args)
                 with self.assertRaises(PermissionError):
                     chat.preview(self.db, raw(2, task) | dict(group_id="g", groupId="g"), **args)
+                quoted = raw(2, task)
+                if channel == "qq":
+                    quoted["quote"] = {}
+                else:
+                    quoted["item_list"][0]["ref_msg"] = {}
+                with self.assertRaises((PermissionError, ValueError)):
+                    chat.preview(self.db, quoted, **args)
+                self.assertEqual(chat.pending_previews(self.db, current=current, now=10), [])
                 preview = chat.preview(self.db, raw(2, task), **args)
                 self.assertEqual(preview["body"], "标注 10 ms\n保持颜色")
                 self.assertEqual(preview["role"], "draw")
@@ -1264,7 +1272,8 @@ chat.deliver(db, sys.argv[3], submit, now=1)
         chat = self.adapter("qq")
         raw = dict(scope="c2c", senderId="owner", peerId="owner", messageId="001", text="status p")
         for bad in [dict(scope="group"), dict(senderId="stranger"), dict(peerId="other"),
-                    dict(quote="status p"), dict(messageId=1.0)]:
+                    dict(quote="status p"), dict(quote={}), dict(forward=[]),
+                    dict(groupId=0), dict(messageId=1.0)]:
             with self.assertRaises((PermissionError, ValueError)):
                 chat.ingest(self.db, raw | bad, self.snapshot)
         request = chat.ingest(self.db, raw, self.snapshot)
@@ -1283,6 +1292,7 @@ chat.deliver(db, sys.argv[3], submit, now=1)
         raw = dict(message_type=1, from_user_id="owner", message_id=9999999999999999999,
                    context_token="mock-context", item_list=[dict(type=1, text_item=dict(text="status p"))])
         for bad in [dict(group_id="group"), dict(to_user_id="fun"), dict(message_type=True),
+                    dict(group_id=False), dict(item_list=[raw["item_list"][0] | {"ref_msg": {}}]),
                     dict(context_token=""), dict(item_list=raw["item_list"] * 2)]:
             with self.assertRaises((PermissionError, ValueError)):
                 chat.ingest(self.db, raw | bad, self.snapshot)
