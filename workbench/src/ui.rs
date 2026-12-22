@@ -1512,7 +1512,7 @@ fn sidebar_click(a:&mut App,hit:&(Rect,Vec<Option<Node>>),x:u16,y:u16)->Result<(
 fn confirm_old_chat(a:&mut App,i:usize)->bool{
     if !std::mem::take(&mut a.close_source){return false}
     let source=&a.wins[i];
-    a.page=Page::ConfirmX(format!("Role moved. Close the old chat {}? This ends its process and removes its entry. Cancel keeps it open.",a.caption(source)),false,ConfirmTarget::Conversation(source.id.clone()));
+    a.page=Page::ConfirmX(format!("Role moved. Close the old chat {}? This stops that client and removes its MAID entry. Cancel keeps the old chat and its history.",a.caption(source)),false,ConfirmTarget::Conversation(source.id.clone()));
     true
 }
 

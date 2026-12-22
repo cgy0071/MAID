@@ -140,10 +140,10 @@ pub(super) fn render(f:&mut Frame,a:&mut App,r:Rect)->bool{
                 let summary=wrap(v,area.width.saturating_sub(16).max(1));
                 b.row(Line::from(vec![Span::styled(format!("{k}: "),b.muted()),Span::raw(format!("{}{}",summary[0],if summary.len()>1{"…"}else{""}))]),false,Style::default(),None);
             }
-            b.label("Old chat after move  (C to switch)");
-            b.chips(&[(if a.close_source{"[ ] Keep open"}else{"[x] Keep open"},Click::AfterMove(false),!a.close_source),
-                (if a.close_source{"[x] Close..."}else{"[ ] Close..."},Click::AfterMove(true),a.close_source)]);
-            if a.close_source{b.label("Confirm separately after the move.")}
+            b.label("After moving the role:");
+            b.chips(&[(if a.close_source{"[ ] Keep old chat open"}else{"[x] Keep old chat open"},Click::AfterMove(false),!a.close_source),
+                (if a.close_source{"[x] Close old chat"}else{"[ ] Close old chat"},Click::AfterMove(true),a.close_source)]);
+            b.label(if a.close_source{"The old chat will ask for a second confirmation after transfer."}else{"The old chat stays open and keeps its history."});
             b.gap();
             if let Page::Transfer(j)=&a.page{
                 let targets=a.window().map(|i|a.targets(i)).unwrap_or_default();
