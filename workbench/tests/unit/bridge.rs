@@ -104,7 +104,7 @@
         run_awo_contract(true,Some("--recovery"))
     }
     #[test]
-    #[ignore = "requires offline AWO scheduler; reopen ledger with a pending repair review"]
+    #[ignore = "requires offline AWO scheduler and installed Codex on Windows; restart during review"]
     fn awo_pending_review_restart_contract() -> Result<()> {
         run_awo_contract(true,Some("--pending-review-restart"))
     }
@@ -296,7 +296,7 @@
         } else {(lead,draw)};
         let mut deliveries=Vec::<(String,Value)>::new();
         let root = Path::new(lead["launch_cwd"].as_str().unwrap());
-        let ledger=root.join("host.sqlite3");
+        let ledger=Path::new(&h.state).join("window-tasks.sqlite3");
         let saved_reports=|db:&Connection|->Result<Vec<(i64,String,String)>>{
             let mut stmt=db.prepare("SELECT seq,delivery,report FROM bridge_reports ORDER BY seq")?;
             let rows=stmt.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
@@ -345,6 +345,10 @@
                 let old=identity(h.db()?,&h.entries[lead_id])?;
                 let before=saved_reports(h.db()?)?;
                 drop(h.db.take());
+                #[cfg(windows)]
+                if pending_review {
+                    super::super::tests::verify_review_process_restart(Path::new(&h.state),&h.entries[lead_id].token)?;
+                }
                 h.db=Some(reopen()?);
                 assert_ne!(old["host_id"],identity(h.db()?,&h.entries[lead_id])?["host_id"]);
                 h.pump()?;

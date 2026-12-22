@@ -1630,6 +1630,60 @@ wire_api = "responses"
         log:Some(Path::new("2026/12/10").join(log)) };
     Ok(key)
  }
+ #[cfg(windows)]
+ pub(super) fn verify_review_process_restart(state:&Path, old_token:&str)->Result<()> {
+    let (home,project,key)=upgrade_history(&state.join("isolated-client"),true,false)?;
+    let mut previous=None::<String>;
+    for round in 0..2 {
+        let mut server=ChildGuard(std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact","host::tests::serve_fixture","--nocapture"])
+            .env("MAID_TEST_PIPE_STATE",state).env("CODEX_HOME",&home)
+            .env("CODEX_CI","1").env("MAID_FIXTURE_API_KEY","test-fixture")
+            .env_remove("OPENAI_API_KEY").env_remove("MAID_REPLY_TOKEN").spawn()?);
+        let host=ready(state);
+        assert!(host.list()?.is_empty());
+        let tasks=host.tasks()?;
+        assert_eq!(tasks.len(),4);
+        assert_eq!(tasks.iter().filter(|t|t["mode"]=="awo" && t["status"]=="done").count(),2);
+        assert_eq!(tasks.iter().filter(|t|t["mode"]=="notice" && t["status"]=="failed"
+            && t["failure_reason"]=="host_restarted" && t["submitting"]==false).count(),1);
+        let row=host.resume(&project,&key,36,160)?;
+        let deadline=Instant::now()+Duration::from_secs(18);
+        loop {
+            let shot=settled_frame(&host,&row.id)?;
+            let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
+            p.process(&shot.data);
+            if p.screen().contents().contains("Synthetic history marker") && empty_dispatch_prompt("codex",p.screen()){break}
+            ensure!(Instant::now()<deadline,"Codex did not resume after host start {round}");
+            thread::sleep(Duration::from_millis(100));
+        }
+        let denied=host.rpc(json!({"op":"bridge","token":old_token,"request":{"op":"window_context"}})).unwrap_err();
+        ensure!(denied.to_string().contains("Expired window credential"),"Unexpected controller rejection: {denied}");
+        if let Some(id)=previous {
+            assert_ne!(row.id,id);
+            assert!(host.receive(&id,1,5).is_err());
+        }
+        assert_eq!(host.list()?[0].receive_left,0);
+        host.receive(&row.id,1,5)?;
+        assert_eq!(host.list()?[0].receive_left,1);
+        assert_eq!(host.tasks()?,tasks);
+        previous=Some(row.id.clone());
+        if round==0 {
+            server.0.kill()?;
+        } else {
+            host.stop_receiving(&row.id)?;
+            host.close(&row.id)?;
+            host.stop_if_idle()?;
+        }
+        let until=Instant::now()+Duration::from_secs(8);
+        while server.0.try_wait()?.is_none() {
+            ensure!(Instant::now()<until,"Fixture host did not exit");
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+    Ok(())
+ }
+
  fn run_upgrade_fixture(automatic:bool,real:bool,fresh:bool,interrupt:bool)->Result<()> {
     let base=std::env::temp_dir().join(format!("maid-exit-resume-{}-{:?}", crate::test_run_id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
