@@ -66,10 +66,16 @@ fn editor(kind: &str, shot: &Snapshot) -> bool {
     let lines: Vec<_> = screen.rows(0, shot.cols).collect();
     let i = usize::from(row);
     let rule = |line: &str| line.trim().chars().count() >= 8 && line.trim().chars().all(|c| c == '─');
-    if !rule(&lines[i-1]) || lines.iter().rev().take(12).any(|v| {
+    if lines.iter().rev().take(12).any(|v| {
         let v=v.to_ascii_lowercase();
         v.contains("esc to interrupt") || v.contains("working (") || v.contains("again to exit")
     }) { return false }
+    if !rule(&lines[i-1]) {
+        // NO_COLOR replaces the divider with whitespace. Require the full
+        // checkpoint signature and the same live cursor in both views.
+        return kind=="codex" && screen.cursor_position()==(row,2)
+            && crate::host::codex_checkpoint_prompt(screen,true)
+    }
     if kind=="codex" {
         return lines[i].trim() == "\u{203a} Ask Codex to do anything"
     }

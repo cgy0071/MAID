@@ -1522,11 +1522,16 @@ wire_api = "responses"
  fn packaged_codex_partial_launch_review()->Result<()> {
     packaged_upgrade(PackageGate::LaunchReview,None,None)
  }
- enum PackageGate {Upgrade,Context,Crash,PlainCrash,PartialExit,PartialCrash,LaunchReview}
+ #[test]
+ #[ignore = "requires installed Codex and two packages; source must support NO_COLOR exit (rc.26+)"]
+ fn packaged_plain_upgrade_offline()->Result<()> {
+    packaged_upgrade(PackageGate::PlainUpgrade,None,None)
+ }
+ enum PackageGate {Upgrade,PlainUpgrade,Context,Crash,PlainCrash,PartialExit,PartialCrash,LaunchReview}
  fn packaged_upgrade(gate:PackageGate,agy:Option<(std::path::PathBuf,crate::history::Key)>,secretary:Option<std::path::PathBuf>)->Result<()> {
     let probe=matches!(gate,PackageGate::Context);
-    let plain=matches!(gate,PackageGate::PlainCrash);
-    let crash=plain || matches!(gate,PackageGate::Crash);
+    let plain=matches!(gate,PackageGate::PlainCrash|PackageGate::PlainUpgrade);
+    let crash=matches!(gate,PackageGate::PlainCrash|PackageGate::Crash);
     let base=std::env::temp_dir().join(format!("maid-gate-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
     std::fs::create_dir(&base)?;
     let (home,project,key)=upgrade_history(&base,true,false)?;
@@ -1562,7 +1567,7 @@ wire_api = "responses"
     let mut next=install("MAID_TEST_NEW_EXE","new")?;
     let mut source=install(if crash{"MAID_TEST_NEW_EXE"}else{"MAID_TEST_OLD_EXE"},"old")?;
     // Group restore inherits host color settings; match the initial resume.
-    if plain {source.env("NO_COLOR","1");} else if crash {source.env_remove("NO_COLOR");}
+    if plain {source.env("NO_COLOR","1");next.env("NO_COLOR","1");} else if crash {source.env_remove("NO_COLOR");}
     let mut guard=ChildGuard(source.arg("--native-host").arg(&state).spawn()?);
     let old=ready(&state);
     if crash {ensure!(old.version==env!("CARGO_PKG_VERSION"),"Unexpected package version");}

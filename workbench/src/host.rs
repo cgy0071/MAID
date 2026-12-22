@@ -150,7 +150,7 @@ impl UpgradeQuit {
 // A screen observation is only a second guard. The adapter is restricted to
 // a native Codex child with an exact resume ID and no input or dispatch since
 // spawn. An old empty prompt in the transcript is not enough.
-fn codex_checkpoint_prompt(screen: &vt100::Screen, plain: bool) -> bool {
+pub(crate) fn codex_checkpoint_prompt(screen: &vt100::Screen, plain: bool) -> bool {
     let (_, cols) = screen.size();
     let (row, col) = screen.cursor_position();
     if screen.hide_cursor() || col > 3 || !empty_dispatch_prompt("codex", screen) {
@@ -357,7 +357,11 @@ fn plain_checkpoint_requires_live_editor_and_footer() {
         let mut p=vt100::Parser::new(8,80,0);
         p.process(frame.as_bytes());
         p.process(extra.as_bytes());
-        codex_checkpoint_prompt(p.screen(),plain)
+        let ready=codex_checkpoint_prompt(p.screen(),plain);
+        if plain {
+            assert_eq!(crate::adapters::exit::empty("codex",&snapshot_at(&mut p,0,1)),ready,"{extra:?}");
+        }
+        ready
     };
     assert!(check("",true));
     assert!(!check("",false));
