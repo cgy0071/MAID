@@ -538,14 +538,14 @@ impl Drop for Session {
 }
 
 #[cfg(windows)]
-mod job {
+pub(crate) mod job {
     use anyhow::{ensure, Context, Result};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use winapi::um::{jobapi2::{AssignProcessToJobObject, CreateJobObjectW, QueryInformationJobObject, SetInformationJobObject},
         winnt::{JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}};
 
-    pub(super) struct Job(OwnedHandle);
+    pub(crate) struct Job(OwnedHandle);
     impl Job {
         pub(super) fn contains(&self, pid:u32)->bool {
             use winapi::um::{jobapi::IsProcessInJob,processthreadsapi::OpenProcess,winnt::PROCESS_QUERY_LIMITED_INFORMATION};
@@ -566,6 +566,14 @@ mod job {
             }
         }
         pub(super) fn attach(process: RawHandle) -> Result<Self> {
+            Self::with_flags(process, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+        }
+        pub(crate) fn frontend(child: &std::process::Child) -> Result<Self> {
+            // A replacement host started by the UI must outlive its launcher.
+            Self::with_flags(child.as_raw_handle(), JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+                winapi::um::winnt::JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)
+        }
+        fn with_flags(process: RawHandle, flags: u32) -> Result<Self> {
             ensure!(!process.is_null(), "Invalid child process handle");
             // All input handles are live, owned handles, not discovered or recycled PIDs.
             unsafe {
@@ -573,7 +581,7 @@ mod job {
                 if raw.is_null() { return Err(std::io::Error::last_os_error()).context("Create process job"); }
                 let job = OwnedHandle::from_raw_handle(raw.cast());
                 let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                limits.BasicLimitInformation.LimitFlags = flags;
                 if SetInformationJobObject(job.as_raw_handle().cast(), JobObjectExtendedLimitInformation,
                         (&mut limits as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
                         std::mem::size_of_val(&limits) as u32) == 0 {

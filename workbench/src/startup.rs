@@ -129,7 +129,13 @@ pub(crate) fn open_previous(state:&Path,index:&Path,roles:&Path)->Result<bool>{
     eprintln!("Host update pending. Opening {} for live windows. Use maid --upgrade-host --manage outside MAID.",host.version);
     drop(host);
     let status=Command::new(exe).arg("--index").arg(index).arg("--roles-db").arg(roles)
-        .env("MAID_NO_UPDATE_CHECK","1").status();
+        .env("MAID_NO_UPDATE_CHECK","1").spawn().and_then(|mut child|{
+            #[cfg(windows)]
+            let _guard=crate::session::job::Job::frontend(&child).map_err(|err|{
+                eprintln!("Cannot track previous frontend: {err}. Quit it with Q before switching hosts.");
+            });
+            child.wait()
+        });
     if status.is_ok_and(|s|s.success()){return Ok(true)}
     eprintln!("Previous frontend unavailable. Trying the installed frontend.");
     Ok(false)

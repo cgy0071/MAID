@@ -72,6 +72,20 @@ def exercise(root, old, new):
         other = launch(after)
         wait(other, "Viewport")
         fallback = next(c for c in psutil.Process(other.pid).children() if Path(c.exe()) == before)
+        if os.environ.get("TEST_FALLBACK_CRASH") == "1":
+            original = next(p for p in psutil.process_iter(["exe"])
+                            if p.info["exe"] and Path(p.info["exe"]) == root / "codex.exe")
+            wrapper = psutil.Process(other.pid)
+            assert Path(wrapper.exe()) == after
+            wrapper.kill()
+            wrapper.wait(timeout=5)
+            fallback.wait(timeout=5)
+            assert original.is_running()
+            assert "PID=" in wait(first, "PID=")
+            other = launch(after)
+            wait(other, "Viewport")
+            fallback = next(c for c in psutil.Process(other.pid).children() if Path(c.exe()) == before)
+            print("PASS wrapper crash retires fallback and permits reconnect")
         manager = launch(after, "--upgrade-host", "--manage")
         screen = wait(manager, "need attention")
         assert "No verified saved conversation" in screen, screen[:800]
