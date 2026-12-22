@@ -1353,10 +1353,11 @@ fn wheel(a:&mut App,sidebar:Rect,m:event::MouseEvent)->Result<()>{
     }else if matches!(a.page,Page::Home) && a.project_area.contains(pos){a.slide(down,3);}
     Ok(())
 }
-// Preserve distinct Windows key presses and leave the rewind timer to AGY.
 fn client_key(kind:&str,k:KeyEvent)->Option<Vec<u8>>{
-    if cfg!(windows) && kind=="agy" && k.code==K::Esc && k.modifiers.is_empty(){
-        return (k.kind==KeyEventKind::Press).then(||b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_".to_vec())
+    if cfg!(windows) && k.code==K::Esc && k.modifiers.is_empty(){
+        if let Some(bytes)=crate::adapters::windows_escape(kind){
+            return (k.kind==KeyEventKind::Press).then(||bytes.to_vec())
+        }
     }
     send_key(k)
 }

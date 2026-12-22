@@ -1,5 +1,8 @@
 use super::{clean_menu_row, menu_rows, DeliveryIssue};
 
+// Send distinct Windows down/up pairs so AGY owns the double-Esc rewind timer.
+pub(super) const WINDOWS_ESCAPE: &[u8] = b"\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_";
+
 pub(super) fn idle(row: &str) -> bool {
     let row = row.trim();
     row == ">" || row.starts_with("> Auto mode:") || row.starts_with("> Plan mode:")

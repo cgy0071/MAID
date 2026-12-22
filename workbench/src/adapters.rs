@@ -355,7 +355,28 @@ fn pointer_forwarding_requires_explicit_support() {
     assert!(codex.selector.is_some() && codex.history && codex.click);
 }
 
+pub fn windows_escape(kind: &str) -> Option<&'static [u8]> {
+    find(kind).and_then(|a| a.escape)
+}
+
+pub fn interrupts_turn(kind: &str, bytes: &[u8]) -> bool {
+    if kind == "shell" || kind.starts_with("recovery-") { return false; }
+    bytes == [3] || (bytes == [4] && find(kind).is_some_and(|a| a.eof_interrupt))
+}
+
+#[test]
+fn interrupt_keys_are_scoped_to_live_clients() {
+    for kind in CLIENTS.iter().copied().chain(["unknown", "recovery-pi", "recovery-resume-dsh"]) {
+        assert_eq!(interrupts_turn(kind, &[3]), kind != "shell" && !kind.starts_with("recovery-"));
+        assert_eq!(interrupts_turn(kind, &[4]), matches!(kind, "pi" | "dsh"));
+        assert!(!interrupts_turn(kind, &[3, 4]));
+        assert_eq!(windows_escape(kind).is_some(), kind == "agy");
+    }
+}
+
 pub struct Adapter {
+    escape: Option<&'static [u8]>,
+    eof_interrupt: bool,
     pointer: Option<Pointer>,
     receipt: Receipt,
     bridge: Option<BridgeAccess>,
@@ -377,9 +398,11 @@ pub struct Adapter {
 }
 
 macro_rules! adapters {
-    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, pointer=$pointer:expr)? $(, receipt=$receipt:ident)? $(, bridge=$bridge:expr)? $(, secretary=$secretary:expr)? $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
+    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, escape=$esc:path)? $(, eof_interrupt=$eof:literal)? $(, pointer=$pointer:expr)? $(, receipt=$receipt:ident)? $(, bridge=$bridge:expr)? $(, secretary=$secretary:expr)? $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
         pub const CLIENTS: &[&str] = &[$($kind),+];
         const ALL: &[Adapter] = &[$(Adapter {
+            escape: adapters!(@probe $($esc)?),
+            eof_interrupt: adapters!(@auto $($eof)?),
             pointer: adapters!(@probe $($pointer)?),
             receipt: adapters!(@receipt $($receipt)?),
             bridge: adapters!(@probe $($bridge)?),
@@ -409,11 +432,11 @@ adapters! {
     ("shell", None, None, cfg!(windows), None, editor=DispatchEditor::Shell),
     ("codex", None, Some(Resume::Id("resume")), true, Managed, pointer=Pointer::CODEX, receipt=CodexTool, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--sandbox", "read-only"], prompt_flag: None }, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle), editor=DispatchEditor::Rows(codex::ready), automatic=true),
     ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, pointer=Pointer::CLAUDE, receipt=Bash, bridge=BridgeAccess::Messages, secretary=Secretary { limits: &["--permission-mode", "plan"], prompt_flag: None }, launch=ClaudeConfig, blocker=claude::blocker),
-    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, pointer=Pointer::LOCAL, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--mode", "plan"], prompt_flag: Some("--prompt-interactive") }, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=('>',agy::idle), windows_input=agy::windows_input, prompt_limit=usize::MAX, editor=DispatchEditor::Rows(agy::ready), automatic=true),
-    ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, receipt=DshTool, launch=DshPatch, blocker=dsh::blocker, editor=DispatchEditor::Text(dsh::dsh_editor_visible)),
+    ("agy", None, Some(Resume::Id("--conversation")), false, Managed, escape=agy::WINDOWS_ESCAPE, pointer=Pointer::LOCAL, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--mode", "plan"], prompt_flag: Some("--prompt-interactive") }, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=('>',agy::idle), windows_input=agy::windows_input, prompt_limit=usize::MAX, editor=DispatchEditor::Rows(agy::ready), automatic=true),
+    ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, eof_interrupt=true, receipt=DshTool, launch=DshPatch, blocker=dsh::blocker, editor=DispatchEditor::Text(dsh::dsh_editor_visible)),
     ("grok", None, Some(Resume::Id("--resume")), false, Managed, exit=exit::GROK, blocker=grok::blocker, activity=grok::activity),
     ("opencode", None, None, false, None, secretary=Secretary { limits: &[], prompt_flag: Some("--prompt") }),
-    ("pi", None, Some(Resume::PiLog("--session")), false, ManualResume, receipt=Bash, secretary=Secretary { limits: &[], prompt_flag: None }, launch=PiExtension, blocker=pi::blocker),
+    ("pi", None, Some(Resume::PiLog("--session")), false, ManualResume, eof_interrupt=true, receipt=Bash, secretary=Secretary { limits: &[], prompt_flag: None }, launch=PiExtension, blocker=pi::blocker),
     ("gemini", Some("@google/gemini-cli"), None, false, None),
     ("openclaw", Some("openclaw"), None, false, None, launch=Tui),
     ("hermes", None, None, false, None),

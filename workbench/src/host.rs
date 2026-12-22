@@ -1444,7 +1444,7 @@ impl Hub{
     e.session.input(&b)?;
     e.quit.manual_dsh_exit=b==[4] && self.upgrading.is_some() && e.info.kind=="dsh"
         && e.history.is_some() && e.resume_claim.is_some();
-    e.interrupt=((b==[3] || (b==[4] && matches!(e.info.kind.as_str(),"pi"|"dsh"))) && e.info.kind!="shell" && !e.info.kind.starts_with("recovery-")).then(Instant::now);
+    e.interrupt=crate::adapters::interrupts_turn(&e.info.kind,&b).then(Instant::now);
     Ok(Value::Null)}
  "resize"=>{ensure!(e.writer.is_none()||e.writer==Some(conn),"Size belongs to another window");let (r,c)=dims(&v)?;e.session.resize(r,c)?;Ok(Value::Null)}
  "fit-view"=>{
