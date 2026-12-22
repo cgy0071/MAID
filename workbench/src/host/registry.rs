@@ -162,7 +162,7 @@ impl Hub {
  let (mut ok,mut skipped,mut failed)=(0,0,0);
  for i in rows(self.db()?)?{
     if root.is_some_and(|p|i.secretary||p!=i.cwd){continue}
-    if self.entries.contains_key(&i.id)||i.starts_new||i.kind=="shell"||
+    if self.entries.contains_key(&i.id)||i.starts_new||matches!(i.kind.as_str(),"shell"|"pi")||
        (root.is_none()&&!previously_running(self.db()?,&i.id)?){
         skipped+=1;
         continue
@@ -176,9 +176,12 @@ impl Hub {
  }
  pub(super) fn recovery_list(&self)->Result<Value>{
     let mut out=Vec::new();
-    for i in self.roster()?{
+    for mut i in self.roster()?{
         let issue=self.db()?.query_row("SELECT problem FROM conversations WHERE id=?",[&i.id],|r|r.get::<_,String>(0)).optional()?.unwrap_or_default();
-        let retry=!i.alive&&!i.starts_new&&!issue.is_empty()&&!self.entries.contains_key(&i.id)&&i.kind!="shell";
+        let retry=!i.alive&&!i.starts_new&&!issue.is_empty()&&!self.entries.contains_key(&i.id)&&!matches!(i.kind.as_str(),"shell"|"pi");
+        if !i.alive && !i.starts_new && i.kind=="pi" {
+            i.activity.push_str(" | Confirm Restart individually in MAID");
+        }
         out.push((i,retry));
     }
     Ok(json!(out))
@@ -272,6 +275,23 @@ fn all_eleven_failures_remain_retryable_without_starting_unbound_secretary()->Re
  Ok(())
 }
 
+#[test]
+fn pi_requires_individual_confirmation_even_after_failure()->Result<()>{
+ let db=Connection::open_in_memory()?;
+ start_task_ledger(&db)?;
+ crate::upgrade::init(&db)?;
+ let mut info=sample();
+ info.kind="pi".into();
+ save(&db,&info,Some(&Key{client:crate::history::Client::Pi,id:"test".into(),log:None}),true)?;
+ failure(&db,&info.id,&anyhow::anyhow!("Missing history"))?;
+ let mut h=Hub{db:Some(db),..Default::default()};
+ assert_eq!(h.restore_group(None)?,"Restarted 0; failed 0; skipped 1. Details: maid --recovery");
+ let rows=h.recovery_list()?;
+ assert_eq!(rows[0][1],false);
+ let message=rows[0][0]["activity"].as_str().unwrap();
+ assert!(message.contains("Missing history") && message.contains("Confirm Restart"));
+ Ok(())
+}
 #[test]
 fn mixed_failures_keep_entries_and_remove_is_durable()->Result<()>{
  let db=Connection::open_in_memory()?;

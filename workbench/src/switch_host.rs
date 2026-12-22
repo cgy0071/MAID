@@ -29,7 +29,9 @@ fn apply_labels(rows: &mut [Info], projects: &[(String,std::path::PathBuf)],
         };
         let role = roles.get(&w.id).map(|r|crate::plain(r)).unwrap_or_default();
         let role = role.trim();
-        let raw = crate::plain(&w.name).replace(" (resumed) #"," #");
+        let raw = if w.secretary && w.name.eq_ignore_ascii_case("secretary") {
+            crate::plain(&w.kind)
+        } else { crate::plain(&w.name).replace(" (resumed) #"," #") };
         let (client, suffix) = raw.rsplit_once(" #")
             .filter(|(_,n)|!n.is_empty() && n.bytes().all(|b|b.is_ascii_digit()))
             .map_or((raw.as_str(),String::new()),|(base,n)|(base,format!(" #{n}")));
@@ -62,6 +64,11 @@ fn old_host_labels_follow_sidebar_and_disambiguate_only_duplicates() {
         ["Docs / Planner (codex) #1","Docs / Planner (codex) #2","beta / Planner (codex)",
          "Secretary (codex)","Docs (codex)"]);
     assert_eq!(rows[0].id,"1");
+    rows[3].name="Secretary".into();
+    rows[3].kind="agy".into();
+    rows[3].alive=false;
+    apply_labels(&mut rows[3..4],&[],&roles);
+    assert_eq!(rows[3].name,"Secretary (agy)");
 }
 
 // A diagnostic must never make an unrecognized prompt eligible for shutdown.
