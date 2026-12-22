@@ -4539,6 +4539,32 @@ mod tests{
         assert_eq!(a.scroll,7);
     }
     #[test]
+    fn move_role_only_offers_close_after_commit_and_cancel_keeps_source()->Result<()>{
+        let db=std::env::temp_dir().join(format!("move-role-{}.db",crate::test_run_id()));
+        let mut a=test_app();
+        let mut target=test_app().wins.remove(0);
+        target.id="destination".into();
+        a.wins.push(target);
+        let fields=["Planner".into(),"Review".into(),"Pending".into()];
+        let empty=Default::default();
+        ledger::edit_fields(&db,"test",&empty,&fields)?;
+        ledger::edit_fields(&db,"destination",&empty,&fields)?;
+        click(&mut a,&db,Click::Transfer)?;
+        click(&mut a,&db,Click::AfterMove(true))?;
+        assert!(click(&mut a,&db,Click::Submit).is_err());
+        assert!(matches!(a.page,Page::Transfer(_)));
+        assert_eq!(ledger::snapshot(&db,"test")?,fields);
+        ledger::edit_fields(&db,"destination",&fields,&empty)?;
+        click(&mut a,&db,Click::Submit)?;
+        assert!(matches!(&a.page,Page::ConfirmX(_,false,ConfirmTarget::Conversation(id)) if id=="test"));
+        click(&mut a,&db,Click::Cancel)?;
+        assert!(a.wins[0].managed_live() && a.wins[1].managed_live());
+        assert_eq!(ledger::snapshot(&db,"test")?,empty);
+        assert_eq!(ledger::snapshot(&db,"destination")?,fields);
+        std::fs::remove_file(db)?;
+        Ok(())
+    }
+    #[test]
     fn old_chat_close_is_opt_in_and_bound_to_source(){
         let mut a=test_app();
         let db=Path::new("unused");

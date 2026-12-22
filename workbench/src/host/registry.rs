@@ -239,14 +239,34 @@ fn ten_boots_keep_identity_and_clear_runtime()->Result<()>{
 }
 #[test]
 fn disk_full_preserves_previous_row()->Result<()>{
- let db=Connection::open_in_memory()?;
+ let file=std::env::temp_dir().join(format!("registry-full-{}.db",crate::test_run_id()));
+ let db=Connection::open(&file)?;
  init(&db)?;
  let mut i=sample();
- save(&db,&i,None,false)?;
- db.execute_batch("PRAGMA max_page_count=5")?;
+ let original=Key{client:crate::history::Client::Codex,id:"original".into(),log:None};
+ save(&db,&i,Some(&original),true)?;
+ failure(&db,&i.id,&anyhow::anyhow!("missing log"))?;
+ let pages:i64=db.query_row("PRAGMA page_count",[],|r|r.get(0))?;
+ db.execute_batch(&format!("PRAGMA max_page_count={pages}"))?;
  i.name="x".repeat(200000);
- assert!(save(&db,&i,None,true).is_err());
- assert_eq!(read(&db,&i.id)?.0.name,"Demo");
+ let err=save(&db,&i,None,false).unwrap_err();
+ assert!(err.to_string().contains("disk space"));
+ assert_eq!(err.downcast_ref::<rusqlite::Error>().unwrap().sqlite_error_code(),Some(rusqlite::ErrorCode::DiskFull));
+ drop(db);
+ let db=Connection::open(&file)?;
+ assert_eq!(db.query_row("PRAGMA integrity_check",[],|r|r.get::<_,String>(0))?,"ok");
+ let (saved,key)=read(&db,&i.id)?;
+ assert_eq!(saved.name,"Demo");
+ assert_eq!(key.unwrap().id,original.id);
+ assert!(previously_running(&db,&i.id)?);
+ assert!(rows(&db)?[0].activity.contains("missing log"));
+ db.execute_batch("PRAGMA max_page_count=1024")?;
+ save(&db,&i,Some(&original),true)?;
+ assert_eq!(read(&db,&i.id)?.0.name,i.name);
+ assert_eq!(rows(&db)?.len(),1);
+ assert_eq!(rows(&db)?[0].activity,"Stopped / previous");
+ drop(db);
+ std::fs::remove_file(file)?;
  Ok(())
 }
 #[test]
