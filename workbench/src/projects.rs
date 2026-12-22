@@ -48,12 +48,18 @@ pub fn add(index: &Path, name: &str, folder: &Path) -> Result<()> {
 /// Unregister only the confirmed project; never touch the directory contents.
 pub fn remove(index:&Path,name:&str,expected_root:&Path)->Result<()> {
     ensure!(expected_root.is_absolute(),"Refresh and confirm the project folder");
-    let expected=fs::canonicalize(expected_root).context("Confirmed project folder cannot be verified")?;
     modify(index, |rows,parent| {
         let row=rows.get(name).context("Project is no longer registered; refresh")?;
         let root=row.get("repository").and_then(Value::as_str).context("Invalid registered directory")?;
-        let registered=fs::canonicalize(parent.join(root)).context("Registered directory cannot be verified")?;
-        ensure!(registered==expected,"Project location changed; refresh before removing");
+        let registered=friendly_path(&parent.join(root));
+        // Only a missing directory permits lexical comparison. Never equate two
+        // unrelated missing paths or treat an access error as a missing folder.
+        let same=match fs::canonicalize(expected_root) {
+            Ok(expected)=>fs::canonicalize(&registered).context("Registered directory cannot be verified")?==expected,
+            Err(e) if e.kind()==ErrorKind::NotFound=>registered==friendly_path(expected_root),
+            Err(e)=>return Err(e).context("Confirmed project folder cannot be verified"),
+        };
+        ensure!(same,"Project location changed; refresh before removing");
         rows.remove(name);
         Ok(true)
     })
@@ -184,6 +190,33 @@ mod tests {
         fs::remove_dir(one)?;
         fs::remove_dir(two)?;
         fs::remove_dir(root)?;
+        Ok(())
+    }
+    #[test]
+    fn remove_deleted_folder_requires_matching_index_path() -> Result<()> {
+        let base=std::env::temp_dir().join(format!("maid-missing-{}",std::process::id()));
+        fs::create_dir(&base)?;
+        let idx=base.join("projects.json");
+        let gone=base.join("gone");
+        fs::create_dir(&gone)?;
+        add(&idx,"A",&gone)?;
+        let confirmed=load(&idx)?[0].1.clone();
+        fs::remove_dir(&gone)?;
+        let changed=serde_json::json!({"projects":{"A":{"repository":"other"}}});
+        fs::write(&idx,changed.to_string())?;
+        assert!(remove(&idx,"A",&confirmed).is_err());
+        assert_eq!(fs::read_to_string(&idx)?,changed.to_string());
+        for root in [Path::new("gone"),gone.as_path()] {
+            let mut data=serde_json::json!({"projects":{"A":{"repository":root},"B":{"repository":"other"}},"extra":42});
+            fs::write(&idx,data.to_string())?;
+            remove(&idx,"A",&confirmed)?;
+            data["projects"].as_object_mut().unwrap().remove("A");
+            assert_eq!(serde_json::from_slice::<Value>(&fs::read(&idx)?)?,data);
+            assert!(!gone.exists());
+        }
+        fs::remove_file(idx)?;
+        fs::remove_file(base.join("projects.json.maid-lock"))?;
+        fs::remove_dir(base)?;
         Ok(())
     }
     #[test]
