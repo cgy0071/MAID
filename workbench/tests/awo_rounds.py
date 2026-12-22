@@ -12,10 +12,11 @@ plan = Path(sys.argv[3]) if len(sys.argv) >= 4 else None
 restart_codex = sys.argv[4:] == ["--codex-restart"]
 real_draw = restart_codex or sys.argv[4:] in (["--codex"], ["--worker-codex"])
 worker_model = "gpt-5.4" if real_draw else "gpt-test"
-lost_notice = sys.argv[4:] == ["--lost-notice"]
-restart_review = sys.argv[4:] == ["--restart-review"]
+# Combine all interruption boundaries on one resumed Codex conversation.
+lost_notice = restart_codex or sys.argv[4:] == ["--lost-notice"]
+restart_review = restart_codex or sys.argv[4:] == ["--restart-review"]
 interrupted = set()
-continuous = restart_review or lost_notice or restart_codex or sys.argv[4:] in (["--continuous"], ["--codex"])
+continuous = restart_review or lost_notice or sys.argv[4:] in (["--continuous"], ["--codex"])
 scheduler = continuous or sys.argv[4:] == ["--scheduler"]
 lost_ack = sys.argv[4:] == ["--lost-ack"]
 before_receipt = sys.argv[4:] == ["--before-receipt"]
@@ -404,7 +405,7 @@ if plan:
     assert len(host.packets) == 3
     if lost_notice:
         assert interrupted == set(host.notices.values())
-    if restart_codex or lost_notice or restart_review:
+    if lost_notice or restart_review:
         assert host.enqueues == 3
         assert host.dismissed == {task}
         assert len(host.notices) == len(set(host.notices.values())) == 3

@@ -424,7 +424,7 @@
             return Ok(())
         }
         for notice in [false,true] {
-            if matches!(service,Some("--lost-notice"|"--restart-review")){
+            if matches!(service,Some("--lost-notice"|"--restart-review"|"--codex-restart")){
                 assert_eq!(h.db()?.query_row("SELECT count(*) FROM bridge WHERE notice=?",
                     [notice],|r|r.get::<_,i64>(0))?,3);
             }
