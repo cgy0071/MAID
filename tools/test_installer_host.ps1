@@ -83,3 +83,41 @@ try {
     if ($_.Exception.Message -notlike 'No preview release found.*') { throw }
 }
 Write-Output 'PASS: preview selection (text, bytes, no RC)'
+
+# Exercise both bootstrap paths with a recording installer, never the real one.
+& {
+    $trial = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("maid preview " + [guid]::NewGuid()))
+    $entry = Join-Path $trial 'install-preview.ps1'
+    $local = Join-Path $trial 'install.ps1'
+    $probe = @'
+[CmdletBinding()]
+param($Channel,$Version,$InstallDir,$DataDir,[switch]$NoPath,[switch]$InstallSkill)
+$record = @{}
+foreach ($name in $PSBoundParameters.Keys) { $record[$name] = $PSBoundParameters[$name] }
+[pscustomobject]$record
+'@
+    function Invoke-RestMethod($Uri) { $probe }
+    try {
+        Copy-Item -LiteralPath "$PSScriptRoot/../install-preview.ps1" -Destination $entry
+        foreach ($useLocal in $false,$true) {
+            if ($useLocal) { [IO.File]::WriteAllText($local,$probe) }
+            $defaults = & $entry
+            if ($defaults.Channel -ne 'preview' -or @($defaults.PSObject.Properties.Name).Count -ne 1) { throw 'Wrong preview defaults' }
+            $options = @{InstallDir='custom root'; DataDir='custom data'; NoPath=$true; InstallSkill=$true}
+            foreach ($pinned in $false,$true) {
+                if ($pinned) { $options.Version = 'v0.12.0-rc.24' }
+                $result = & $entry @options
+                $names = @($result.PSObject.Properties.Name)
+                foreach ($key in $options.Keys) {
+                    if ($key -notin $names -or $result.$key -ne $options[$key]) { throw "Lost preview option $key" }
+                }
+                if ($pinned -and 'Channel' -in $names) { throw 'Conflicting preview channel' }
+                if (!$pinned -and $result.Channel -ne 'preview') { throw 'Lost preview channel' }
+            }
+        }
+    } finally {
+        Remove-Item -LiteralPath $entry,$local -ErrorAction SilentlyContinue
+        [IO.Directory]::Delete($trial.FullName)
+    }
+}
+Write-Output 'PASS: preview bootstrap options (local and downloaded installer)'

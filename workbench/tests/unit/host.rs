@@ -1873,13 +1873,27 @@ wire_api = "responses"
             .env("CODEX_CI","1").env("MAID_FIXTURE_API_KEY","test-fixture")
             .env_remove("OPENAI_API_KEY").env_remove("MAID_REPLY_TOKEN").spawn()?);
         let host=ready(state);
-        assert!(host.list()?.is_empty());
+        let before=host.list()?;
+        assert_eq!(before.len(),round);
+        if let Some(id)=&previous {
+            // The registry survives the host, but the client and grant must not.
+            assert_eq!(&before[0].id,id);
+            assert!(!before[0].alive && before[0].receive_left==0 && !before[0].starts_new);
+            assert!(host.receive(id,1,5).is_err());
+        }
         let tasks=host.tasks()?;
         assert_eq!(tasks.len(),4);
         assert_eq!(tasks.iter().filter(|t|t["mode"]=="awo" && t["status"]=="done").count(),2);
         assert_eq!(tasks.iter().filter(|t|t["mode"]=="notice" && t["status"]=="failed"
             && t["failure_reason"]=="host_restarted" && t["submitting"]==false).count(),1);
-        let row=host.resume(&project,&key,36,160)?;
+        let row=if let Some(id)=&previous {
+            host.restart_client(id)?;
+            let mut rows=host.list()?;
+            assert_eq!(rows.len(),1);
+            let restored=rows.remove(0);
+            assert!(restored.alive && restored.id==*id && restored.kind=="codex");
+            restored
+        }else{host.resume(&project,&key,36,160)?};
         let deadline=Instant::now()+Duration::from_secs(18);
         loop {
             let shot=settled_frame(&host,&row.id)?;
@@ -1891,10 +1905,6 @@ wire_api = "responses"
         }
         let denied=host.rpc(json!({"op":"bridge","token":old_token,"request":{"op":"window_context"}})).unwrap_err();
         ensure!(denied.to_string().contains("Expired window credential"),"Unexpected controller rejection: {denied}");
-        if let Some(id)=previous {
-            assert_ne!(row.id,id);
-            assert!(host.receive(&id,1,5).is_err());
-        }
         assert_eq!(host.list()?[0].receive_left,0);
         host.receive(&row.id,1,5)?;
         assert_eq!(host.list()?[0].receive_left,1);
