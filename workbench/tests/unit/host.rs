@@ -1281,6 +1281,11 @@
     resume_after_upgrade(true, true, false)
  }
  #[test]
+ #[ignore = "requires installed Codex CLI; synthetic history with NO_COLOR"]
+ fn installed_codex_migrates_plain() -> Result<()> {
+    run_upgrade_fixture(true,true,false,false,false)
+ }
+ #[test]
  #[ignore = "requires installed Codex CLI and loopback-only provider"]
  fn installed_new_codex_migrates_offline() -> Result<()> {
     resume_after_upgrade(true, true, true)
@@ -1288,7 +1293,7 @@
  #[test]
  #[ignore = "requires installed Codex CLI and loopback-only provider"]
  fn installed_codex_interrupt_restarts_same_chat() -> Result<()> {
-    run_upgrade_fixture(true,true,true,true)
+    run_upgrade_fixture(true,true,true,true,true)
  }
  fn offline_codex_provider(lifetime:Duration)->Result<u16>{
     offline_codex_server(lifetime,None,None)
@@ -1451,7 +1456,7 @@ wire_api = "responses"
     Ok(())
  }
  fn resume_after_upgrade(automatic:bool, real:bool, fresh:bool) -> Result<()> {
-    run_upgrade_fixture(automatic,real,fresh,false)
+    run_upgrade_fixture(automatic,real,fresh,false,true)
  }
  fn settled_frame(host:&Host,id:&str)->Result<Snapshot>{
     let deadline=Instant::now()+Duration::from_secs(1);
@@ -1619,13 +1624,7 @@ wire_api = "responses"
                 let text=parser.screen().contents();
                 ensure!(!expected.iter().any(|(w,_,m,..)|w!=window && text.contains(*m)),"Mixed histories");
                 let ready=if *is_agy {empty_dispatch_prompt("agy",parser.screen()) && !client_blocks_submission("agy",parser.screen())}
-                    else if plain {
-                        // This checks the visible editor, not eligibility for automatic exit.
-                        let s=parser.screen();
-                        let (r,c)=s.cursor_position();
-                        !s.hide_cursor() && c<=3 && s.rows(0,s.size().1).nth(r as usize)
-                            .is_some_and(|line|line.trim()=="\u{203a} Ask Codex to do anything")
-                    }else {codex_checkpoint_prompt(parser.screen())};
+                    else {codex_checkpoint_prompt(parser.screen(),plain)};
                 if text.contains(*marker) && ready{break}
                 ensure!(Instant::now()<deadline,"Client did not restore {marker} and reach its prompt");
                 thread::sleep(Duration::from_millis(150));
@@ -1791,7 +1790,7 @@ wire_api = "responses"
     Ok(())
  }
 
- fn run_upgrade_fixture(automatic:bool,real:bool,fresh:bool,interrupt:bool)->Result<()> {
+ fn run_upgrade_fixture(automatic:bool,real:bool,fresh:bool,interrupt:bool,color:bool)->Result<()> {
     let base=std::env::temp_dir().join(format!("maid-exit-resume-{}-{:?}", crate::test_run_id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
     let state=base.join("state");
@@ -1812,7 +1811,7 @@ wire_api = "responses"
     let old_writer=ready(&state);
     let row:Info=if fresh {serde_json::from_value(old_writer.rpc(json!({"op":"create","cwd":project,"kind":"codex","rows":30,"cols":100,"color":true}))?)?} else {
         serde_json::from_value(old_writer.rpc(json!({"op":"resume","cwd":project,
-            "history":key,"rows":30,"cols":100,"color":true}))?)?
+            "history":key,"rows":30,"cols":100,"color":color}))?)?
     };
     let marker=if fresh {"New isolated history marker"} else {"Synthetic history marker"};
     let key=if fresh {
@@ -1823,7 +1822,7 @@ wire_api = "responses"
             let shot=settled_frame(&old_writer,&row.id)?;
             let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
             p.process(&shot.data);
-            if codex_checkpoint_prompt(p.screen()){
+            if codex_checkpoint_prompt(p.screen(),false){
                 if !sent {
                     old_writer.input(&row.id,marker.as_bytes())?;
                     thread::sleep(Duration::from_millis(200));
@@ -1876,7 +1875,7 @@ wire_api = "responses"
         old_writer.input(&row.id,&[13])?;
         wait_screen(|s|s.contents().contains("esc to interrupt"))?;
         old_writer.input(&row.id,&[3])?;
-        wait_screen(codex_checkpoint_prompt).context("after interrupt")?;
+        wait_screen(|s|codex_checkpoint_prompt(s,false)).context("after interrupt")?;
         let live=old_writer.list()?;
         ensure!(live.len()==1 && live[0].alive && live[0].kind=="codex","Unexpected shell");
         // Repeat after resume: the restored client must retain its binding too.
@@ -1896,7 +1895,7 @@ wire_api = "responses"
                 thread::sleep(Duration::from_millis(50));
             }
             old_writer.restart_client(&row.id)?;
-            wait_screen(|s|codex_checkpoint_prompt(s) && s.contents().contains("Offline fixture reply"))?;
+            wait_screen(|s|codex_checkpoint_prompt(s,false) && s.contents().contains("Offline fixture reply"))?;
             assert_eq!(old_writer.resume(&project,&key,30,100)?.id,row.id);
             assert_eq!(crate::ledger::snapshot(&roles,&row.id)?,fields);
             let windows=old_writer.list()?;
@@ -2071,7 +2070,7 @@ wire_api = "responses"
             let shot=settled_frame(&first,&row.id)?;
             let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
             p.process(&shot.data);
-            if p.screen().contents().contains(marker) && (!fresh || p.screen().contents().contains("Offline fixture reply")) && codex_checkpoint_prompt(p.screen()) {break;}
+            if p.screen().contents().contains(marker) && (!fresh || p.screen().contents().contains("Offline fixture reply")) && codex_checkpoint_prompt(p.screen(),!color) {break;}
             if Instant::now()>=deadline {
                 bail!("Restored client did not load the original saved turn: {:?}", p.screen().contents());
             }

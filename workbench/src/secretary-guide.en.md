@@ -51,6 +51,8 @@ The client has ended. Its last screen can remain visible. Select the next window
 
 ## Update ready still appears after an upgrade
 
+In NO_COLOR mode, Codex may omit the line above its empty editor. An older host can keep waiting for exit even after a new frontend is installed. Identify the window with `maid --upgrade-host --check`. Once native history is bound and no tasks or drafts remain, use `/exit` inside that Codex client and repeat the check from an external terminal. Avoid Close chat and forced termination.
+
 If a new Codex window has no verified conversation, save your draft and check History. MAID checks the writer process and project before binding a saved chat. If identification fails, exit the client normally and select the saved chat in Resume. Do not delete lock files. A failed checksum download can be retried by running `maid update` again.
 
 After a failed restore, open MAID and run `maid --recovery` outside it. Verify each project and role. Enter a row number to retry one failure or F for eligible failures. Never force a live or unbound window. Use History / Relink for an unbound Secretary. The 128 MiB cap applies to previews only. Codex and AGY still check native identities and writer locks if Herdr is unavailable. Verify readiness after launch; never resend unconfirmed work.

@@ -150,7 +150,7 @@ impl UpgradeQuit {
 // A screen observation is only a second guard. The adapter is restricted to
 // a native Codex child with an exact resume ID and no input or dispatch since
 // spawn. An old empty prompt in the transcript is not enough.
-fn codex_checkpoint_prompt(screen: &vt100::Screen) -> bool {
+fn codex_checkpoint_prompt(screen: &vt100::Screen, plain: bool) -> bool {
     let (_, cols) = screen.size();
     let (row, col) = screen.cursor_position();
     if screen.hide_cursor() || col > 3 || !empty_dispatch_prompt("codex", screen) {
@@ -160,9 +160,17 @@ fn codex_checkpoint_prompt(screen: &vt100::Screen) -> bool {
     let index = usize::from(row);
     let Some(line) = lines.get(index) else { return false };
     let Some(border) = index.checked_sub(1).and_then(|up| lines.get(up)) else { return false };
-    line.trim() == "\u{203a} Ask Codex to do anything"
-        && border.trim().chars().count() >= 8
-        && border.trim().chars().all(|c| c == '\u{2500}')
+    if line.trim() != "\u{203a} Ask Codex to do anything" {return false;}
+    if border.trim().chars().count() >= 8 && border.trim().chars().all(|c| c == '\u{2500}') {
+        return true;
+    }
+    // NO_COLOR Codex uses whitespace around the editor. Require a live cursor
+    // and the native status/footer below it, never just a transcript match.
+    let tail=&lines[index+1..];
+    plain && col==2 && border.trim().is_empty() && !screen.row_wrapped(row)
+        && (3..=6).contains(&tail.len()) && tail[0].trim().is_empty()
+        && tail[1].contains(" \u{b7} ")
+        && tail.last().is_some_and(|s|s.trim_start().starts_with("\u{2190} for agents \u{b7} ? for shortcuts"))
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -343,12 +351,30 @@ fn needs_empty_dispatch_prompt(kind: &str) -> bool {
 }
 
 #[test]
+fn plain_checkpoint_requires_live_editor_and_footer() {
+    let frame="\x1b[5;1H\u{203a} Ask Codex to do anything\r\n\r\n  gpt-5.4 default \u{b7} project\r\n  \u{2190} for agents \u{b7} ? for shortcuts\x1b[5;3H";
+    let check=|extra:&str,plain|{
+        let mut p=vt100::Parser::new(8,80,0);
+        p.process(frame.as_bytes());
+        p.process(extra.as_bytes());
+        codex_checkpoint_prompt(p.screen(),plain)
+    };
+    assert!(check("",true));
+    assert!(!check("",false));
+    for blocked in ["\x1b[?25l","\x1b[5;2H","draft\x1b[5;3H","\x1b[6;1Hcontinued draft\x1b[5;3H",
+        "\x1b[8;1H\x1b[2K\x1b[5;3H","\x1b[3;1HWorking (esc to interrupt)\x1b[5;3H",
+        "\x1b[6;1HAllow the maid_receipts MCP server to run tool\r\nAllow for this session \u{b7} project\x1b[5;3H"] {
+        assert!(!check(blocked,true),"{blocked:?}");
+    }
+}
+
+#[test]
 fn automatic_quit_requires_an_empty_current_composer() {
     let base=format!("{}\r\n\u{203a} Ask Codex to do anything\x1b[2;3H","\u{2500}".repeat(48));
     let check=|contents:&str|{
         let mut parser=vt100::Parser::new(16,60,0);
         parser.process(contents.as_bytes());
-        codex_checkpoint_prompt(parser.screen())
+        codex_checkpoint_prompt(parser.screen(),false)
     };
     assert!(check(&base));
     for blocked in [
@@ -784,7 +810,8 @@ impl Hub{
         }
         let Ok(parser) = entry.session.parser.try_lock() else { ready = false; continue };
         let generation = entry.session.generation.load(Ordering::Relaxed);
-        if !codex_checkpoint_prompt(parser.screen()) {
+        let plain=entry.color.map_or_else(||std::env::var_os("NO_COLOR").is_some(),|color|!color);
+        if !codex_checkpoint_prompt(parser.screen(),plain) {
             entry.quit.stable = None;
             ready = false;
             continue;
