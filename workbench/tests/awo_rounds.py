@@ -17,7 +17,8 @@ lost_notice = restart_codex or sys.argv[4:] == ["--lost-notice"]
 restart_review = restart_codex or sys.argv[4:] == ["--restart-review"]
 interrupted = set()
 continuous = restart_review or lost_notice or sys.argv[4:] in (["--continuous"], ["--codex"])
-scheduler = continuous or sys.argv[4:] == ["--scheduler"]
+pending_review_restart = sys.argv[4:] == ["--pending-review-restart"]
+scheduler = continuous or pending_review_restart or sys.argv[4:] == ["--scheduler"]
 lost_ack = sys.argv[4:] == ["--lost-ack"]
 before_receipt = sys.argv[4:] == ["--before-receipt"]
 recovery = lost_ack or before_receipt or sys.argv[4:] == ["--recovery"]
@@ -167,6 +168,15 @@ def restart_before_report(node, task, delivery, count):
     return recovered
 
 
+def verify_controller_retired():
+    try:
+        cli("serve-plans", "--once")
+    except PermissionError as exc:
+        assert "not the bound controller" in str(exc)
+    else:
+        raise AssertionError("changed controller accepted")
+
+
 def service_cycle(first):
     # Interrupt either at the committed enqueue boundary or on a later read.
     with subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", *sys.argv[:4], "--worker"],
@@ -231,12 +241,7 @@ if plan:
         assert service_cycle(False) == original_task
         assert len(host.packets) == 1
         assert host.call("fixture_restart") is True
-        try:
-            cli("serve-plans", "--once")
-        except PermissionError as exc:
-            assert "not the bound controller" in str(exc)
-        else:
-            raise AssertionError("changed controller accepted")
+        verify_controller_retired()
         sys.exit(0)
     nodes = advance()["nodes"]
     assert nodes["caption"]["phase"] == "waiting"
@@ -281,6 +286,16 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
         assert advance()["nodes"]["caption"]["phase"] == "waiting"
         status = cli("status", task)
     assert status["notification"] == ("sent" if seq == 1 else "queued"), status["notification"]
+    if pending_review_restart and seq == 2:
+        chain = cli("evidence", task)
+        assert len(chain) == 2 and chain[1]["parent"] == chain[0]["task"]
+        assert [r["delivery"] for r in chain] == list(host.packets)
+        assert chain[0]["review"]["verdict"] == "repair" and not chain[1]["review"]
+        assert host.call("fixture_restart") is True
+        verify_controller_retired()
+        assert host.enqueues == 2 and len(host.notices) == 2
+        assert original.read_bytes() == saved and output.read_text(encoding="utf-8") == svg
+        sys.exit(0)
     if restart_codex:
         # Resume with the first reminder already sent and the second still queued.
         notices = host.notices.copy()

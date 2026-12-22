@@ -1,5 +1,9 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 修正版待审核时重开宿主账本
+
+D:/anaconda/python.exe 3.12.4 运行 tools/verify_awo_offline.py，AWO 源快照 333f6dc7aff4981be0f70e4b332adafb1f5748dfd2374c2301c5bbbdabe8b6c3，12/12 通过（41.96 秒）。新增 pending_review_restart 使用真实 AWO 调度代码、模拟客户端和独立 SQLite。首图已退回，修正版已回执但未审核，第二次提醒排队。关闭连接并执行宿主启动逻辑后，两份回执的序号、投递编号、正文和两份 SVG 均未改变。第一条提醒已完成，第二条未送达即以 host_restarted 失效。宿主标识改变后，原控制方执行 serve-plans --once 被拒，未重派、未解锁图注。此项不覆盖真实宿主进程重启后重新授权。
+
 ## 2026-12-22 微信离线重启与共享账本写锁
 
 任务回执补测：test_receipt_outbound_retry_and_interrupted_worker 在另一连接持有写锁时复现 claim_outbound 报错。已入账的回执现在等待当前私聊上下文，保留 waiting 契约和原待发编号；新回执仍先核对宿主原键。恢复后只通知一次，重复轮询无新通知。两版 Python 各 47/47，Rust 快照与队列联测 2/2。

@@ -104,6 +104,11 @@
         run_awo_contract(true,Some("--recovery"))
     }
     #[test]
+    #[ignore = "requires offline AWO scheduler; reopen ledger with a pending repair review"]
+    fn awo_pending_review_restart_contract() -> Result<()> {
+        run_awo_contract(true,Some("--pending-review-restart"))
+    }
+    #[test]
     #[ignore = "requires AWO_ROOT and AWO_PYTHON with serve-plans support"]
     fn awo_lost_enqueue_ack_contract() -> Result<()> {
         run_awo_contract(true,Some("--lost-ack"))
@@ -243,6 +248,7 @@
         use std::io::{BufRead, BufReader, Write};
         use std::process::{Command, Stdio};
         let awaiting=service==Some("--before-receipt");
+        let pending_review=service==Some("--pending-review-restart");
         let recovery=awaiting || matches!(service,Some("--recovery"|"--lost-ack"));
         let (mut h, lead, draw) = fixture(if service==Some("--lost-ack") {"awo-lost-ack"} else if recovery {"awo-recovery"} else if service.is_some() {"awo-scheduler"} else if plan {"awo-plan"} else {"awo-rounds"})?;
         let real_draw=matches!(service,Some("--codex"|"--codex-restart"));
@@ -291,12 +297,17 @@
         let mut deliveries=Vec::<(String,Value)>::new();
         let root = Path::new(lead["launch_cwd"].as_str().unwrap());
         let ledger=root.join("host.sqlite3");
+        let saved_reports=|db:&Connection|->Result<Vec<(i64,String,String)>>{
+            let mut stmt=db.prepare("SELECT seq,delivery,report FROM bridge_reports ORDER BY seq")?;
+            let rows=stmt.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
         let reopen=||->Result<Connection>{
             let db=Connection::open(&ledger)?;
             start_task_ledger(&db)?;
             Ok(db)
         };
-        if recovery {
+        if recovery || pending_review {
             ensure!(!ledger.exists(),"Expected fresh test ledger");
             h.db=Some(reopen()?);
         }
@@ -330,9 +341,14 @@
                 input.flush()?;
                 continue
             }
-            if recovery && q["op"]=="fixture_restart" {
+            if (recovery || pending_review) && q["op"]=="fixture_restart" {
+                let old=identity(h.db()?,&h.entries[lead_id])?;
+                let before=saved_reports(h.db()?)?;
+                drop(h.db.take());
                 h.db=Some(reopen()?);
+                assert_ne!(old["host_id"],identity(h.db()?,&h.entries[lead_id])?["host_id"]);
                 h.pump()?;
+                assert_eq!(saved_reports(h.db()?)?,before);
                 writeln!(input,"true")?;
                 input.flush()?;
                 continue
@@ -464,6 +480,17 @@
             input.flush()?;
         }
         ensure!(child.wait()?.success(), "AWO workflow failed");
+        if pending_review {
+            let db=h.db()?;
+            assert_eq!(saved_reports(db)?.len(),2);
+            assert_eq!(db.query_row("SELECT count(*) FROM tasks WHERE mode='notice' AND status='done'",[],|r|r.get::<_,i64>(0))?,1);
+            assert_eq!(db.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,4);
+            assert_eq!(db.query_row("SELECT count(*) FROM bridge_reports JOIN tasks ON delivery=task_id
+                WHERE mode='awo' AND status='done' AND seq IN (1,2)",[],|r|r.get::<_,i64>(0))?,2);
+            assert_eq!(db.query_row("SELECT count(*) FROM tasks WHERE mode='notice' AND status='failed'
+                AND failure_reason='host_restarted' AND sent_at=0",[],|r|r.get::<_,i64>(0))?,1);
+            return Ok(())
+        }
         if real_draw {assert_eq!(deliveries.len(),3);assert_eq!(reported.len(),3)}
         if recovery {
             assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,1);
