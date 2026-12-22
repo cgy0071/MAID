@@ -83,8 +83,18 @@ pub(super) fn interrupted_launches(db:&Connection)->Result<()> {
 }
 pub(super) fn migrate(db:&Connection,state:&Path)->Result<()>{
  import_kept(db,state)?;
+ // A damaged secretary config must not hide unrelated pinned histories.
+ // Retain both errors and leave failed imports unmarked for the next startup.
+ let secretary=import_secretary(db,state);
+ let pins=import_history_pins(db,state);
+ match (secretary,pins) {
+    (Err(a),Err(b))=>Err(anyhow!("Secretary configuration: {a:#}; history pins: {b:#}")),
+    (a,b)=>a.context("Secretary configuration").and(b.context("History pins")),
+ }
+}
+fn import_secretary(db:&Connection,state:&Path)->Result<()>{
  let sec=state.join("secretary.json");
- if sec.exists()&&!imported(db,"secretary-config")?{
+ if !imported(db,"secretary-config")? && sec.try_exists()?{
  let config:Value=serde_json::from_slice(&std::fs::read(sec)?)?;
  if let (Some(cwd),Some(kind))=(config["cwd"].as_str(),config["client"].as_str()){
  let tx=db.unchecked_transaction()?;
@@ -97,8 +107,11 @@ pub(super) fn migrate(db:&Connection,state:&Path)->Result<()>{
  tx.commit()?;
  }
  }
+ Ok(())
+}
+fn import_history_pins(db:&Connection,state:&Path)->Result<()>{
  let path=state.join("external-bindings.sqlite3");
- if !path.exists(){return Ok(())}
+ if !path.try_exists()?{return Ok(())}
  let old=Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
  let mut stmt=old.prepare("SELECT project,source,window,instance,label FROM external_claims WHERE source='history'")?;
  let mut q=stmt.query([])?;
@@ -548,6 +561,35 @@ fn import_kept(db:&Connection,state:&Path)->Result<()>{
         tx.execute("INSERT INTO imported_pins VALUES(?,?)",params![marker,id])?;
         tx.commit()?;
     }
+    Ok(())
+}
+
+#[test]
+fn broken_secretary_config_does_not_block_history_import()->Result<()>{
+    let state=std::env::temp_dir().join(format!("pin-retry-{}",crate::test_run_id())).join("host");
+    std::fs::create_dir_all(&state)?;
+    let db=Connection::open_in_memory()?;
+    init(&db)?;
+    let sec=state.join("secretary.json");
+    std::fs::write(&sec,b"{")?;
+    let key=Key{client:crate::history::Client::Codex,id:"fixture".into(),log:None};
+    let pins=Connection::open(state.join("external-bindings.sqlite3"))?;
+    pins.execute_batch("CREATE TABLE external_claims(project,source,window,instance,label)")?;
+    pins.execute("INSERT INTO external_claims VALUES(?,'history','pin',?,'codex [Planner]')",
+        params![state.to_string_lossy(),serde_json::to_string(&key)?])?;
+    assert!(migrate(&db,&state).unwrap_err().to_string().contains("Secretary"));
+    assert!(!imported(&db,"secretary-config")?);
+    assert_eq!(std::fs::read(&sec)?,b"{");
+    let id=find(&db,&key)?.unwrap();
+    assert_eq!(crate::ledger::snapshot(&bridge::role_path(&state.to_string_lossy())?,&id)?[0],"Planner");
+    assert_eq!(rows(&db)?.len(),1);
+    std::fs::write(sec,json!({"client":"agy","cwd":state}).to_string())?;
+    migrate(&db,&state)?;
+    migrate(&db,&state)?;
+    assert_eq!(find(&db,&key)?,Some(id));
+    let list=rows(&db)?;
+    assert_eq!(list.len(),2);
+    assert_eq!(list.iter().filter(|i|i.secretary && !i.alive).count(),1);
     Ok(())
 }
 
