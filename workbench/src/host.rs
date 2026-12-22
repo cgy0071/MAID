@@ -1662,7 +1662,6 @@ impl Host{
                         }
                         Err(e)=>return Err(e)
                     };
-                    let _ = host.watch_upgrade();
                     if rows.iter().all(|w|!w.alive) && host.retire_if_safe(state,&rows).unwrap_or(false){
                        retiring=true; drop(host);thread::sleep(Duration::from_millis(25));continue
                     }
@@ -1849,8 +1848,8 @@ impl Host{
  pub fn stop_if_idle(&self)->Result<()>{self.rpc(json!({"op":"stop-if-idle"}))?;Ok(())}
  pub(crate) fn retire_if_safe(&self,state:&Path,rows:&[Info])->Result<bool>{
     if !self.can_replace { return Ok(false) }
-    self.watch_upgrade()?;
     if rows.iter().any(|row|row.alive) || (self.legacy_protocol && legacy_host_has_pending_tasks(state)?){return Ok(false)}
+    self.watch_upgrade()?;
     match self.stop_if_idle() {
         Ok(())=>Ok(true),
         Err(error) if error.to_string()==STOP_BUSY=>Ok(false),

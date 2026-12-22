@@ -123,21 +123,9 @@ fn inspect_windows(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
     let mut rows=host.list()?;
     label_windows(&mut rows,false);
     for w in rows.into_iter().filter(|w| w.alive) {
-        let reason = match blockers.get(&w.id) {
-            Some(UpgradeBlocker::AwaitingClientCheckpoint) => {
-                if let Some(reason)=checkpoint_wait(host,&w) { reason }
-                else {
-                    let s = host.snapshot(&w.id,0)?;
-                    if empty(&w.kind,&s) {
-                        println!("Ready  {}",w.name);
-                        plan.push((w,s.generation));
-                        continue
-                    }
-                    "Cannot confirm an empty prompt"
-                }
-            }
-            Some(reason) => reason.for_client(&w.kind),
-            None => "Refresh the window list",
+        let reason=match assess(host,&w,blockers.get(&w.id).copied())? {
+            Ok(generation)=>{println!("Ready  {}",w.name);plan.push((w,generation));continue}
+            Err(reason)=>reason,
         };
         println!("Wait   {} - {}",w.name,reason);
         blocked=true;
@@ -148,9 +136,9 @@ fn inspect_windows(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
     } else {
         if blocked || blockers.len()!=plan.len() {
             if host.durable_stage && !plan.is_empty() && blocked {
-                anyhow::bail!("Upgrade paused. Resolve Wait items or use maid --upgrade-host --stage-ready to exit only ready clients for later recovery.");
+                anyhow::bail!("Upgrade paused. No input sent. Run maid --upgrade-host --manage to resolve Wait items.");
             }
-            anyhow::bail!("Upgrade paused. Resolve remaining windows or pending tasks, then run maid --upgrade-host --check.");
+            anyhow::bail!("Upgrade paused. Use maid --upgrade-host --manage to review windows and pending tasks.");
         }
     }
     Ok(plan)
@@ -768,5 +756,82 @@ mod tests {
         }
         new.stop_if_idle()?;
         Ok(())
+    }
+}
+
+fn assess<'a>(host:&Host,w:&'a Info,blocker:Option<UpgradeBlocker>)->Result<Result<u64,&'a str>>{
+    Ok(match blocker {
+        Some(UpgradeBlocker::AwaitingClientCheckpoint)=>{
+            if let Some(reason)=checkpoint_wait(host,w){Err(reason)}
+            else {
+                let shot=host.snapshot(&w.id,0)?;
+                if empty(&w.kind,&shot){Ok(shot.generation)}else{Err("Cannot confirm an empty prompt")}
+            }
+        }
+        Some(reason)=>Err(reason.for_client(&w.kind)),
+        None=>Err("Refresh the window list"),
+    })
+}
+
+fn answer(prompt:&str)->Result<String>{
+    use std::io::Write;
+    print!("{prompt} ");
+    std::io::stdout().flush()?;
+    let mut line=String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim().to_owned())
+}
+
+pub(super) fn manage(state:&Path)->Result<()>{
+    let host=Host::negotiated_existing(state).context("No reachable host. Run maid --diagnose.")?;
+    if !host.skew {println!("Host compatible.");return Ok(())}
+    loop {
+        let rows=host.list()?;
+        let mut labels=rows.clone();
+        label_windows(&mut labels,false);
+        let blockers=host.upgrade_blockers()?;
+        let mut ready=0;
+        let mut wait=0;
+        println!("Host upgrade pending: {} -> {}",host.version,env!("CARGO_PKG_VERSION"));
+        if let Err(e)=host.check_target(){println!("Target paused: {e}")}
+        for (i,w) in rows.iter().enumerate(){
+            let reason=blockers.get(&w.id).copied();
+            let status=if w.alive {assess(&host,w,reason)?.err()} else {reason.map(|r|r.message())};
+            let label=if let Some(msg)=status {wait+=1;msg}
+                else if w.alive {ready+=1;"Ready"} else {"Stopped"};
+            println!("{}  {}  | {}",i+1,labels[i].name,label);
+        }
+        for (id,b) in &blockers {
+            if !rows.iter().any(|w|&w.id==id){wait+=1;println!("Unlisted window: {}",b.message());}
+        }
+        println!("{ready} ready | {wait} need attention. No exit keys sent.");
+        println!("Keep / Relink saves a stopped entry only. Save work and exit inside the client yourself. Do not use Close.");
+        let line=answer("[O] Open MAID  [L number] Relink  [S number] Skip recovery / keep entry  [R] Refresh  [C] Cancel this check >")?;
+        let mut args=line.split_whitespace();
+        let action=args.next().unwrap_or("").to_ascii_lowercase();
+        match action.as_str(){
+            "c"|""=>return Ok(()),
+            "o"=>{drop(host);ensure!(std::process::Command::new(std::env::current_exe()?).env_remove("MAID_PROJECT_INDEX").env_remove("MAID_WORKBENCH_CONFIG").status()?.success(),"Workbench closed with an error");return Ok(())},
+            "l"|"s"=>{},
+            _=>continue,
+        }
+        let Some(i)=args.next().and_then(|n|n.parse::<usize>().ok()).and_then(|n|n.checked_sub(1)).filter(|&i|i<rows.len()) else{continue};
+        let w=&rows[i];
+        if w.kind=="shell" || (w.alive && !matches!(blockers.get(&w.id),Some(UpgradeBlocker::NoBoundHistory|UpgradeBlocker::UnsupportedClient))){
+            println!("Only unbound, unsupported or stopped clients can be kept. Resolve work and release input first.");continue
+        }
+        let key=if action=="l"{
+            let catalog=crate::history::catalog(Path::new(&w.cwd),std::slice::from_ref(&w.kind))?;
+            for (n,row) in catalog.rows.iter().enumerate(){println!("{}  {}  {}",n+1,crate::plain(&row.title),row.key.id)}
+            let Some(row)=answer("Choose verified history number or Enter to cancel:")?.parse::<usize>().ok()
+                .and_then(|n|n.checked_sub(1)).and_then(|n|catalog.rows.get(n)) else{continue};
+            crate::history::verify_saved_identity(&row.key,Path::new(&w.cwd))?;
+            Some(row.key.clone())
+        }else{None};
+        println!("{}: {} (no automatic launch)",labels[i].name,key.as_ref().map_or("keep without history",|k|k.id.as_str()));
+        if answer("Type KEEP to confirm:")?!="KEEP"{continue}
+        ensure!(host.list()?.iter().any(|r|r.id==w.id && r.cwd==w.cwd && r.kind==w.kind && r.secretary==w.secretary),"Window changed");
+        crate::host::registry::keep(state,w,key.as_ref())?;
+        println!("Saved for migration. Existing verified entries take priority. After normal exit run maid --upgrade-host --check.");
     }
 }

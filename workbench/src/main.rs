@@ -129,12 +129,17 @@ fn main() -> Result<()> {
         Some("--upgrade-host") => {
             let check = match args.next().as_deref() {
                 None => false,
+                Some("--manage") if args.next().is_none() => {
+                    ensure!(io::stdin().is_terminal() && io::stdout().is_terminal(),"Open upgrade management in a terminal");
+                    let index=startup::installed_index(&env::current_exe()?)?;
+                    return switch_host::manage(&startup::installed_host_state(&index)?)
+                }
                 Some("--stage-ready") if args.next().is_none() => {
                     let index=startup::installed_index(&env::current_exe()?)?;
                     return switch_host::stage_ready(&startup::installed_host_state(&index)?)
                 }
                 Some("--check") if args.next().is_none() => true,
-                _ => bail!("Usage: maid --upgrade-host [--check | --stage-ready]"),
+                _ => bail!("Usage: maid --upgrade-host [--check | --manage | --stage-ready]"),
             };
             let index=startup::installed_index(&env::current_exe()?)?;
             switch_host::run(&startup::installed_host_state(&index)?,check)
@@ -218,6 +223,7 @@ fn main() -> Result<()> {
         first => {
             let mut rest: Vec<_> = first.map(String::from).into_iter().chain(args).collect();
             if let Some(command)=rest.first(){if !command.starts_with("-") || command=="--thread"{return startup::legacy(&env::current_exe()?, &rest);}}
+            let default_launch=rest.is_empty();
             let mut demo=false;
             let mut index = None;
             let mut db = None;
@@ -238,6 +244,7 @@ fn main() -> Result<()> {
             let projects = projects::load(&index)?;
             let state=startup::state_for_index(&index,&sandbox);
             std::fs::create_dir_all(&state)?;
+            if default_launch && startup::open_previous(&state,&index,&roles)? {return Ok(())}
             startup::sources(&env::current_exe()?,&state,demo,&projects)?;
             host::bridge::configure_index(&index)?;
             host::bridge::configure(&roles)?;
@@ -288,6 +295,7 @@ const UPDATE_HELP: &str = "Installed launcher (maid.cmd only)
   maid install preview Switch to preview
 Background host
   maid --diagnose             Check installed version and host status
+  maid --upgrade-host --manage Inspect blockers, open workspace or keep a stopped entry
   maid --upgrade-host --check Preview blockers without switching
   maid --upgrade-host         Switch a pending host and reopen saved chats";
 

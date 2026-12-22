@@ -53,6 +53,7 @@ pub(super) fn checkpoint(db:&Connection,cp:&crate::upgrade::Checkpoint)->Result<
  save(db,&cp.info,Some(&cp.key),true)
 }
 pub(super) fn migrate(db:&Connection,state:&Path)->Result<()>{
+ import_kept(db,state)?;
  let sec=state.join("secretary.json");
  if sec.exists()&&!imported(db,"secretary-config")?{
  let config:Value=serde_json::from_slice(&std::fs::read(sec)?)?;
@@ -313,5 +314,86 @@ fn backup_includes_committed_wal_and_runs_once()->Result<()> {
     assert_eq!(dirs.len(),1);
     let backup=Connection::open(dirs[0].path().join("external-bindings.sqlite3"))?;
     assert_eq!(backup.query_row("SELECT id FROM pins",[],|r|r.get::<_,i64>(0))?,42);
+    Ok(())
+}
+
+// Never edit the running legacy host's database. Consume each explicit choice
+// once, after verified upgrade checkpoints, before creating a Secretary stub.
+fn supported_id(id:&str)->bool{
+    let Some(value)=id.strip_prefix("native-") else{return false};
+    let hex=|v:&str|!v.is_empty() && v.bytes().all(|b|b.is_ascii_hexdigit());
+    // Before rc.20: hex host PID, hex creation timestamp, decimal ordinal.
+    match value.split('-').collect::<Vec<_>>().as_slice(){
+        [uuid]=>uuid.len()==32 && hex(uuid),
+        [pid,stamp,num]=>pid.len()<=8 && hex(pid) && stamp.len()<=32 && hex(stamp)
+            && !num.is_empty() && num.len()<=20 && num.bytes().all(|c|c.is_ascii_digit()),
+        _=>false,
+    }
+}
+
+pub(crate) fn keep(state:&Path,w:&Info,key:Option<&Key>)->Result<()>{
+    ensure!(supported_id(&w.id),"Unsupported window identity; no entry saved");
+    let db=Connection::open(state.join("upgrade-keep.sqlite3"))?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS kept(id TEXT PRIMARY KEY,info TEXT NOT NULL,saved TEXT)")?;
+    db.execute("INSERT INTO kept VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET info=excluded.info,saved=excluded.saved",
+        params![w.id,serde_json::to_string(w)?,key.map(serde_json::to_string).transpose()?])?;
+    Ok(())
+}
+
+fn import_kept(db:&Connection,state:&Path)->Result<()>{
+    let file=state.join("upgrade-keep.sqlite3");
+    if !file.try_exists()?{return Ok(())}
+    let src=Connection::open_with_flags(file,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    src.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
+    let mut stmt=src.prepare("SELECT id,info,saved FROM kept")?;
+    let mut q=stmt.query([])?;
+    while let Some(row)=q.next()?{
+        let id:String=row.get(0)?;
+        let marker=format!("keep:{id}");
+        if imported(db,&marker)?{continue}
+        let Ok(mut info)=serde_json::from_str::<Info>(&row.get::<_,String>(1)?) else{continue};
+        if info.id!=id || !supported_id(&id)
+            || !Path::new(&info.cwd).is_absolute() || !crate::session::CLIENTS.contains(&info.kind.as_str()){continue}
+        if info.secretary {
+            let config=std::fs::read(state.join("secretary.json")).ok().and_then(|s|serde_json::from_slice::<Value>(&s).ok());
+            if !config.is_some_and(|c|c["cwd"]==info.cwd && c["client"]==info.kind){continue}
+        }
+        let tx=db.unchecked_transaction()?;
+        let current=rows(&tx)?;
+        if !current.iter().any(|i|i.secretary&&info.secretary&&i.id!=id || i.id==id &&
+            (!i.starts_new || i.cwd!=info.cwd || i.kind!=info.kind || i.secretary!=info.secretary)){
+            let key=row.get::<_,Option<String>>(2)?.and_then(|s|serde_json::from_str::<Key>(&s).ok())
+                .filter(|k|k.client.kind()==info.kind && crate::history::verify_saved_identity(k,Path::new(&info.cwd)).is_ok());
+            let duplicate=if let Some(k)=&key{find(&tx,k)?.is_some()}else{false};
+            info.policy=Default::default();
+            if !duplicate || info.secretary {save(&tx,&info,if duplicate{None}else{key.as_ref()},false)?;}
+        }
+        tx.execute("INSERT INTO imported_pins VALUES(?,?)",params![marker,id])?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn kept_secretary_is_stopped_unique_and_not_resurrected()->Result<()>{
+    let state=std::env::temp_dir().join(format!("kept-{}",crate::test_run_id()));
+    std::fs::create_dir_all(&state)?;
+    let db=Connection::open_in_memory()?;
+    init(&db)?;
+    let id="native-2abc-1223344556677889-15";
+    let w:Info=serde_json::from_value(json!({"id":id,"kind":"agy","cwd":state,"name":"Secretary","secretary":true,"alive":true,"receive_left":4}))?;
+    keep(&state,&w,None)?;
+    import_kept(&db,&state)?;
+    assert!(rows(&db)?.is_empty());
+    std::fs::write(state.join("secretary.json"),json!({"client":"agy","cwd":state}).to_string())?;
+    migrate(&db,&state)?;
+    migrate(&db,&state)?;
+    let list=rows(&db)?;
+    assert_eq!(list.len(),1);
+    let i=&list[0];
+    assert!(i.secretary && i.id==id && !i.alive && i.starts_new && i.receive_left==0);
+    db.execute("DELETE FROM conversations",[])?;
+    migrate(&db,&state)?;
+    assert!(rows(&db)?.is_empty());
     Ok(())
 }

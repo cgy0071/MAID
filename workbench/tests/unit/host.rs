@@ -1904,6 +1904,8 @@ wire_api = "responses"
     if !automatic {old_writer.input(&row.id,b"echo unfinished draft")?;}
     let watcher=Host::connect_with(&state, |_| bail!("must not replace a live host"))?;
     assert!(watcher.skew);
+    // Passive connections no longer schedule a shutdown.
+    watcher.watch_upgrade()?;
     assert_eq!(watcher.upgrade_blockers()?.get(&row.id), Some(&UpgradeBlocker::InputHeld));
     assert!(watcher.stop_if_idle().is_err());
     assert_eq!(watcher.list()?.iter().filter(|row|row.alive).count(),1);
@@ -2281,3 +2283,44 @@ fn registry_after_forced_host_exit_two_frontends()->Result<()>{
     assert!(b.list()?.is_empty());
     Ok(())
 }
+
+ #[test]
+ #[ignore="requires AGY, an isolated trusted folder and one authorized test prompt"]
+ fn isolated_secretary_agy_identity()->Result<()>{
+    let dir=std::path::PathBuf::from(std::env::var("MAID_AGY_TEST_DIR")?).canonicalize()?;
+    ensure!(dir.file_name().unwrap().to_string_lossy().starts_with("agy-live-"),"Use a test workspace");
+    let prompt="Reply with exactly MAID_ID_OK. No tools, no files, no other actions.";
+    let args=crate::adapters::secretary_args("agy",Some(prompt));
+    let s=Session::spawn_with_args(&dir,"agy",36,120,Some(true),&[],&args)?;
+    let until=Instant::now()+Duration::from_secs(36);
+    loop {
+        let result=crate::history::discover_owned(&dir,&s,"agy");
+        if let Ok(key)=&result{
+            crate::history::verify_saved_identity(key,&dir)?;
+            let (flag,arg)=key.launch_args(&dir)?;
+            drop(s);
+            let mut resume=crate::adapters::secretary_args("agy",None);
+            resume.extend([flag,arg.as_str()]);
+            let deadline=Instant::now()+Duration::from_secs(15);
+            while crate::history::validate(key,&dir).is_err(){
+                ensure!(Instant::now()<deadline,"AGY writer still present");
+                thread::sleep(Duration::from_millis(300));
+            }
+            let reopened=Session::spawn_with_args(&dir,"agy",36,120,Some(true),&[],&resume)?;
+            loop {
+                if let Ok(again)=crate::history::discover_owned(&dir,&reopened,"agy"){
+                    ensure!(again.id==key.id,"AGY restored a different conversation");
+                    return Ok(())
+                }
+                ensure!(reopened.alive() && Instant::now()<deadline,"AGY did not reclaim original history");
+                thread::sleep(Duration::from_millis(300));
+            }
+        }
+        let p=s.parser.lock().unwrap();
+        let hint=target_hint("agy",p.screen());
+        ensure!(s.alive() && Instant::now()<until && !matches!(hint,Some("project_trust"|"agy_eligibility_failed"|"agy_theme_setup"|"agy_data_consent")),
+            "AGY state {:?}, activity {}, binding: {:?}",hint,activity_label("agy",p.screen()),result.err());
+        drop(p);
+        thread::sleep(Duration::from_millis(500));
+    }
+ }

@@ -1,0 +1,116 @@
+"""ConPTY test of installed launcher fallback and manual migration from rc.19."""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+import psutil
+import winpty
+from check_reader_exit import READ_SCREEN
+
+
+def exercise(root, old, new):
+    index = root / "projects.json"
+    project = root / "work"
+    project.mkdir()
+    index.write_text(json.dumps({"projects": {"Viewport": {"repository": "work"}}}))
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(("MAID", "AWO_", "CODEX_", "OPENAI_"))}
+    system = Path(env["SYSTEMROOT"])
+    env.update(USERPROFILE=str(root), CODEX_HOME=str(root / "codex"), PYTHONUTF8="1",
+               MAID_NO_UPDATE_CHECK="1", PATH=os.pathsep.join(map(str, (root, system / "System32", system))))
+    subprocess.run(["rustc", str(Path(__file__).with_name("reader_exit_fixture.rs").resolve()),
+                    "-o", "codex.exe"], cwd=root, check=True)
+    def install(source):
+        version = subprocess.check_output([source, "--version"], text=True).split()[1]
+        folder = root / "releases" / version
+        folder.mkdir(parents=True)
+        (folder / "maid-install.json").write_text(json.dumps({"index": str(index)}))
+        return Path(shutil.copy2(source, folder / "maid.exe"))
+
+    before, after = install(old), install(new)
+    terminals = []
+
+    def launch(exe, *args):
+        t = winpty.PtyProcess.spawn([str(exe), *args], cwd=str(root), env=env,
+                                    dimensions=(44, 200), backend=winpty.Backend.ConPTY)
+        terminals.append(t)
+        def drain():
+            try:
+                while t.read(32768):
+                    pass
+            except (EOFError, OSError):
+                pass
+        threading.Thread(target=drain, daemon=True).start()
+        return t
+
+    def wait(t, label):
+        for _ in range(50):
+            screen = subprocess.run([sys.executable, "-B", "-c", READ_SCREEN, str(t.pid)],
+                                    env=env, capture_output=True, encoding="utf-8", timeout=4)
+            if label in screen.stdout:
+                return screen.stdout
+            time.sleep(.1)
+        raise TimeoutError((label, screen.stdout[:900]))
+
+    try:
+        first = launch(before)
+        wait(first, "Viewport")
+        for key in ("\x1b[B", "n", "\x1b[C", "\r", "\r"):
+            first.write(key)
+            time.sleep(.25)
+        wait(first, "PID=")
+        first.write("\x1d")
+        time.sleep(.5)
+        other = launch(after)
+        wait(other, "Viewport")
+        assert any(Path(c.exe()) == before for c in psutil.Process(other.pid).children())
+        manager = launch(after, "--upgrade-host", "--manage")
+        screen = wait(manager, "need attention")
+        assert "No verified saved conversation" in screen, screen[:800]
+        manager.write("s 1\r")
+        wait(manager, "Type KEEP")
+        manager.write("KEEP\r")
+        wait(manager, "Saved for migration")
+        manager.write("c\r")
+        assert "PID=" in wait(first, "PID=")
+        (project / "exit-test").touch()
+        time.sleep(1)
+        for t in terminals:
+            if t.isalive():
+                t.close(force=True)
+        time.sleep(.5)
+        for args in [("--upgrade-host", "--check"), ("--upgrade-host",)]:
+            subprocess.run([after, *args], env=env, cwd=root, check=True, timeout=20)
+        t = launch(after)
+        wait(t, "Viewport")
+        db = next(root.glob("native-workbench-state/host-*/window-tasks.sqlite3"))
+        with closing(sqlite3.connect(db)) as conn:
+            rows = conn.execute("SELECT info,saved,was_running FROM conversations").fetchall()
+            assert len(rows) == 1 and rows[0][1:] == (None, 0), rows
+            assert json.loads(rows[0][0])["starts_new"]
+        print("PASS fallback, blocked client kept alive, manual exit, one stopped entry")
+    finally:
+        for t in terminals:
+            if t.isalive():
+                t.close(force=True)
+        time.sleep(.6)
+        for proc in psutil.process_iter(["exe"]):
+            if proc.info["exe"] and Path(proc.info["exe"]) in (before, after, root / "codex.exe"):
+                try:
+                    proc.terminate()
+                    proc.wait(5)
+                except psutil.NoSuchProcess:
+                    pass
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="maid-upgrade-") as folder:
+        exercise(Path(folder), *sys.argv[1:])

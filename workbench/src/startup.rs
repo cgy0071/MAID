@@ -108,3 +108,49 @@ fn relative_config_keeps_index_across_release_directories()->Result<()> {
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+// Only the installed sibling for the exact running version and workspace.
+// Explicit --index/--roles-db also prevent delegation loops.
+fn previous(exe:&Path,version:&str,index:&Path)->Option<PathBuf>{
+    if crate::update::release_order(version)? >= crate::update::release_order(env!("CARGO_PKG_VERSION"))? {return None}
+    let dir=exe.parent()?;
+    let releases=dir.parent()?;
+    if dir.file_name()?!=env!("CARGO_PKG_VERSION") || releases.file_name()?!="releases" {return None}
+    let candidate=releases.join(version).join("maid.exe");
+    if !candidate.is_file() || candidate.canonicalize().ok()?!=releases.canonicalize().ok()?.join(version).join("maid.exe")
+        || installed_index(&candidate).ok()?!=index || installed_index(exe).ok()?!=index {return None}
+    Some(candidate)
+}
+
+pub(crate) fn open_previous(state:&Path,index:&Path,roles:&Path)->Result<bool>{
+    let Ok(host)=crate::host::Host::negotiated_existing(state) else{return Ok(false)};
+    if !host.skew || !host.list()?.iter().any(|w|w.alive) {return Ok(false)}
+    let Some(exe)=previous(&env::current_exe()?,&host.version,index) else{return Ok(false)};
+    eprintln!("Host update pending. Opening {} for live windows. Use maid --upgrade-host --manage outside MAID.",host.version);
+    drop(host);
+    let status=Command::new(exe).arg("--index").arg(index).arg("--roles-db").arg(roles)
+        .env("MAID_NO_UPDATE_CHECK","1").status();
+    if status.is_ok_and(|s|s.success()){return Ok(true)}
+    eprintln!("Previous frontend unavailable. Trying the installed frontend.");
+    Ok(false)
+}
+
+#[test]
+fn fallback_requires_exact_release_and_index()->Result<()>{
+    let base=env::temp_dir().join(format!("fallback-{}",crate::test_run_id()));
+    let new=base.join("releases").join(env!("CARGO_PKG_VERSION")).join("maid.exe");
+    let old=base.join("releases/0.12.0-rc.19/maid.exe");
+    let index=base.join("projects.json");
+    for file in [&new,&old]{
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(file,b"")?;
+        fs::write(file.with_file_name("maid-install.json"),serde_json::json!({"index":index}).to_string())?;
+    }
+    assert_eq!(previous(&new,"0.12.0-rc.19",&index),Some(old.clone()));
+    for bad in ["../old","0.12.0-rc.18","9.0.0",env!("CARGO_PKG_VERSION")]{
+        assert!(previous(&new,bad,&index).is_none());
+    }
+    fs::write(old.with_file_name("maid-install.json"),"{}")?;
+    assert!(previous(&new,"0.12.0-rc.19",&index).is_none());
+    Ok(())
+}

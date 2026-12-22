@@ -734,17 +734,36 @@ fn writer_pid(file: &File) -> Result<Option<u32>> {
 }
 
 #[cfg(windows)]
+fn owned_agy(roots:&Roots,project:&Path,owns:impl Fn(u32)->bool)->Result<Key>{
+    let mut found=Vec::new();
+        for row in scan_agy(roots,project,None)?{
+            let file=format!("{}.lock",row.key.id);
+            let mut owned=false;
+            let mut foreign=false;
+            for path in [roots.agy.join("presence").join(&file),
+                         roots.agy.parent().context("Missing AGY home")?.join("antigravity/presence").join(&file)] {
+                let handle=match File::open(path){
+                    Ok(f)=>f,
+                    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,
+                    Err(e)=>return Err(e.into()),
+                };
+                if let Some(pid)=writer_pid(&handle)? {
+                    if owns(pid){owned=true}else{foreign=true}
+                }
+            }
+            if owned {ensure!(!foreign,"Conflicting AGY writers");found.push(row.key)}
+        }
+    ensure!(found.len()==1,"Need one verified AGY writer");
+    Ok(found.pop().unwrap())
+}
+
+#[cfg(windows)]
 pub(crate) fn discover_owned(project:&Path,session:&crate::session::Session,kind:&str)->Result<Key>{
     let roots=Roots::current()?;
     let project=project.canonicalize()?;
     let mut found=Vec::new();
     if kind=="agy"{
-        for row in scan_agy(&roots,&project,None)?{
-            let path=roots.agy.join("presence").join(format!("{}.lock",row.key.id));
-            if let Ok(file)=File::open(path){
-                if writer_pid(&file)?.is_some_and(|pid|session.owns_pid(pid)){found.push(row.key)}
-            }
-        }
+        return owned_agy(&roots,&project,|pid|session.owns_pid(pid))
     }else{
         let mut owned=std::collections::HashSet::new();
         for item in fs::read_dir(roots.claude.join("sessions"))?{
@@ -1300,6 +1319,34 @@ mod tests {
     }
 
     impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.base); } }
+
+    #[cfg(windows)]
+    #[test]
+    fn agy_ownership_requires_live_matching_writer_in_either_presence_directory()->Result<()>{
+        let f=Fixture::new()?;
+        f.agy_index()?;
+        for root in [f.roots.agy.clone(),f.roots.agy.parent().unwrap().join("antigravity")]{
+            let dir=root.join("presence");
+            fs::create_dir_all(&dir)?;
+            let file=dir.join(format!("{AGY}.lock"));
+            fs::write(&file,b"x")?;
+            assert!(owned_agy(&f.roots,&f.project,|_|true).is_err());
+            let mut child=std::process::Command::new("powershell.exe")
+                .args(["-NoProfile","-NonInteractive","-Command",
+                    "$f=[IO.File]::Open($env:MAID_TEST_LOCK,'Open','ReadWrite','ReadWrite'); $f.Lock(0,1); [Console]::WriteLine('locked'); [Console]::ReadLine() | Out-Null; $f.Dispose()"])
+                .env("MAID_TEST_LOCK",&file)
+                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn()?;
+            let mut line=String::new();
+            BufReader::new(child.stdout.take().unwrap()).read_line(&mut line)?;
+            assert_eq!(line.trim(),"locked");
+            let result=owned_agy(&f.roots,&f.project,|pid|pid==child.id());
+            assert!(owned_agy(&f.roots,&f.project,|_|false).is_err());
+            drop(child.stdin.take());
+            child.wait()?;
+            assert_eq!(result?.id,AGY);
+        }
+        Ok(())
+    }
 
     #[test]
     fn history_filters_exact_directories_before_display_and_sorts_across_clients() -> Result<()> {
