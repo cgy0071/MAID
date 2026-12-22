@@ -293,7 +293,7 @@ impl App {
             let rows=v.chat.height.saturating_sub(2);
             let cols=v.chat.width.saturating_sub(2);
             return (w.managed_live() && w.alternate_screen && !w.output_unavailable
-                && !self.host.skew && self.host.view_resize && rows>=8 && cols>=32)
+                && self.host.view_resize && rows>=8 && cols>=32)
                 .then(||(w.id.clone(),(rows,cols)))
         }
         if !matches!(self.page,Page::Home | Page::Conversation){return None}
@@ -338,7 +338,7 @@ impl App {
         if !self.at_live_edge() || w.displayed_scroll!=0{return false}
         let Some((old_rows,old_cols))=w.screen.as_ref().map(|p|p.screen().size()) else{return false};
         if self.typing { (rows,cols)!=(old_rows,old_cols) }
-        else { self.host.view_resize && (rows>old_rows || cols>old_cols || (!self.host.skew && w.alternate_screen && rows>=8 && cols>=32 && (rows,cols)!=(old_rows,old_cols))) }
+        else { self.host.view_resize && (rows>old_rows || cols>old_cols || (w.alternate_screen && rows>=8 && cols>=32 && (rows,cols)!=(old_rows,old_cols))) }
     }
 }
 fn themed(enabled:bool,c:Color)->Style{if enabled{Style::default().fg(c)}else{Style::default()}}
@@ -457,8 +457,9 @@ fn grid_window(f:&mut Frame,area:Rect,s:&vt100::Screen,color:bool,preview:bool,p
         let mut line=Vec::new();let mut dx=0;
         for y in first..=last{
             let end=(0..cols).rev().find(|&x|s.cell(y,x).is_some_and(|c|!c.contents().trim_end_matches(' ').is_empty()||c.is_wide_continuation())).map_or(0,|x|x+1);
-            let continues=y<last && s.row_wrapped(y);
-            let end=if continues{cols}else{end};
+            // Some full-screen clients erase to the right edge with spaces.
+            // A wrap flag on padding must not turn it into multiple blank lines.
+            let continues=y<last && s.row_wrapped(y) && end>=cols.saturating_sub(1);
             // Codex centers its composer on wide terminals. A padded divider
             // should neither wrap nor absorb the prompt on the next row.
             let rule_start=(end>area.width).then(||(0..end).find(|&x|
@@ -513,6 +514,18 @@ fn narrow_chat_rewraps_soft_lines_but_preserves_hard_breaks(){
     assert_eq!(b[(0,2)].symbol(),"文");
     assert_eq!(b[(0,3)].symbol(),"n");
 }
+#[test]
+fn narrow_upgrade_preview_ignores_wrapped_erase_padding(){
+    let mut p=vt100::Parser::new(3,80,0);
+    p.process(format!("{:<80}{}","Report","Next").as_bytes());
+    assert!(p.screen().row_wrapped(0));
+    let mut t=Terminal::new(ratatui::backend::TestBackend::new(20,3)).unwrap();
+    t.draw(|f|grid(f,f.area(),p.screen(),true,true)).unwrap();
+    let b=t.backend().buffer();
+    assert_eq!(b[(0,0)].symbol(),"R");
+    assert_eq!(b[(0,1)].symbol(),"N");
+}
+
 #[test]
 fn wide_centered_frame_reflows_without_wrapped_borders(){
     let mut parser=vt100::Parser::new(4,80,0);
@@ -954,7 +967,11 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     a.launch_size=(inside.height.saturating_sub(toolbar_rows).max(1),inside.width.max(1));
     let warning=a.host.warning().map(|warning|
         w.and_then(|i|a.upgrade_blockers.get(&a.wins[i].id)
-            .map(|reason|reason.for_client(&a.wins[i].kind))).unwrap_or(warning));
+            .map(|reason|match reason {
+                UpgradeBlocker::AwaitingClientCheckpoint if crate::adapters::handoff(&a.wins[i].kind)==crate::adapters::Handoff::Managed =>
+                    "Update pending. Keep this chat open. Check outside MAID: maid --upgrade-host --check",
+                _=>reason.for_client(&a.wins[i].kind),
+            })).unwrap_or(warning));
     if !full && w.is_none() {
         if let Some(msg)=warning{let n=(msg.len().div_ceil(inside.width.max(1) as usize) as u16).min(inside.height); f.render_widget(Paragraph::new(msg).style(themed(a.color,Color::Yellow)).wrap(Wrap{trim:false}),Rect::new(inside.x,inside.y,inside.width,n));inside.y+=n;inside.height-=n;}
     }
@@ -4109,6 +4126,11 @@ mod tests{
         assert!(!a.should_fit_child(),"reflow locally rather than shrink the PTY in read only");
         a.wins[0].alternate_screen=true;
         assert!(a.should_fit_child(),"a full-screen client must reflow after restore");
+        a.host.skew=true;
+        assert!(a.should_fit_child(),"negotiated fit-view also works during a pending upgrade");
+        a.host.view_resize=false;
+        assert!(!a.should_fit_child(),"unsupported older hosts keep their geometry");
+        a.host.view_resize=true;
         a.wins[0].alternate_screen=false;
         a.typing=true;
         assert!(a.should_fit_child(),"the input owner can shrink the PTY");
