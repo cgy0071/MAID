@@ -1234,8 +1234,23 @@ env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
             assert_eq!(pending["status"],"queued");
             assert_eq!(pending["reason"],"input_held");
         }
-        parser.lock().unwrap().process("\x1b[2J\x1b[H› Ask Codex to do anything".as_bytes());
+        parser.lock().unwrap().process(b"\x1b[2J\x1b[HWorking (1s, esc to interrupt)");
         h.op(3,json!({"op":"release","id":dst}))?;
+        for (frame,reason) in [
+            ("Working (1s, esc to interrupt)", "busy"),
+            ("› unfinished draft", "waiting_for_prompt"),
+        ] {
+            parser.lock().unwrap().process(format!("\x1b[2J\x1b[H{frame}").as_bytes());
+            for _ in 0..3 {
+                h.pump()?;
+                let pending=call(&mut h,&a,json!({"op":"lookup","key":"update"}))?;
+                assert_eq!(pending["id"],row["id"]);
+                assert_eq!(pending["status"],"queued");
+                assert_eq!(pending["reason"],reason);
+                assert_eq!(call(&mut h,&a,q.clone())?["id"],row["id"]);
+            }
+        }
+        parser.lock().unwrap().process("\x1b[2J\x1b[H› Ask Codex to do anything".as_bytes());
         for _ in 0..100{
             h.pump()?;
             let current=call(&mut h,&a,json!({"op":"lookup","key":"update"}))?;
