@@ -1466,12 +1466,12 @@ wire_api = "responses"
  #[test]
  #[ignore = "requires installed Codex and MAID_TEST_OLD_EXE / MAID_TEST_NEW_EXE from verified Windows packages"]
  fn packaged_codex_upgrade_offline()->Result<()> {
-    packaged_upgrade(false,None)
+    packaged_upgrade(false,None,None)
  }
  #[test]
  #[ignore = "requires packaged Codex upgrade fixtures and local loopback MCP"]
  fn packaged_codex_context_offline()->Result<()> {
-    packaged_upgrade(true,None)
+    packaged_upgrade(true,None,None)
  }
  #[test]
  #[ignore = "requires verified packages, Codex and a trusted isolated AGY workspace; uses model quota"]
@@ -1482,9 +1482,17 @@ wire_api = "responses"
         ensure!(Instant::now()<until,"AGY seed still busy");
         thread::sleep(Duration::from_millis(300));
     }
-    packaged_upgrade(false,Some((dir,key)))
+    packaged_upgrade(false,Some((dir,key)),None)
  }
- fn packaged_upgrade(probe:bool,agy:Option<(std::path::PathBuf,crate::history::Key)>)->Result<()> {
+ #[test]
+ #[ignore = "requires verified packages and an empty trusted AGY test directory; uses model quota"]
+ fn packaged_secretary_upgrade_live()->Result<()> {
+    let dir=std::path::PathBuf::from(std::env::var("MAID_AGY_TEST_DIR")?).canonicalize()?;
+    ensure!(dir.file_name().is_some_and(|n|n.to_string_lossy().starts_with("agy-live-"))
+        && dir.read_dir()?.next().is_none(),"Expected an empty isolated secretary workspace");
+    packaged_upgrade(false,None,Some(dir))
+ }
+ fn packaged_upgrade(probe:bool,agy:Option<(std::path::PathBuf,crate::history::Key)>,secretary:Option<std::path::PathBuf>)->Result<()> {
     let base=std::env::temp_dir().join(format!("maid-gate-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
     std::fs::create_dir(&base)?;
     let (home,project,key)=upgrade_history(&base,true,false)?;
@@ -1535,6 +1543,23 @@ wire_api = "responses"
         expected.push((row.id,history.id,marker,fields,is_agy));
     }
     ensure!(expected[0].0!=expected[1].0,"Duplicate window");
+    let sec=if let Some(dir)=secretary {
+        let row:Info=serde_json::from_value(old.rpc(json!({"op":"create","kind":"agy","secretary":true,
+            "cwd":dir,"rows":36,"cols":120,"color":true}))?)?;
+        ensure!(row.secretary && row.alive,"Secretary not created");
+        let until=Instant::now()+Duration::from_secs(75);
+        let native=loop {
+            let live=old.list()?.into_iter().find(|r|r.id==row.id && r.alive).context("Secretary exited")?;
+            if live.activity=="Idle" {
+                if let Some(id)=old.upgrade_identities()?.and_then(|mut ids|ids.remove(&row.id)){
+                    if !id.is_empty(){break id}
+                }
+            }
+            ensure!(Instant::now()<until,"Secretary unbound or not idle: {}",live.activity);
+            thread::sleep(Duration::from_millis(500));
+        };
+        Some((row,native))
+    }else{None};
     if probe {
         // Configure the isolated source host before the upgrade. The project
         // preference persists; the reviewer's temporary opt-out must expire.
@@ -1546,9 +1571,24 @@ wire_api = "responses"
     let verify=|host:&Host|->Result<()>{
         let deadline=Instant::now()+Duration::from_secs(20);
         let rows=host.list()?;
-        ensure!(rows.len()==expected.len(),"Unexpected window count");
+        let count=expected.len()+usize::from(sec.is_some());
+        ensure!(rows.len()==count,"Unexpected window count");
         let bindings=host.upgrade_identities()?.context("Missing identities")?;
-        ensure!(bindings.len()==expected.len(),"Unexpected binding count");
+        ensure!(bindings.len()==count,"Unexpected binding count");
+        ensure!(rows.iter().filter(|r|r.secretary).count()==usize::from(sec.is_some()),"Secretary count changed");
+        if let Some((row,native))=&sec {
+            ensure!(bindings.get(&row.id)==Some(native),"Secretary binding changed");
+            ensure!(rows.iter().any(|r|r.id==row.id && r.secretary && r.alive && r.kind=="agy"
+                && r.cwd==row.cwd && r.receive_left==0),"Secretary scope or allowance changed");
+            loop {
+                let frame=settled_frame(host,&row.id)?;
+                let mut parser=vt100::Parser::new(frame.rows,frame.cols,0);
+                parser.process(&frame.data);
+                if empty_dispatch_prompt("agy",parser.screen()) && !client_blocks_submission("agy",parser.screen()){break}
+                ensure!(Instant::now()<deadline,"Secretary prompt unavailable");
+                thread::sleep(Duration::from_millis(200));
+            }
+        }
         for (window,id,marker,fields,is_agy) in &expected {
             ensure!(rows.iter().any(|r|r.alive && r.id==*window),"Missing live window");
             ensure!(bindings.get(window)==Some(id),"Unexpected binding");
@@ -1599,6 +1639,7 @@ wire_api = "responses"
         }
         Ok(())
     });
+    if let Some((row,_))=&sec {new.close(&row.id)?;}
     for (window,..) in &expected {new.close(window)?;}
     new.stop_if_idle()?;
     ensure!(new.version==env!("CARGO_PKG_VERSION"),"Wrong replacement version");
