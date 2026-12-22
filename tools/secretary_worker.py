@@ -100,6 +100,14 @@ def reply_pending(db, chat, *, resolve, submit, now):
     # A query-only account can run against the basic channel schema.
     has_drafts = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='preview_events'").fetchone()
     previews = drafts.candidates(db, chat.peer, chat.binding, now) if has_drafts else []
+    # A restarted or superseded Weixin worker cannot submit until a fresh event.
+    # Avoid taking the shared ledger's writer lock for each waiting reply.
+    if queries and not chat.has_reply_context(db, preview=False):
+        counts["waiting_query_context"] += len(queries)
+        queries = []
+    if previews and not chat.has_reply_context(db, preview=True):
+        counts["waiting_preview_context"] += len(previews)
+        previews = []
     for request, *identity in [(q,) for q in queries] + previews:
         try:
             current = None

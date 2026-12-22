@@ -1167,6 +1167,32 @@ chat.deliver(db, sys.argv[3], submit, now=1)
             with self.assertRaises(PermissionError):
                 chat.deliver(db, second, self.fail, now=8)
 
+    def test_weixin_waiting_backlog_does_not_contend_with_other_writer(self):
+        drafts.initialize(self.db)
+        self.db.execute("PRAGMA busy_timeout=0")
+        chat = self.adapter("weixin")
+        current = ("p", "w1", "draw", "original")
+        target = drafts.allow_local(self.db, chat.binding, *current)
+
+        def event(n, text):
+            return dict(message_type=1, from_user_id="owner", message_id=n,
+                        context_token=f"local-{n}", item_list=[dict(type=1, text_item=dict(text=text))])
+
+        chat.ingest(self.db, event(1, "status p"), self.snapshot)
+        chat.preview(self.db, event(2, "draft\nnew.md\nreview"), target=target, current=current, now=1)
+        restarted = WorkChat(chat.peer, chat.binding)
+        restarted.ingest(self.db, event(3, "status p"), self.snapshot)
+        with closing(sqlite3.connect(self.path)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            for worker in (chat, WorkChat(chat.peer, chat.binding)):
+                counts = reply_pending(self.db, worker, resolve=lambda *_: current,
+                                       submit=lambda _: self.fail("Stale context"), now=2)
+                self.assertEqual(counts, {"waiting_query_context": 2, "waiting_preview_context": 1})
+        self.assertEqual(self.db.execute("SELECT sum(attempt) FROM replies").fetchone(), (0,))
+        counts = reply_pending(self.db, restarted, resolve=lambda *_: current,
+                               submit=lambda _: "accepted", now=3)
+        self.assertEqual(counts, {"accepted": 2, "waiting_preview_context": 1})
+
     def test_weixin_mixed_backlog_after_restart(self):
         drafts.initialize(self.db)
         dispatch.initialize(self.db)

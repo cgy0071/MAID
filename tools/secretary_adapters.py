@@ -79,6 +79,13 @@ class WorkChat:
         object.__setattr__(self, "_context", None)
         object.__setattr__(self, "_preview_context", None)
 
+    def has_reply_context(self, db, *, preview):
+        """Read-only polling hint. Claim still checks the live head in its transaction."""
+        if not CODECS[self.peer.channel].requires_context:
+            return True
+        context = self._preview_context if preview else self._context
+        return context is not None and channel.context_ready(db, self.peer, self.binding, context[0])
+
     def pending(self, db, now):
         """Recover pending work even if the inbound cursor already advanced."""
         p = self.peer

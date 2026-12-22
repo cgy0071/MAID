@@ -1,5 +1,9 @@
 # MAID 工作台发版回归清单
 
+## 2026-12-22 微信离线重启与共享账本写锁
+
+另一连接持有 BEGIN IMMEDIATE，轮询连接 busy_timeout=0。修复前 test_weixin_waiting_backlog_does_not_contend_with_other_writer 在领取查询时触发 database is locked。修复后旧上下文实例和无上下文新实例均只读等待两条查询、一条预览，尝试次数为零。有效查询上下文可恢复两条查询，预览继续等待；实际领取仍在事务内复核。未登录平台。D:/anaconda/python.exe 3.12.4 和隔离 Python 3.10.11 各 47/47，Rust 宿主快照与私聊队列契约 2/2。
+
 ## 2026-12-22 同一恢复的 Codex 会话组合中断
 
 awo_codex_scheduler_restart_contract 在同一隔离计划内组合 11 次调度器进程替换：三轮提交回执前、三次提醒入队后丢失应答、两次图稿待审时、三次审核决定落盘后。使用安装的 Codex CLI、回环模型、真实 MCP 调用和测试宿主。脚本生成产物与审核决定，不代表线上模型自主审核。
