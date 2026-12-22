@@ -151,6 +151,8 @@ flowchart LR
 
 追加 `--handoff` 可按窗口查看交接清单，包含离线窗口。当前任务和交接备注与近期投递记录分开显示。`no_recent_task_evidence` 表示最近五条入站记录中没有任务，不能据此判断更早的工作已完成。交接内容仅供本地查看，不转发到私聊。
 
+本地审核端调用 `review_snapshot` 核对 AWO 证据和宿主回执后，可将结果交给 `progress_report` 或 `handoff_report`。此时 `review_evidence` 列出任务、回执序号、事件和轮次。父轮证据冲突时，返工标为待核实。直接读取 JSON 的命令行不会采信其中的审核声明。
+
 **离线体验秘书私聊（仅源码版）**：在仓库根目录用 Python 3.10+ 运行 `python -X utf8 tools/secretary_demo.py qq`，将 `qq` 换成 `weixin` 即可模拟微信。换成 `both` 时，两个独立工作账号共用临时账本。模拟私聊消息时先写平台名。例如先输入 `qq draft q.md 撰写报告`，再输入 `weixin confirm`，微信无法确认 QQ 草稿。输入 `qq confirm` 可在本地确认。
 
 私聊确认后，在本机控制台输入 `:pending qq` 或 `:pending weixin`，核对工作账号、发送人、目标角色与窗口、正文、输出文件及剩余秒数，再复制对应的模拟命令。过期、目标实例已变化或本机已批准的草稿不会列出，即使队列尚未返回应答。

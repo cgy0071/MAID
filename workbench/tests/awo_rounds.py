@@ -399,6 +399,8 @@ for entry in chain:
     projected = local[entry["delivery"]]
     assert projected["window"] == window and projected["status"] == "replied"
     assert projected["review"] == entry["phase"]
+    assert projected["review_evidence"] == dict(task=entry["task"], receipt_seq=entry["seq"],
+                                               event=entry["event"], generation=entry["generation"])
     assert projected["next_step"] == "none"
     if entry["phase"] == "repair":
         assert projected["successor_window"] == window

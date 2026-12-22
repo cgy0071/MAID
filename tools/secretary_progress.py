@@ -36,6 +36,7 @@ def _deliveries(snapshot, windows):
         if len(reasons) != 1:
             raise ValueError("Conflicting delivery reasons")
         phase = "unknown"
+        evidence = None
         successor = None
         if mode == "awo" and status == "done":
             # Only in-memory controller projections have tuple keys. Neither
@@ -43,6 +44,7 @@ def _deliveries(snapshot, windows):
             review = snapshot.get("reviews", {}).get((window, delivery), {})
             if review.get("review") in ("pending_review", "repair", "accepted"):
                 phase = review["review"]
+                evidence = review.get("evidence")
                 if phase == "repair":
                     successor = review.get("successor")
         action = {"queued": "check_blocker", "sent": "wait_for_receipt",
@@ -54,6 +56,8 @@ def _deliveries(snapshot, windows):
                            window=window, delivery=delivery, mode=mode,
                            status="replied" if status == "done" else status,
                            reason=reasons.pop(), review=phase, next_step=action))
+        if evidence:
+            result[-1]["review_evidence"] = evidence.copy()
         if successor:
             result[-1].update(next_step="none", successor_window=successor[0],
                               successor_delivery=successor[1])

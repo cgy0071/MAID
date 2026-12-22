@@ -18,12 +18,17 @@ def review_snapshot(snapshot, assignments, *, evidence, events, lookup):
                 links = []
                 reviews[pair] = _review_summary(assignments[pair], evidence=evidence,
                                                 events=events, lookup=lookup, expected=pair, links=links)
-                if len(links) >= 2:
+                if links:
                     chains[pair] = links
+                    _, task, seq, event = links[-1]
+                    reviews[pair]["evidence"] = dict(task=task, receipt_seq=seq, event=event,
+                                                     generation=len(links))
     # Incoming records may be newest first. Check shorter chains first so a
     # disputed intermediate round cannot validate a later repair.
     for pair, links in sorted(chains.items(), key=lambda item: len(item[1])):
-        for index, (ancestor, task) in enumerate(links[:-1], 1):
+        if len(links) < 2:
+            continue
+        for index, (ancestor, task, _, _) in enumerate(links[:-1], 1):
             if ancestor in assignments and assignments[ancestor] != task:
                 reviews[pair] = {"review": "unknown"}
                 break
@@ -32,7 +37,7 @@ def review_snapshot(snapshot, assignments, *, evidence, events, lookup):
             if ancestor in reviews and (
                     reviews[ancestor]["review"] != "repair"
                     or reviews[ancestor]["rounds"] != index
-                    or (index > 1 and chains.get(ancestor) != links[:index])):
+                    or chains.get(ancestor) != links[:index]):
                 reviews[pair] = {"review": "unknown"}
                 break
         else:
@@ -95,7 +100,7 @@ def _review_summary(task, *, evidence, events, lookup, expected, links):
                 window = record["to"]["session_id"]
                 if not isinstance(window, str) or not window.strip():
                     return unknown
-                verified.append(((window, row["delivery"]), row["task"]))
+                verified.append(((window, row["delivery"]), row["task"], seq, row["event"]))
             if (not record or record["key"] != key or record["id"] != row["delivery"]
                     or record["status"] != "done" or type(record["seq"]) is not int
                     or record["seq"] != seq or not isinstance(row["report"], dict)

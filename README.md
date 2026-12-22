@@ -151,6 +151,8 @@ If dragging is unavailable, press `Y` in a read-only chat. Use the arrow keys an
 
 Add `--handoff` to group the same snapshot by window, including offline windows. Each entry separates current task and handoff notes from recent deliveries. `no_recent_task_evidence` means the five most recent incoming records contain no tasks; older work may still exist. Keep these notes out of private chat.
 
+On the local reviewer, pass the result of `review_snapshot` to `progress_report` or `handoff_report` after checking AWO evidence against host receipts. The resulting `review_evidence` identifies the task, receipt sequence, event and generation. Conflicting parent evidence leaves the repair unverified. The JSON CLI ignores supplied review claims.
+
 **Offline private chat demo (source only)**: From the repository root, run `python -X utf8 tools/secretary_demo.py qq` with Python 3.10+. Replace `qq` with `weixin` to simulate Weixin. Use `both` to share a temporary ledger across two independent work chats. Prefix each private message with the platform, e.g. `qq draft q.md Write report` then `weixin confirm`. Weixin cannot confirm the QQ draft. Use `qq confirm` to confirm it locally.
 
 After confirming, type `:pending qq` or `:pending weixin` in the local console. Check the work account, sender, destination, task, output and seconds remaining before copying the displayed simulation command. The list excludes expired drafts, changed target instances and previously approved attempts, even when the queue acknowledgement is missing.

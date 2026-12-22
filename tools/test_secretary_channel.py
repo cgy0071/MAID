@@ -79,7 +79,7 @@ class ReviewContract(unittest.TestCase):
         from secretary_demo import event
 
         def run(seq=9, key="second", target="w", parent="a", pending=False, fork=False,
-                parent_assignment="a", parent_pending=False, reverse=False):
+                parent_assignment="a", parent_pending=False, reverse=False, changed_event=False):
             chain = []
             pages = {}
             records = {}
@@ -107,6 +107,8 @@ class ReviewContract(unittest.TestCase):
             assignments["w", "delivery-a"] = parent_assignment
 
             def evidence(t):
+                if changed_event and t == "a":
+                    return [dict(chain[0], event="different-event")]
                 if parent_pending and t == "a":
                     return [dict(chain[0], phase="pending_review", review=None)]
                 return [r for r in chain if r["task"] in ("a", t)]
@@ -115,8 +117,10 @@ class ReviewContract(unittest.TestCase):
                                    events=pages.get, lookup=records.get)
 
         for reverse in (False, True):
-            for change in (dict(parent_assignment="unrelated"), dict(parent_pending=True)):
+            for change in (dict(parent_assignment="unrelated"), dict(parent_pending=True), dict(changed_event=True)):
                 conflict = run(reverse=reverse, **change)
+                self.assertNotIn("review_evidence", next(r for r in progress_report(conflict)
+                                                         if r["delivery"] == "delivery-b"))
                 self.assertEqual(conflict["reviews"]["w", "delivery-b"], {"review": "unknown"})
                 self.assertNotIn("successor", conflict["reviews"]["w", "delivery-a"])
                 self.assertIn(" accepted=0 ", sc.recent_reviews("p", conflict["windows"], conflict["reviews"]))
@@ -126,6 +130,10 @@ class ReviewContract(unittest.TestCase):
             self.assertEqual(run(**changes)["reviews"]["w", "delivery-b"], {"review": "unknown"})
         snapshot = run()
         original, repaired = progress_report(snapshot)
+        self.assertEqual(repaired["review_evidence"],
+                         dict(task="b", receipt_seq=9, event="event-b", generation=2))
+        self.assertEqual(handoff_report(snapshot)[0]["recent_tasks"][0]["review_evidence"],
+                         dict(task="a", receipt_seq=5, event="event-a", generation=1))
         self.assertEqual(original["review"], "repair")
         self.assertEqual(original["successor_delivery"], repaired["delivery"])
         self.assertEqual(original["successor_window"], "w")
