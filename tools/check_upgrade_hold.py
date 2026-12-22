@@ -71,7 +71,7 @@ def exercise(root, old, new):
         time.sleep(.5)
         other = launch(after)
         wait(other, "Viewport")
-        assert any(Path(c.exe()) == before for c in psutil.Process(other.pid).children())
+        fallback = next(c for c in psutil.Process(other.pid).children() if Path(c.exe()) == before)
         manager = launch(after, "--upgrade-host", "--manage")
         screen = wait(manager, "need attention")
         assert "No verified saved conversation" in screen, screen[:800]
@@ -81,14 +81,28 @@ def exercise(root, old, new):
         wait(manager, "Saved for migration")
         manager.write("c\r")
         assert "PID=" in wait(first, "PID=")
+        clients = [p for p in psutil.process_iter(["exe"])
+                   if p.info["exe"] and Path(p.info["exe"]) == root / "codex.exe"]
+        assert len(clients) == 1, "Expected one isolated fixture client before exit"
         (project / "exit-test").touch()
-        time.sleep(1)
+        clients[0].wait(timeout=8)
+        # Quit the fallback itself before closing the wrapper PTY.
+        other.write("q")
+        fallback.wait(timeout=5)
         for t in terminals:
             if t.isalive():
                 t.close(force=True)
-        time.sleep(.5)
-        for args in [("--upgrade-host", "--check"), ("--upgrade-host",)]:
-            subprocess.run([after, *args], env=env, cwd=root, check=True, timeout=20)
+
+        def upgrade(*args):
+            with tempfile.TemporaryFile() as output:
+                result = subprocess.run([after, "--upgrade-host", *args], env=env, cwd=root,
+                                        stdout=output, stderr=subprocess.STDOUT, timeout=20)
+                if result.returncode:
+                    output.seek(0)
+                    raise RuntimeError(f"upgrade {args} exited {result.returncode}: "
+                                       + output.read().decode("utf-8", "replace")[-2400:])
+        upgrade("--check")
+        upgrade()
         t = launch(after)
         wait(t, "Viewport")
         db = next(root.glob("native-workbench-state/host-*/window-tasks.sqlite3"))
