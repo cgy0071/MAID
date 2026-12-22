@@ -166,19 +166,30 @@ fn stable(host:&Host, w:&Info, generation:u64) -> Result<()> {
 
 #[cfg(test)]
 pub(crate) fn drain_fixture(host:&Host)->Result<()> {
+    interrupt_preflight(host,host,None)?;
+    drain(host,&inspect(host)?)
+}
+
+#[cfg(test)]
+pub(crate) fn interrupt_preflight(host:&Host,writer:&Host,target:Option<&str>)->Result<()> {
     let stale=inspect(host)?;
-    let row=&stale[0].0;
-    host.acquire(&row.id)?;
-    host.input(&row.id,b"unsent draft")?;
-    host.release(&row.id)?;
-    ensure!(drain(host,&stale).is_err(),"A changed prompt must stop the upgrade");
+    let row=&stale.iter().find(|(w,_)|target.is_none_or(|id|id==w.id)).context("Missing test window")?.0;
+    writer.acquire(&row.id)?;
+    writer.input(&row.id,b"unsent draft")?;
+    writer.release(&row.id)?;
+    let error=drain(host,&stale).expect_err("A changed prompt must stop the upgrade");
+    ensure!(error.to_string().contains("prompt changed after preflight"),"Unexpected interruption: {error}");
     let snapshot=host.snapshot(&row.id,0)?;
     let mut parser=vt100::Parser::new(snapshot.rows,snapshot.cols,0);
     parser.process(&snapshot.data);
     ensure!(parser.screen().contents().contains("unsent draft"),"The draft must survive");
-    host.acquire(&row.id)?;
-    host.input(&row.id,&[127;12])?;
-    host.release(&row.id)?;
+    for (window,_) in &stale {
+        writer.acquire(&window.id)?;
+        writer.release(&window.id)?;
+    }
+    writer.acquire(&row.id)?;
+    writer.input(&row.id,&[127;12])?;
+    writer.release(&row.id)?;
     let until=Instant::now()+Duration::from_secs(5);
     loop {
         let shot=host.snapshot(&row.id,0)?;
@@ -186,7 +197,7 @@ pub(crate) fn drain_fixture(host:&Host)->Result<()> {
         ensure!(Instant::now()<until,"Draft did not clear");
         sleep(Duration::from_millis(50));
     }
-    drain(host,&inspect(host)?)
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1665,6 +1665,15 @@ wire_api = "responses"
     }
     ensure!(install("MAID_TEST_NEW_EXE","check")?.args(["--upgrade-host","--check"]).status()?.success(),"Preflight failed");
     verify(&old)?;
+    if let Some((row,_))=&sec {
+        let checker=Host::negotiated_existing(&state)?;
+        crate::switch_host::interrupt_preflight(&checker,&old,Some(&row.id))?;
+        verify(&old)?;
+        ensure!(guard.0.try_wait()?.is_none(),"Source host exited before retry");
+        drop(checker);
+        ensure!(install("MAID_TEST_NEW_EXE","retry")?.args(["--upgrade-host","--check"]).status()?.success(),
+            "Preflight after clearing secretary draft failed");
+    }
     // Restoring native clients must not require the optional pane provider.
     std::fs::write(state.join("external-sources.json"),json!({"herdr":base.join("missing/herdr.exe")}).to_string())?;
     ensure!(next.arg("--upgrade-host").status()?.success(),"Upgrade failed");
