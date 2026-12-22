@@ -79,7 +79,8 @@ class ReviewContract(unittest.TestCase):
         from secretary_demo import event
 
         def run(seq=9, key="second", target="w", parent="a", pending=False, fork=False,
-                parent_assignment="a", parent_pending=False, reverse=False, changed_event=False):
+                parent_assignment="a", parent_pending=False, reverse=False, changed_event=False,
+                hidden_middle=False):
             chain = []
             pages = {}
             records = {}
@@ -100,6 +101,14 @@ class ReviewContract(unittest.TestCase):
                 pages[9] = [dict(seq=10, id="delivery-c", key="third")]
                 records["third"] = dict(records[key], **pages[9][0])
             incoming = [dict(mode="awo", status="done", id=r["delivery"]) for r in chain]
+            if hidden_middle:
+                chain[1].update(phase="repair", review=dict(verdict="repair"))
+                chain.append(dict(chain[-1], task="d", parent="b", generation=3,
+                                  phase="accepted", review=dict(verdict="accept"),
+                                  delivery="delivery-d", event="event-d", seq=11))
+                pages[10] = [dict(seq=11, id="delivery-d", key="fourth")]
+                records["fourth"] = dict(records[key], **pages[10][0])
+                incoming[1]["id"] = "delivery-d"
             snapshot = dict(windows=[dict(secretary=False, progress=dict(window="w", recent_incoming=incoming))])
             if reverse:
                 incoming.reverse()
@@ -111,7 +120,8 @@ class ReviewContract(unittest.TestCase):
                     return [dict(chain[0], event="different-event")]
                 if parent_pending and t == "a":
                     return [dict(chain[0], phase="pending_review", review=None)]
-                return [r for r in chain if r["task"] in ("a", t)]
+                lineage = ("a", "b", t) if t == "d" else ("a", t)
+                return [r for r in chain if r["task"] in lineage]
 
             return review_snapshot(snapshot, assignments, evidence=evidence,
                                    events=pages.get, lookup=records.get)
@@ -145,9 +155,22 @@ class ReviewContract(unittest.TestCase):
         original, pending = progress_report(run(pending=True))
         self.assertEqual(original["next_step"], "none")
         self.assertEqual(pending["next_step"], "await_reviewer")
-        ambiguous = progress_report(run(fork=True))[0]
-        self.assertEqual(ambiguous["next_step"], "check_linked_repair")
-        self.assertNotIn("successor_delivery", ambiguous)
+        for reverse in (False, True):
+            forked = run(fork=True, reverse=reverse)
+            rows = {r["delivery"]: r for r in progress_report(forked)}
+            ambiguous = rows["delivery-a"]
+            self.assertEqual(ambiguous["next_step"], "check_linked_repair")
+            self.assertNotIn("successor_delivery", ambiguous)
+            for child in ("delivery-b", "delivery-c"):
+                self.assertEqual(rows[child]["next_step"], "verify_review")
+                self.assertNotIn("review_evidence", rows[child])
+            self.assertIn("accepted=0 unknown=2", sc.recent_reviews("p", forked["windows"], forked["reviews"]))
+            hidden = run(fork=True, reverse=reverse, hidden_middle=True)
+            for child in ("delivery-c", "delivery-d"):
+                self.assertEqual(hidden["reviews"]["w", child], {"review": "unknown"})
+            linear = run(reverse=reverse, hidden_middle=True)
+            self.assertEqual(linear["reviews"]["w", "delivery-d"]["review"], "accepted")
+            self.assertNotIn("successor", linear["reviews"]["w", "delivery-a"])
         for platform in ("qq", "weixin"):
             with closing(sc.open_store(":memory:")) as db:
                 peer = sc.Peer(platform, "work", "owner", "owner", True)

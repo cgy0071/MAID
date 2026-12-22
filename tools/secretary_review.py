@@ -23,13 +23,18 @@ def review_snapshot(snapshot, assignments, *, evidence, events, lookup):
                     _, task, seq, event = links[-1]
                     reviews[pair]["evidence"] = dict(task=task, receipt_seq=seq, event=event,
                                                      generation=len(links))
+    # A repair has one successor. Include intermediate links even when a
+    # previous round has already fallen out of the recent-window snapshot.
+    for links in chains.values():
+        for previous, following in zip(links, links[1:]):
+            successors.setdefault(previous[0], set()).add(following[0])
     # Incoming records may be newest first. Check shorter chains first so a
     # disputed intermediate round cannot validate a later repair.
     for pair, links in sorted(chains.items(), key=lambda item: len(item[1])):
         if len(links) < 2:
             continue
         for index, (ancestor, task, _, _) in enumerate(links[:-1], 1):
-            if ancestor in assignments and assignments[ancestor] != task:
+            if len(successors[ancestor]) != 1 or (ancestor in assignments and assignments[ancestor] != task):
                 reviews[pair] = {"review": "unknown"}
                 break
             # Older rounds may be outside the host's recent history. When
@@ -40,14 +45,13 @@ def review_snapshot(snapshot, assignments, *, evidence, events, lookup):
                     or chains.get(ancestor) != links[:index]):
                 reviews[pair] = {"review": "unknown"}
                 break
-        else:
-            parent = links[-2][0]
-            successors.setdefault(parent, set()).add(pair)
     # Keep the historical verdict. Only retire its reminder when the next
     # round is independently visible, verified and unambiguous.
     for parent, children in successors.items():
         if reviews.get(parent, {}).get("review") == "repair" and len(children) == 1:
-            reviews[parent]["successor"] = next(iter(children))
+            child = next(iter(children))
+            if reviews.get(child, {}).get("review", "unknown") != "unknown":
+                reviews[parent]["successor"] = child
     return dict(snapshot, reviews=reviews)
 
 
