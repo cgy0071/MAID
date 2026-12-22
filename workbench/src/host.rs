@@ -1301,8 +1301,15 @@ impl Hub{
  }
  "reply"=>{let task=v["task"].as_str().context("Missing task")?;let msg=v["summary"].as_str().context("Missing summary")?;ensure!(!msg.trim().is_empty() && msg.len()<=4096 && !msg.chars().any(char::is_control),"Invalid summary");
  ensure!(!bridge::is_delivery(self.db()?,task)?,"Use maid bridge report for this delivery");
- let dst:String=self.db()?.query_row("SELECT to_window FROM tasks WHERE task_id=?",[task],|r|r.get(0))?;
+ let (dst,recorded,same):(String,bool,bool)=self.db()?.query_row(
+     "SELECT to_window,COALESCE(status='done' AND mode IN ('legacy','task') AND length(reply_summary)>0,0),
+             COALESCE(reply_summary=?2,0) FROM tasks WHERE task_id=?1",
+     rusqlite::params![task,msg],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
  ensure!(self.entries.get(&dst).is_some_and(|e|Some(e.token.as_str())==v["token"].as_str()),"Reply must come from the target window");
+ if recorded {
+     ensure!(!same,"Identical reply already recorded. Do not submit again.");
+     bail!("A different reply is already recorded. Original kept; check the task in MAID.");
+ }
  if let Some(db)=&self.db{self.entries.get_mut(&dst).context("Target window closed")?.commit_delivery_result(db)?;}
  let matching_delivery=self.entries[&dst].delivery.as_ref().is_some_and(|p|p.task==task);
  let n=self.db()?.execute("UPDATE tasks SET reply_summary=?1,status='done',delivery_started=0 WHERE task_id=?2 AND mode!='message' AND (status='sent' OR (status='queued' AND delivery_started=1 AND ?3))",rusqlite::params![msg,task,matching_delivery])?;ensure!(n==1,"Task is not awaiting a reply");

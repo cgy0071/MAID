@@ -1,5 +1,7 @@
 # MAID Secretary Guide
 
+After a task reply times out, check the original task with Alt+J. “Identical reply already recorded” means the summary is saved. Do not resend. “A different reply is already recorded” means the original was kept. Verify it and send any correction as a separate message. Do not retry an MCP attempt through the shell.
+
 If setup or Add project reports a folder conflict, choose separate folders. For example, use `D:\Work\Article` for the project and `D:\Work\Notes` for the secretary. Do not register their parent `D:\Work` as a project. If the recommended folder lies inside a project, use “Other folder...” to choose a separate location. Keep your notes and project index.
 
 Setup shows the launch request: a read-only sandbox for Codex, plan mode for AGY and Claude, and no restriction flags for other clients. Check secretary_policy in window_context. The configured_launch_flags describe configuration, not verified process isolation. Write only in the secretary workspace even after a manual restart or when no flags are set. Naming a regular window Secretary grants no privileges.

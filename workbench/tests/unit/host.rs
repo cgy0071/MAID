@@ -670,7 +670,15 @@
     let state=h.op(1,json!({"op":"tasks"}))?;
     assert_eq!(state[0]["status"],"done");assert_eq!(state[0]["submitting"],false);
     assert_eq!(state[0]["summary"],"verified reply");
-    assert!(h.op(1,receipt(&token)).is_err(),"duplicate reply must not change the ledger");
+    let changes=h.db()?.total_changes();
+    assert!(h.op(1,receipt(&token)).unwrap_err().to_string().contains("Identical reply already recorded"));
+    let mut conflict=receipt(&token);
+    conflict["summary"]=json!("changed after timeout");
+    let reason=h.op(1,conflict).unwrap_err().to_string();
+    assert!(reason.contains("different reply") && !reason.contains("verified reply"));
+    assert!(h.op(1,receipt("wrong")).unwrap_err().to_string().contains("target window"));
+    assert_eq!(h.db()?.total_changes(),changes);
+    assert_eq!(h.op(1,json!({"op":"tasks"}))?[0]["summary"],"verified reply");
 
     let blocked=h.op(1,json!({"op":"queue","from":src,"to":dst,"body":"echo withheld"}))?;
     let blocked=blocked.as_str().unwrap();

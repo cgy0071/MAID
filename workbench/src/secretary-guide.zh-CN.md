@@ -1,5 +1,7 @@
 # MAID 秘书管理手册
 
+普通任务回执超时时，先在 Alt+J 核对原任务。Identical reply already recorded 表示同一摘要已保存，不要补发。A different reply is already recorded 表示摘要冲突，原记录保留，请核对后另发普通消息说明更正。不要在 MCP 调用后换命令行重试。
+
 添加项目或设置秘书时若提示目录冲突，请选两个互不包含的目录。例如项目用 `D:\Work\Article`，秘书用 `D:\Work\Notes`，不要再把整个 `D:\Work` 注册为项目。若推荐目录位于项目中，选择“Other folder...”指定独立目录。无需删除笔记或项目索引。
 
 设置页显示启动请求：Codex 请求只读沙箱，AGY 和 Claude 请求计划模式，其他客户端目前不附加限制参数。通过 window_context 查看 secretary_policy；configured_launch_flags 是配置值，不能证明当前进程已隔离。即使参数为空或手动重启了客户端，也只能在秘书工作目录内写入。普通窗口改名为 Secretary 不会获得秘书权限。
