@@ -10,6 +10,8 @@ MAID 将适配器编译进程序，用户无需安装插件。用 `maid --client
 
 ## 新增客户端
 
+普通任务的回执方式在适配器中用 `receipt` 声明：`CodexTool` 和 `DshTool` 指定各自的 MCP 工具，Claude 和 Pi 用 `Bash` 处理程序路径，默认使用 PowerShell。此项不授予桥接权限。普通消息、Shell 直接输入和带约束的工作流投递不经过此格式化步骤。
+
 启用连续接收前先注册 `editor` 探测器。Codex、AGY 检查可见行中的草稿、工作状态和阻塞提示；DSH 检查完整输入框及续行；Windows Shell 由宿主核对光标和路径。仅 Codex、AGY 声明 `automatic=true`，且必须具备输入区探测能力，仍受宿主策略和输入权限制。
 
 在客户端注册行声明可选能力。`idle` 识别空输入框，未声明时探测返回 false。`prompt_limit` 默认检查最近 20 个可见行，AGY 的启动菜单需要检查整个屏幕。`windows_input` 仅在 Windows 上转换手动输入和排队任务的字节，须保留粘贴边界及非文本字节。提交前检查和最终回车由宿主负责。

@@ -249,7 +249,61 @@ pub fn bridge_access(kind: &str) -> Option<BridgeAccess> {
     find(kind).and_then(|adapter| adapter.bridge)
 }
 
+#[derive(Clone, Copy, Default)]
+enum Receipt {
+    #[default]
+    PowerShell,
+    Bash,
+    CodexTool,
+    DshTool,
+}
+
+pub fn task_prompt(kind: &str, body: &str, task: &str) -> std::io::Result<String> {
+    let receipt = find(kind).map(|a| a.receipt).unwrap_or_default();
+    let instruction = match receipt {
+        Receipt::CodexTool => format!("Use the maid_receipts reply tool exactly once, with task_id {task} and your result as summary."),
+        Receipt::DshTool => format!("Call the mcp__maid_receipts__reply tool once with task_id {task} and your result as summary."),
+        Receipt::Bash | Receipt::PowerShell => {
+            let command = receipt_command(receipt, &std::env::current_exe()?, task);
+            format!("When finished, {command} (replace SUMMARY with your result as one quoted argument).")
+        }
+    };
+    Ok(format!("{body} [MAID task {task}. {instruction}]"))
+}
+
+fn receipt_command(receipt: Receipt, exe: &std::path::Path, task: &str) -> String {
+    let path = exe.to_string_lossy();
+    if matches!(receipt, Receipt::Bash) {
+        let quoted = path.replace('\\', "/").replace('\'', "'\\''");
+        format!("use the bash tool: '{quoted}' reply {task} 'SUMMARY'")
+    } else {
+        let quoted = path.replace('\'', "''");
+        format!("run in PowerShell: & '{quoted}' reply {task} 'SUMMARY'")
+    }
+}
+
+#[test]
+fn receipt_paths_are_quoted_for_the_target_shell() {
+    let exe = std::path::Path::new(r"D:\A B\it's here\maid.exe");
+    assert!(receipt_command(find("claude").unwrap().receipt, exe, "abc").contains(r"'D:/A B/it'\''s here/maid.exe' reply abc"));
+    assert!(receipt_command(find("pi").unwrap().receipt, exe, "abc").contains(r"'D:/A B/it'\''s here/maid.exe' reply abc"));
+    assert!(receipt_command(find("agy").unwrap().receipt, exe, "abc").contains(r"& 'D:\A B\it''s here\maid.exe' reply abc"));
+}
+
+#[test]
+fn task_instructions_follow_registered_receipt_protocol() {
+    for (kind, marker) in [("codex", "maid_receipts reply tool exactly once"),
+                           ("dsh", "mcp__maid_receipts__reply tool once"),
+                           ("claude", "use the bash tool"), ("pi", "use the bash tool"),
+                           ("agy", "run in PowerShell"), ("unknown", "run in PowerShell")] {
+        let prompt = task_prompt(kind, "正文 {task_id}", "abc").unwrap();
+        assert!(prompt.starts_with("正文 {task_id} [MAID task abc. "));
+        assert!(prompt.contains(marker), "{kind}: {prompt}");
+    }
+}
+
 pub struct Adapter {
+    receipt: Receipt,
     bridge: Option<BridgeAccess>,
     secretary: Option<Secretary>,
     editor: Option<DispatchEditor>,
@@ -269,9 +323,10 @@ pub struct Adapter {
 }
 
 macro_rules! adapters {
-    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, bridge=$bridge:expr)? $(, secretary=$secretary:expr)? $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
+    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, receipt=$receipt:ident)? $(, bridge=$bridge:expr)? $(, secretary=$secretary:expr)? $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
         pub const CLIENTS: &[&str] = &[$($kind),+];
         const ALL: &[Adapter] = &[$(Adapter {
+            receipt: adapters!(@receipt $($receipt)?),
             bridge: adapters!(@probe $($bridge)?),
             secretary: adapters!(@probe $($secretary)?),
             editor: adapters!(@probe $($editor)?),
@@ -287,6 +342,8 @@ macro_rules! adapters {
     };
     (@auto) => { false };
     (@auto $value:literal) => { $value };
+    (@receipt) => { Receipt::PowerShell };
+    (@receipt $receipt:ident) => { Receipt::$receipt };
     (@launch) => { Launch::Plain };
     (@launch $launch:ident) => { Launch::$launch };
     (@probe) => { None };
@@ -295,13 +352,13 @@ macro_rules! adapters {
 
 adapters! {
     ("shell", None, None, cfg!(windows), None, editor=DispatchEditor::Shell),
-    ("codex", None, Some(Resume::Id("resume")), true, Managed, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--sandbox", "read-only"], prompt_flag: None }, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle), editor=DispatchEditor::Rows(codex::ready), automatic=true),
-    ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, bridge=BridgeAccess::Messages, secretary=Secretary { limits: &["--permission-mode", "plan"], prompt_flag: None }, launch=ClaudeConfig, blocker=claude::blocker),
+    ("codex", None, Some(Resume::Id("resume")), true, Managed, receipt=CodexTool, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--sandbox", "read-only"], prompt_flag: None }, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle), editor=DispatchEditor::Rows(codex::ready), automatic=true),
+    ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, receipt=Bash, bridge=BridgeAccess::Messages, secretary=Secretary { limits: &["--permission-mode", "plan"], prompt_flag: None }, launch=ClaudeConfig, blocker=claude::blocker),
     ("agy", None, Some(Resume::Id("--conversation")), false, Managed, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--mode", "plan"], prompt_flag: Some("--prompt-interactive") }, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=('>',agy::idle), windows_input=agy::windows_input, prompt_limit=usize::MAX, editor=DispatchEditor::Rows(agy::ready), automatic=true),
-    ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, launch=DshPatch, blocker=dsh::blocker, editor=DispatchEditor::Text(dsh::dsh_editor_visible)),
+    ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, receipt=DshTool, launch=DshPatch, blocker=dsh::blocker, editor=DispatchEditor::Text(dsh::dsh_editor_visible)),
     ("grok", None, Some(Resume::Id("--resume")), false, Managed, exit=exit::GROK, blocker=grok::blocker, activity=grok::activity),
     ("opencode", None, None, false, None, secretary=Secretary { limits: &[], prompt_flag: Some("--prompt") }),
-    ("pi", None, Some(Resume::PiLog("--session")), false, ManualResume, secretary=Secretary { limits: &[], prompt_flag: None }, launch=PiExtension, blocker=pi::blocker),
+    ("pi", None, Some(Resume::PiLog("--session")), false, ManualResume, receipt=Bash, secretary=Secretary { limits: &[], prompt_flag: None }, launch=PiExtension, blocker=pi::blocker),
     ("gemini", Some("@google/gemini-cli"), None, false, None),
     ("openclaw", Some("openclaw"), None, false, None, launch=Tui),
     ("hermes", None, None, false, None),

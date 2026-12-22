@@ -672,24 +672,6 @@ fn hints_are_client_specific_and_leave_ambiguous_output_pending(){
     assert_eq!(target_hint("dsh","MAID_REPLY_TOKEN"),None);
 }
 
-fn receipt_command(kind: &str, exe: &Path, task: &str) -> String {
-    let path = exe.to_string_lossy();
-    if matches!(kind,"claude"|"pi") {
-        let quoted = path.replace('\\', "/").replace('\'', "'\\''");
-        format!("use the bash tool: '{quoted}' reply {task} 'SUMMARY'")
-    } else {
-        let quoted = path.replace('\'', "''");
-        format!("run in PowerShell: & '{quoted}' reply {task} 'SUMMARY'")
-    }
-}
-
-#[test]
-fn receipt_paths_are_quoted_for_the_target_shell() {
-    let exe = Path::new(r"D:\A B\it's here\maid.exe");
-    assert!(receipt_command("claude", exe, "abc").contains(r"'D:/A B/it'\''s here/maid.exe' reply abc"));
-    assert!(receipt_command("pi", exe, "abc").contains(r"'D:/A B/it'\''s here/maid.exe' reply abc"));
-    assert!(receipt_command("agy", exe, "abc").contains(r"& 'D:\A B\it''s here\maid.exe' reply abc"));
-}
 
 fn dsh_exit_matches(text:&str,id:&str)->bool {
     text.lines().rev().find(|s|!s.trim().is_empty())
@@ -1138,17 +1120,11 @@ impl Hub{
             let delivery=if matches!(mode.as_str(),"awo"|"notice"){e.session.checked_prompt(kind,&body,expected)}else if mode=="message"{
                 if kind=="shell"{e.session.submit_task(format!("{body}\r").into_bytes(),None)}
                 else{e.session.prompt(kind,&body)}
-            }else if e.info.kind=="codex"{
-                e.session.prompt(&e.info.kind,&format!("{body} [MAID task {task}. Use the maid_receipts reply tool exactly once, with task_id {task} and your result as summary.]"))
-            }else if e.info.kind=="dsh"{
-                e.session.prompt(&e.info.kind,&format!("{body} [MAID task {task}. Call the mcp__maid_receipts__reply tool once with task_id {task} and your result as summary.]"))
-            }else if e.info.kind=="shell"{
+            }else if kind=="shell"{
                 e.session.submit_task(format!("{}\r",body.replace("{task_id}",&task)).into_bytes(),None)
             }else{
-                std::env::current_exe().map_err(anyhow::Error::from).and_then(|exe|{
-                    let receipt=receipt_command(&e.info.kind,&exe,&task);
-                    e.session.prompt(&e.info.kind,&format!("{body} [MAID task {task}. When finished, {receipt} (replace SUMMARY with your result as one quoted argument).]"))
-                })
+                crate::adapters::task_prompt(kind,&body,&task).map_err(anyhow::Error::from)
+                    .and_then(|prompt|e.session.prompt(kind,&prompt))
             };
             match delivery{
                 Ok(ack)=>e.delivery=Some(TrackedDelivery{task,ack,result:None}),
