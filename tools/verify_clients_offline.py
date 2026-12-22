@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +23,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("temp_root", type=Path, help="Existing writable scratch directory")
     parser.add_argument("--check", action="store_true", help="Check free space only")
+    parser.add_argument("--claude", action="store_true", help="Include local Claude CLI MCP reply")
     args = parser.parse_args()
     root = args.temp_root.resolve(strict=True)
     if not root.is_dir():
@@ -35,15 +37,21 @@ def main():
     state = tempfile.mkdtemp(prefix="maid-clients-", dir=root)
     print("Isolated test state:", state, flush=True)
     env = dict(os.environ, TMP=state, TEMP=state, TMPDIR=state)
+    cases = CASES
+    if args.claude:
+        if not shutil.which("claude.exe"):
+            parser.error("--claude requires claude.exe on PATH")
+        env["MAID_TEST_PYTHON"] = sys.executable
+        cases += ("host::bridge::tests::claude_reply_offline",)
     result = subprocess.run(
         ["cargo", "test", "--locked", "--manifest-path", "workbench/Cargo.toml",
-         "--", "--ignored", "--exact", *CASES],
+         "--", "--ignored", "--exact", *cases],
         cwd=ROOT, env=env, stdout=subprocess.PIPE, encoding="utf-8", errors="replace",
     )
     print(result.stdout.encode("ascii", "backslashreplace").decode("ascii"), end="")
     result.check_returncode()
     lines = set(result.stdout.splitlines())
-    missing = [case for case in CASES if f"test {case} ... ok" not in lines]
+    missing = [case for case in cases if f"test {case} ... ok" not in lines]
     if missing:
         raise SystemExit("Missing client results: " + ", ".join(missing))
 

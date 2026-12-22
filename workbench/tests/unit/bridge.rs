@@ -179,13 +179,60 @@
         Ok(())
     }
 
-    fn relay_mcp(dir:&Path,mut submit:impl FnMut(Value)->Result<Value>)->Result<()> {
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires local Claude CLI and MAID_TEST_PYTHON"]
+    fn claude_reply_offline()->Result<()> {
+        let (mut h,a,b)=fixture("claude-reply")?;
+        let dst=field(&b,"session_id")?;
+        let entry=h.entries.get_mut(dst).unwrap();
+        entry.info.kind="claude".into();
+        entry.history=None;
+        let token=entry.token.clone();
+        h.op(1,json!({"op":"receive-stop","id":dst}))?;
+        let task=h.op(1,json!({"op":"queue","from":a["session_id"],"to":dst,"body":"fixture"}))?;
+        let task=task.as_str().unwrap();
+        assert_eq!(h.db()?.execute("UPDATE tasks SET status='sent',mode='task' WHERE task_id=?",[task])?,1);
+        let dir=Path::new(&h.state).join("claude");
+        std::fs::create_dir(&dir)?;
+        let mut child=std::process::Command::new(std::env::var("MAID_TEST_PYTHON")?)
+            .args(["-I","-B","tests/claude_reply.py"]).arg(&dir).arg(task).spawn()?;
+        let start=std::time::Instant::now();
+        let calls=std::cell::Cell::new(0);
+        loop {
+            if let Some(status)=child.try_wait()? {
+                assert!(status.success());
+                break
+            }
+            let hub=std::cell::RefCell::new(&mut h);
+            let result=relay_with_reply(&dir,|_|bail!("Unexpected bridge call"),|id,msg|{
+                calls.set(calls.get()+1);
+                hub.borrow_mut().op(1,json!({"op":"reply","task":id,"summary":msg,"token":token}))?;
+                Ok(())
+            });
+            if result.is_err() || start.elapsed().as_secs()>45 {
+                let _=child.kill();
+                let _=child.wait();
+                result?;
+                bail!("Claude fixture timeout")
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(calls.get(),1);
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE task_id=? AND status='done' AND reply_summary='回执 ‘验证’'",[task],|r|r.get::<_,i64>(0))?,1);
+        Ok(())
+    }
+
+    fn relay_mcp(dir:&Path,submit:impl FnMut(Value)->Result<Value>)->Result<()> {
+        relay_with_reply(dir,submit,|_,_|bail!("Unexpected reply"))
+    }
+    fn relay_with_reply(dir:&Path,mut submit:impl FnMut(Value)->Result<Value>,reply:impl Fn(&str,&str)->Result<()>)->Result<()> {
         let request=dir.join("request");
         if !request.try_exists()? {return Ok(())}
         let data=std::fs::read(&request)?;
         std::fs::remove_file(request)?;
         let mut output=Vec::new();
-        crate::receipt_tool::protocol(&data[..],&mut output,&mut submit,|_,_|bail!("Unexpected reply"))?;
+        crate::receipt_tool::protocol(&data[..],&mut output,&mut submit,reply)?;
         let temp=dir.join("response.tmp");
         std::fs::write(&temp,output)?;
         std::fs::rename(temp,dir.join("response"))?;
