@@ -856,7 +856,8 @@ env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
         let (mut h,agy,codex)=fixture("mixed")?;
         let src=field(&codex,"session_id")?;
         let dst=field(&agy,"session_id")?;
-        let (_home,key)=resume_peer(&mut h,src,"secretary",Duration::from_secs(45))?;
+        let (home,key)=resume_peer(&mut h,src,"secretary",Duration::from_secs(75))?;
+        let log=home.join("sessions").join(key.log.context("Missing secretary log")?);
         let (session,project)=super::super::tests::isolated_agy_startup()?;
         let target=h.entries.get_mut(dst).unwrap();
         target.session=session;
@@ -869,7 +870,8 @@ env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
         let to=call(&mut h,&codex,contacts.clone())?[0]["identity"].clone();
         assert_eq!(to["scope"],"window_message");
         assert_eq!(to["session_id"],dst);
-        assert_eq!(call(&mut h,&agy,contacts.clone())?[0]["identity"]["conversation_id"],key.id);
+        let secretary=call(&mut h,&agy,contacts.clone())?[0]["identity"].clone();
+        assert_eq!(secretary["conversation_id"],key.id);
         let mut delivery=None;
         for (rows,cols) in [(36,120),(24,84),(48,160)] {
             h.entries[dst].session.resize(rows,cols)?;
@@ -896,12 +898,44 @@ env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
             assert_eq!(state["reason"],hint);
             eprintln!("{cols}x{rows}: {hint}");
         }
+        // Exercise the live-window sender through the test hub. No input to AGY onboarding.
+        let marker="隔离回传 ‘等待初始化’";
+        let reverse=json!({"op":"message","key":"setup","body":marker,"to":secretary});
+        h.op(3,json!({"op":"acquire","id":src}))?;
+        let sent=call(&mut h,&agy,reverse.clone())?;
+        assert_ne!(sent["id"],delivery.unwrap());
+        for _ in 0..3 {
+            h.pump()?;
+            let held=call(&mut h,&agy,json!({"op":"lookup","key":"setup"}))?;
+            assert_eq!(held["id"],sent["id"]);
+            assert_eq!(held["status"],"queued");
+            assert_eq!(held["reason"],"input_held");
+        }
+        assert!(!std::fs::read_to_string(&log)?.contains(marker));
+        h.op(3,json!({"op":"release","id":src}))?;
+        let deadline=Instant::now()+Duration::from_secs(18);
+        loop {
+            h.pump()?;
+            let row=call(&mut h,&agy,json!({"op":"lookup","key":"setup"}))?;
+            assert_eq!(row["id"],sent["id"]);
+            if row["status"]=="delivered" && std::fs::read_to_string(&log)?.contains("Offline fixture reply"){break}
+            ensure!(Instant::now()<deadline,"Reverse delivery: {} {}",row["status"],row["reason"]);
+            thread::sleep(Duration::from_millis(80));
+        }
+        assert_eq!(call(&mut h,&agy,reverse)?["id"],sent["id"]);
         h.entries.get_mut(src).unwrap().info.secretary=false;
         h.pump()?;
+        assert!(call(&mut h,&agy,json!({"op":"message","key":"revoked","body":"After revocation","to":secretary})).is_err());
+        let history=std::fs::read_to_string(&log)?;
+        let count=history.lines().filter_map(|line|serde_json::from_str::<Value>(line).ok())
+            .filter(|e|e["type"]=="event_msg" && e["payload"]["type"]=="user_message")
+            .map(|e|e["payload"]["message"].as_str().unwrap_or_default().matches(marker).count()).sum::<usize>();
+        assert_eq!(count,1);
+        assert!(!history.contains("After revocation"));
         assert_eq!(call(&mut h,&codex,contacts)?,json!([]));
         let state=call(&mut h,&codex,json!({"op":"lookup","key":"setup"}))?;
         assert_eq!(state["reason"],"binding_changed");
-        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,1);
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,2);
         assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks WHERE delivery_started=0 AND sent_at=0 AND status='failed'",[],|r|r.get::<_,i64>(0))?,1);
         Ok(())
     }

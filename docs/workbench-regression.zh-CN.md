@@ -111,6 +111,8 @@ D:/anaconda/python.exe 3.12.4 配本地 AWO 工作树，Rust host::bridge::tests
 
 Windows 独立 TEMP 下运行 `cargo test --locked --manifest-path workbench/Cargo.toml -- --ignored mixed_agy_codex_startup_offline agy_clean_startup_gate`，2/2 通过。并行测试使用进程内递增编号隔离 AGY 目录，避免同时创建同一路径。Rust 默认回归 299 通过、0 失败、39 默认跳过。
 
+2026-12-22 补测：`mixed_agy_codex_startup_offline` 通过（5.04 秒）。两方向同时使用 setup 键，分别得到独立编号。测试程序通过隔离 AGY 窗口的 bridge 请求向恢复的 Codex 秘书发送中文消息，秘书持有输入租约时连续三次检查均为 queued / input_held，日志无正文。释放后原编号自动 delivered，回环模型应答，重试同键后 Codex 用户消息只出现一次。撤销秘书身份后反向新请求被拒，正向原消息未发送即失效。真实 AGY 仍处于主题选择，未验证登录后恢复和模型自主发送。以下为之前的单向记录。
+
 真实 Codex 从合成历史恢复，使用回环模型。真实 AGY 使用独立配置和 --sandbox --no-server。普通跨项目联系人为空；赋予测试 Codex 秘书身份后，未绑定历史的 AGY 仅开放 window_message，反向联系人可核对 Codex 恢复编号。120×36、84×24、160×48 下均为 Needs input / agy_theme_setup，同键普通消息保持同一编号且排队原因一致。撤销秘书身份后联系人消失，唯一记录为 failed / binding_changed，未开始投递。未向主题页输入，未验证登录后 AGY 双向送达。
 
 ## 2026-12-22 两个已恢复 Codex 的跨项目普通消息
