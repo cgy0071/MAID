@@ -98,6 +98,10 @@ When the installer reports a compatible host, keep your conversations open. Two 
 
 Run `maid --diagnose` again and look for `Host: compatible`. Verify each original window and task. This recovery restored 12/12 conversations. If counts or identities differ, retain logs and backups and investigate missing entries before retrying.
 
+## AGY eligibility check failed
+
+After an eligibility check failure, a visible `>` prompt and a saved ID do not prove service readiness. Check connectivity and sign-in, keep the entry, and verify the last delivery in the original window before retrying. For a folder trust prompt, verify the specific path; do not broaden permissions to dismiss it.
+
 ## A message is queued or waiting for a receipt
 
 If a queued message shows `project_trust`, ask the user to inspect the folder in the client first. Once resolved, look up the same key. If it shows `awaiting_grant`, the recipient can allow receipt. Do not resend.

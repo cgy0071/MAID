@@ -2301,9 +2301,34 @@ fn registry_after_forced_host_exit_two_frontends()->Result<()>{
  #[test]
  #[ignore="requires AGY, an isolated trusted folder and one authorized test prompt"]
  fn isolated_secretary_agy_identity()->Result<()>{
+    agy_identity_fixture(false)
+ }
+ #[test]
+ #[ignore="requires AGY, an isolated trusted folder and two authorized test prompts"]
+ fn isolated_secretary_agy_roundtrip()->Result<()>{
+    agy_identity_fixture(true)
+ }
+ fn agy_identity_fixture(interactive:bool)->Result<()>{
     let dir=std::path::PathBuf::from(std::env::var("MAID_AGY_TEST_DIR")?).canonicalize()?;
     ensure!(dir.file_name().unwrap().to_string_lossy().starts_with("agy-live-"),"Use a test workspace");
-    let prompt="Reply with exactly MAID_ID_OK. No tools, no files, no other actions.";
+    let prompt="Join MAID_ID and OK with an underscore. Reply with only the result. No tools or files.";
+    let wait_reply=|session:&Session,marker:&str|->Result<()>{
+        let deadline=Instant::now()+Duration::from_secs(60);
+        loop{
+            {
+                let p=session.parser.lock().unwrap();
+                let screen=p.screen();
+                let hint=target_hint("agy",screen);
+                let activity=activity_label("agy",screen);
+                ensure!(!matches!(hint,Some("project_trust"|"agy_eligibility_failed"|"agy_theme_setup"|"agy_data_consent")),
+                    "AGY blocked before {marker}: {hint:?}, {activity}");
+                if screen.contents().contains(marker) && empty_dispatch_prompt("agy",screen)
+                    && !client_blocks_submission("agy",screen){return Ok(())}
+                ensure!(session.alive() && Instant::now()<deadline,"AGY did not finish {marker}: {hint:?}, {activity}");
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    };
     let args=crate::adapters::secretary_args("agy",Some(prompt));
     let s=Session::spawn_with_args(&dir,"agy",36,120,Some(true),&[],&args)?;
     let until=Instant::now()+Duration::from_secs(36);
@@ -2312,6 +2337,9 @@ fn registry_after_forced_host_exit_two_frontends()->Result<()>{
         if let Ok(key)=&result{
             crate::history::verify_saved_identity(key,&dir)?;
             let (flag,arg)=key.launch_args(&dir)?;
+            if interactive{
+                wait_reply(&s,"MAID_ID_OK").context("initial AGY response")?;
+            }
             drop(s);
             let mut resume=crate::adapters::secretary_args("agy",None);
             resume.extend([flag,arg.as_str()]);
@@ -2324,6 +2352,14 @@ fn registry_after_forced_host_exit_two_frontends()->Result<()>{
             loop {
                 if let Ok(again)=crate::history::discover_owned(&dir,&reopened,"agy"){
                     ensure!(again.id==key.id,"AGY restored a different conversation");
+                    if interactive{
+                        wait_reply(&reopened,"MAID_ID_OK").context("restored AGY transcript")?;
+                        let sent=reopened.prompt("agy","Join RESUMED and OK with an underscore. Reply only with the result. No tools or files.")?
+                            .recv_timeout(Duration::from_secs(5))?;
+                        ensure!(matches!(sent,crate::session::Submission::Submitted),"AGY submission blocked");
+                        wait_reply(&reopened,"RESUMED_OK")?;
+                        ensure!(crate::history::discover_owned(&dir,&reopened,"agy")?.id==key.id,"AGY switched identity after input");
+                    }
                     return Ok(())
                 }
                 ensure!(reopened.alive() && Instant::now()<deadline,"AGY did not reclaim original history");
