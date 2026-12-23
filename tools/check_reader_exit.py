@@ -92,6 +92,9 @@ def exercise(base, cycles):
         original = client(234)
         tap("prompt")
         until("TYPING")
+        submitted = project / "submitted.txt"
+        term.write("local-")
+        until("local-")
         phone = winpty.PtyProcess.spawn([str(exe), "--index", str(index)], cwd=str(base),
                                        env=dict(env, MAID_LOW_TRAFFIC="1"), dimensions=(40, 90),
                                        backend=winpty.Backend.ConPTY)
@@ -108,11 +111,24 @@ def exercise(base, cycles):
             tap("Take over", phone)
             until("TYPING", phone)
             until("READ ONLY")
+            phone.write("“远程输入”")
+            until("远程输入", phone)
+            assert not submitted.exists(), "Draft submitted during remote takeover"
             term.write("\r")
             until("Take over")
             term.write("\x1b[17~")
             until("TYPING")
             until("READ ONLY", phone)
+            assert not submitted.exists(), "Draft submitted during local handback"
+            term.write("-back")
+            until("-back")
+            term.write("\r")
+            deadline = time.monotonic() + 5
+            while not submitted.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            actual = submitted.read_text(encoding="utf-8")
+            assert actual == "local-“远程输入”-back", ascii(actual)
+            print("PASS: one intact Chinese draft across both input transfers")
             tap("Read only")
             until("READ ONLY")
             assert client(234) == original

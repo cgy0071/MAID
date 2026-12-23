@@ -84,6 +84,40 @@ fn boundary_at_or_after(text:&str,at:usize)->usize {
 }
 // ConPTY can strip bracketed-paste markers and report CRLF as two
 // independent Enter presses. Collect the burst before dispatching shortcuts.
+// ConPTY can encode smart quotes as Alt-code completions (release only).
+// Normalize before burst collection, without duplicating paired key events.
+#[derive(Default)]
+struct QuoteKeys(std::collections::HashSet<char>);
+impl QuoteKeys {
+    fn normalize(&mut self,mut event:Event)->Event {
+        match &mut event {
+            Event::FocusLost=>self.0.clear(),
+            Event::Key(k)=>if let K::Char(c @ ('‘'|'’'|'“'|'”'))=k.code {
+                if k.kind==KeyEventKind::Release {
+                    if !self.0.remove(&c) && k.modifiers.is_empty(){k.kind=KeyEventKind::Press;}
+                }else{self.0.insert(c);}
+            },
+            _=>{}
+        }
+        event
+    }
+}
+#[test]
+fn quote_completion_does_not_duplicate_real_key_presses(){
+    let mut quotes=QuoteKeys::default();
+    let mut text=String::new();
+    for c in "‘’“”".chars(){
+        for kind in [KeyEventKind::Press,KeyEventKind::Release,KeyEventKind::Release]{
+            let event=Event::Key(KeyEvent::new_with_kind(K::Char(c),Mod::NONE,kind));
+            if let Some(ch)=paste_char(&quotes.normalize(event)){text.push(ch)}
+        }
+    }
+    assert_eq!(text,"‘‘’’““””");
+    for code in [K::Char('a'),K::Enter,K::Esc]{
+        let e=Event::Key(KeyEvent::new_with_kind(code,Mod::NONE,KeyEventKind::Release));
+        assert_eq!(quotes.normalize(e.clone()),e);
+    }
+}
 fn paste_char(e:&Event)->Option<char>{
     let Event::Key(k)=e else{return None};
     if k.kind==KeyEventKind::Release{return None}
@@ -2915,6 +2949,8 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
     a.layout.remote_detected=remote_terminal();
     a.layout.remote_override=traffic_mode(std::env::var("MAID_LOW_TRAFFIC").ok().as_deref());
     let mut interaction=Instant::now();
+    let mut quotes=QuoteKeys::default();
+    let mut read_event=||event::read().map(|e|if cfg!(windows){quotes.normalize(e)}else{e});
     let mut pending=None; let mut dirty=true; let mut hit=(Rect::default(),Vec::new());
     let mut drawn=ratatui::layout::Size::default();
     let mut repaint=Repaint::default();
@@ -2986,9 +3022,9 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
         let delay=sample_delay(remote,focused,interaction.elapsed()<Duration::from_millis(650));
         if interval.swap(delay,std::sync::atomic::Ordering::Relaxed)>delay{snapshots.thread().unpark();}
         dirty|=view.update(&mut a,focused,Instant::now());
-        let input=if let Some(e)=pending.take(){e}else{if !event::poll(Duration::from_millis(12))?{continue}event::read()?};
+        let input=if let Some(e)=pending.take(){e}else{if !event::poll(Duration::from_millis(12))?{continue}read_event()?};
         let input=if cfg!(windows) && (a.typing || (!a.save_focus && text_field(&mut a.page).is_some())){
-            collect_paste(input,&mut pending,|wait|Ok(if event::poll(wait)?{Some(event::read()?)}else{None}))?
+            collect_paste(input,&mut pending,|wait|Ok(if event::poll(wait)?{Some(read_event()?)}else{None}))?
         }else{input};
         match &input {
             Event::FocusLost=>{workspace::stop_drag(&mut a);dirty=true;focused=false;view.claim=false;continue}
@@ -3017,7 +3053,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                         let help=if status.is_empty(){"↑↓ Move  Space Mark  C Copy  A All  Esc Back"}else{&status};
                         f.render_widget(Paragraph::new(help).style(themed(a.color,Color::Yellow)),Rect::new(0,area.bottom(),area.width,1));
                     })?;
-                    match event::read()? {
+                    match read_event()? {
                         Event::Key(k) if k.kind!=KeyEventKind::Release=>{
                             status.clear();
                             match k.code {
@@ -3098,7 +3134,7 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
                     if let Err(error)=wheel(&mut a,hit.0,m){a.note=error.to_string();}
                     for _ in 1..32 {
                         if !event::poll(Duration::ZERO)?{break}
-                        match event::read()? {
+                        match read_event()? {
                             Event::Mouse(n) if matches!(n.kind,MouseEventKind::ScrollUp|MouseEventKind::ScrollDown)=>{
                                 if let Err(error)=wheel(&mut a,hit.0,n){a.note=error.to_string();}
                             },
