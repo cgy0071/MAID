@@ -2588,6 +2588,51 @@ fn redraw_key(a:&App,k:&KeyEvent)->bool{
 
 // A console can change size without delivering Event::Resize. Read the
 // backend geometry before using the last frame's hitboxes or fitting a PTY.
+// Some remote consoles accept the indexed colors used by the sidebar but
+// ignore 24-bit SGR. Convert only the outgoing frame, never the shared PTY.
+fn indexed_rgb(color: Color) -> Color {
+    let Color::Rgb(r,g,b)=color else {return color};
+    fn level(v:u8)->u8 {
+        match v {0..=47=>0,48..=114=>1,_=>2+(v-115)/40}
+    }
+    let cube=[level(r),level(g),level(b)];
+    let gray=((u16::from(r)+u16::from(g)+u16::from(b))/3).clamp(8,238);
+    let step=((gray-8+5)/10) as u8;
+    let distance=|target:[u8;3]| [r,g,b].into_iter().zip(target)
+        .map(|(v,t)|(i32::from(v)-i32::from(t)).pow(2)).sum::<i32>();
+    if distance([8+step*10;3]) < distance(cube.map(|i|[0,95,135,175,215,255][i as usize])) {
+        Color::Indexed(232+step)
+    } else {
+        Color::Indexed(16+36*cube[0]+6*cube[1]+cube[2])
+    }
+}
+
+fn remote_palette(buffer:&mut ratatui::buffer::Buffer){
+    for cell in &mut buffer.content {
+        cell.fg=indexed_rgb(cell.fg);
+        cell.bg=indexed_rgb(cell.bg);
+    }
+}
+
+#[test]
+fn remote_chat_preserves_rgb_as_indexed_across_reflow(){
+    let mut p=vt100::Parser::new(2,80,0);
+    p.process("\x1b[1;38;2;255;0;0;48;2;38;38;38m中文\x1b[0;38;5;42mX".as_bytes());
+    let mut t=Terminal::new(ratatui::backend::TestBackend::new(4,2)).unwrap();
+    for remote in [true,false] {
+        t.draw(|f|{
+            grid(f,f.area(),p.screen(),true,false);
+            if remote {remote_palette(f.buffer_mut());}
+        }).unwrap();
+        let buf=t.backend().buffer();
+        assert_eq!(buf[(0,0)].fg,if remote{Color::Indexed(196)}else{Color::Rgb(255,0,0)});
+        assert_eq!(buf[(0,0)].bg,if remote{Color::Indexed(235)}else{Color::Rgb(38,38,38)});
+        assert!(buf[(0,0)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buf[(0,1)].fg,Color::Indexed(42));
+        assert_eq!(buf[(0,1)].bg,Color::Reset);
+    }
+}
+
 fn refresh_layout<B: ratatui::backend::Backend>(
     term: &mut Terminal<B>,
     app: &mut App,
@@ -2600,6 +2645,7 @@ fn refresh_layout<B: ratatui::backend::Backend>(
             *drawn = frame.area().as_size();
             *hit = draw(frame, app);
             workspace::draw_selection(frame, app);
+            if app.color && remote_active(app) {remote_palette(frame.buffer_mut());}
         })?;
     }
     Ok(())

@@ -16,6 +16,8 @@ Ctrl+F searches a snapshot of the active terminal buffer, newest first, up to 1 
 
 Press `?` on the home screen. The guide shows the remote mode for this window. Press `R` or click **Remote mode** in the footer to switch between Auto, On and Off. Auto detects UU remote CMD, SSH and Windows Remote Desktop. Set `MAID_LOW_TRAFFIC=1` or `0` before launch to start with On or Off.
 
+If the sidebar has color but chats appear gray, switch remote mode to On. This maps true color to the 256-color palette in this frontend only. Off restores the original palette. Changing modes cannot restore colors the client never emitted.
+
 **Can't type over a remote connection?** Open the running managed chat and tap **Type** in the footer or press Enter. If another frontend holds input, tap **Take over** or press F6 to move control here. The previous frontend becomes read-only. To wait for release instead, press Enter (**Retry**). Check the existing draft before sending. If the owner changed, check the window again before taking over. For a stopped chat, choose **Restart** first. For a read-only external window, type in the original client.
 
 A remote reader wraps the shared terminal locally. Typing gives that window control of the client size. To restore the desktop view, press `Ctrl+]` or tap **Read only** in the typing window, then focus the desktop chat at the latest output. Use `Ctrl+L` to retry from preview or read-only mode. Keep the chat open.

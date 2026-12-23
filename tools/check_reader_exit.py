@@ -42,6 +42,7 @@ def exercise(base, cycles):
     index.write_text(json.dumps({"projects": {"Viewport": {"repository": "work"}}}))
     env = {k: v for k, v in os.environ.items()
            if not k.upper().startswith(("MAID", "SSH_", "AWO_", "CODEX_", "ANTHROPIC_", "OPENAI_"))}
+    env.pop("NO_COLOR", None)  # Exercise color even under a monochrome CI parent.
     system = Path(env["SYSTEMROOT"])
     env.update(USERPROFILE=str(base), CODEX_HOME=str(base / "codex"), PYTHONUTF8="1",
                MAID_NO_UPDATE_CHECK="1", PATH=os.pathsep.join(map(str, (base, system / "System32", system))))
@@ -49,12 +50,21 @@ def exercise(base, cycles):
     term = winpty.PtyProcess.spawn([str(exe), "--index", str(index)], cwd=str(base),
                                    env=env, dimensions=(72, 270), backend=winpty.Backend.ConPTY)
 
+    remote_color = threading.Event()
+
     def drain(term=term):
         try:
-            while term.read(32768):
-                pass
+            tail = ""
+            while chunk := term.read(32768):
+                if term is not desktop and not remote_color.is_set():
+                    tail += chunk
+                    if "38;5;78m" in tail or "38;5;78;" in tail:
+                        remote_color.set()
+                    tail = tail[-24:]
         except (EOFError, OSError):
             pass
+
+    desktop = term
 
     def until(label, term=term):
         end = time.monotonic() + 8
@@ -102,6 +112,7 @@ def exercise(base, cycles):
             threading.Thread(target=drain, args=(phone,), daemon=True).start()
             tap("codex", phone)
             until("prompt", phone)
+            assert remote_color.wait(2), "RGB chat prompt not emitted as indexed color"
             phone.write("\r")
             until("READ ONLY", phone)
             phone.setwinsize(40, 52)

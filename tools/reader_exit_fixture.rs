@@ -59,7 +59,7 @@ fn main() {
         if last != width {
             last = width;
             let visible = current.lock().unwrap();
-            print!("\x1b[H\x1b[2Jdemo.html:42:8\r\nnotes.md#L42\r\nWidth={width} PID={}\r\n{}\r\nprompt\r\n",
+            print!("\x1b[H\x1b[2Jdemo.html:42:8\r\nnotes.md#L42\r\nWidth={width} PID={}\r\n{}\r\n\x1b[38;2;95;215;135mprompt\x1b[0m\r\n",
                    std::process::id(), "-".repeat(width as usize));
             print!("\x1b[7;1H{}", *visible);
             std::io::stdout().flush().unwrap();
