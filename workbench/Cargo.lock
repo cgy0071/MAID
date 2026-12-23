@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "maid"
-version = "0.12.0-rc.31"
+version = "0.12.0-rc.32"
 dependencies = [
  "anyhow",
  "crossterm",
