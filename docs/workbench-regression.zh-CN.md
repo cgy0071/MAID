@@ -420,6 +420,17 @@ Python 3.12.4、3.10.11 各 41/41。按窗口与投递编号关联，重复项�
 
 Windows 安装 Codex、AGY 和 Cargo 后执行 `D:/anaconda/python.exe -B tools/verify_clients_offline.py D:/MAID-tests`。传入已存在的临时目录；加 `--check` 只检查空间，安装 Claude 后可加 `--claude` 验证 MCP 回执。每轮新建独立目录，保留测试记录，不复用旧身份。含双项目审核后为六个 Codex 实例预留 5.5 GiB，不包含其他并发构建。不能由此推算正式安装所需空间。
 
+### Windows 跨版本恢复专项
+
+使用与目标包匹配的源码，安装 Cargo、Codex CLI、Pi。准备两个受信的不同版本 ZIP 及同名 .sha256，示例：
+
+```powershell
+& D:/anaconda/python.exe -B tools/verify_clients_offline.py D:/MAID-tests --upgrade dist/MAID-0.12.0-rc.32-windows-x64.zip dist/MAID-0.12.0-rc.34-windows-x64.zip
+```
+
+--upgrade 单独执行，不与 --claude 合用。校验摘要和程序版本后依次运行 8 项 Codex 测试（含普通与单色模式崩溃恢复、未发送草稿、部分退出、人工复核、上下文）和 1 项真实 Pi 双连接重启测试。Pi 使用源码测试宿主，Codex 使用包内宿主。每项必须恰好命中并通过，缺项即失败。临时目录独立保留。该命令不覆盖 AGY 在线授权、实际模型调用或生产数据迁移。
+
+
 安装 Claude CLI 后可追加 `--claude`。第五项用真实 claude.exe、临时配置和回环模拟模型，通过 stdio 中继调用 MAID 的 MCP 协议处理器。要求只调用一次 reply、客户端收到确认、隔离宿主账本状态为 done 且中文摘要和引号完整。此项不验证在线模型、交互审批或生产宿主连接。
 
 2026-12-22 Windows 开发树，D:/anaconda/python.exe 3.12.4，追加 --claude 后 5/5 通过（89.20 秒）；Rust 默认 312 通过、45 默认忽略。

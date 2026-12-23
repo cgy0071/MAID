@@ -1,5 +1,8 @@
 """Run fresh Windows client fixtures with a caller-selected temporary volume."""
 import argparse
+import hashlib
+import io
+import zipfile
 import os
 from pathlib import Path
 import shutil
@@ -20,12 +23,66 @@ CASES = (
 MIN_FREE = (6 * 768 + 1024) * 1024**2
 
 
+UPGRADE_CASES = (
+    "packaged_codex_upgrade_offline", "packaged_plain_upgrade_offline",
+    "packaged_codex_context_offline", "packaged_codex_partial_exit_retry",
+    "packaged_codex_partial_crash", "packaged_codex_partial_launch_review",
+    "packaged_codex_ten_crashes", "packaged_codex_ten_crashes_plain",
+    "live_pi_shell_restart",
+)
+
+
+def checked_exe(archive, folder, env):
+    data = archive.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if archive.with_suffix(".sha256").read_text("ascii").strip() != f"{digest}  {archive.name}":
+        raise SystemExit(f"Invalid package digest or name: {archive.name}")
+    folder.mkdir()
+    exe = folder / "maid.exe"
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        if z.namelist().count("maid.exe") != 1:
+            raise SystemExit("Expected one root maid.exe")
+        exe.write_bytes(z.read("maid.exe"))
+    version = subprocess.check_output([exe, "--version"], cwd=folder, env=env,
+                                      text=True, timeout=15).strip()
+    if not version.startswith("MAID ") or archive.name != f"MAID-{version[5:]}-windows-x64.zip":
+        raise SystemExit("Unexpected package version")
+    print(version, digest, flush=True)
+    return str(exe)
+
+
+def upgrade_gates(packages, state, env):
+    old, new = packages
+    if old.samefile(new):
+        raise SystemExit("Select distinct source and target releases")
+    env["MAID_TEST_OLD_EXE"] = checked_exe(old, state / "old", env)
+    env["MAID_TEST_NEW_EXE"] = checked_exe(new, state / "new", env)
+    for name in UPGRADE_CASES:
+        case = "host::tests::" + name
+        # Child hosts print into libtest output. Check each exact filter separately:
+        # cargo exits successfully even if a renamed test matched nothing.
+        result = subprocess.run(
+            ["cargo", "test", "--locked", "--manifest-path", "workbench/Cargo.toml",
+             "--", "--ignored", "--exact", case],
+            cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            encoding="utf-8", errors="replace",
+        )
+        if result.returncode or "test result: ok. 1 passed; 0 failed;" not in result.stdout:
+            print(result.stdout)
+            raise SystemExit(f"Failed or missing: {case}")
+        print("PASS", case, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("temp_root", type=Path, help="Existing writable scratch directory")
     parser.add_argument("--check", action="store_true", help="Check free space only")
     parser.add_argument("--claude", action="store_true", help="Include local Claude CLI MCP reply")
+    parser.add_argument("--upgrade", type=Path, nargs=2, metavar=("OLD_ZIP", "NEW_ZIP"),
+                        help="Run only the packaged Codex migration and Pi restart gates")
     args = parser.parse_args()
+    if args.upgrade and args.claude:
+        parser.error("--upgrade runs separately from --claude")
     root = args.temp_root.resolve(strict=True)
     if not root.is_dir():
         parser.error("Expected a directory")
@@ -37,7 +94,12 @@ def main():
         return
     state = tempfile.mkdtemp(prefix="maid-clients-", dir=root)
     print("Isolated test state:", state, flush=True)
-    env = dict(os.environ, TMP=state, TEMP=state, TMPDIR=state)
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(
+        ("MAID_", "AWO_", "CODEX_", "OPENAI_", "ANTHROPIC_", "AGY_", "GEMINI_", "PI_"))}
+    env.update(TMP=state, TEMP=state, TMPDIR=state, MAID_NO_UPDATE_CHECK="1",
+               MAID_TEST_PYTHON=sys.executable)
+    if args.upgrade:
+        return upgrade_gates(args.upgrade, Path(state), env)
     cases = CASES
     if args.claude:
         if not shutil.which("claude.exe"):
