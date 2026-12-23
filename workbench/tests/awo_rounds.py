@@ -50,7 +50,8 @@ class TestPipe(MaidRPC):
         self.enqueues = 0
         self.lookups = []
         self.keys_by_delivery = {}
-        self.hidden_key = None
+        self.hidden_keys = set()
+        self.corrupt_lookup = None
         self.notices = {}
         self.dismissed = set()
         self.scheduler_calls = Counter()
@@ -58,12 +59,16 @@ class TestPipe(MaidRPC):
         self.notice_ms = {}
 
     def call(self, op, **fields):
-        if op == "lookup" and self.hidden_key is not None and fields["key"] == self.hidden_key:
+        if op == "lookup" and fields["key"] in self.hidden_keys:
             return None
         print(json.dumps(dict(op=op, **fields)), flush=True)
         result = json.loads(input())
         if op == "lookup" and result:
             self.lookups.append((fields["key"], result["id"]))
+            if self.corrupt_lookup and fields["key"] == self.corrupt_lookup[0]:
+                field = self.corrupt_lookup[1]
+                result[field] = (dict(result[field], session_id="retired-window")
+                                 if field in ("from", "to") else "other-delivery")
         if op == "notify":
             assert fields["constraint"] == reviewer_rule
             task = fields["task"]
@@ -196,24 +201,41 @@ def verify_read_only_reconciliation(name, expected):
     keys = [host.keys_by_delivery[d] for d in deliveries]
     assert len(set(keys)) == expected
     sent, notices = host.enqueues, host.notices.copy()
-    # Simulate one missing host record without mutating either ledger.
-    for missing in (keys[-1], None):
-        host.hidden_key = missing
+    # An unavailable parent must not hide its replacement or authorize a replay.
+    for missing in [set(keys), *({k} for k in keys), set()]:
+        host.hidden_keys = missing
         start = len(host.lookups)
         try:
             rows = cli("plan-check", name)["rounds"]
         finally:
-            host.hidden_key = None
-        assert host.lookups[start:] == [(k, d) for k, d in zip(keys, deliveries) if k != missing]
+            host.hidden_keys = set()
+        assert host.lookups[start:] == [(k, d) for k, d in zip(keys, deliveries) if k not in missing]
         assert [r["delivery"] for r in rows] == deliveries
         for row, key in zip(rows, keys):
-            if key == missing:
+            if key in missing:
                 assert row["host"] == {"status": "unconfirmed"}
             else:
                 assert row["host"]["id"] == row["delivery"]
                 assert row["host"]["status"] == "done"
         assert cli("plan-status", name) == before
         assert host.enqueues == sent and host.notices == notices
+
+    # Corrupt only the returned copy, never the isolated host or scheduler ledger.
+    for field in ("key", "id", "from", "to"):
+        host.corrupt_lookup = (keys[1], field)
+        try:
+            cli("plan-check", name)
+        except ValueError as exc:
+            assert "delivery mismatch" in str(exc), exc
+        else:
+            raise AssertionError(f"accepted mismatched repair delivery: {field}")
+        finally:
+            host.corrupt_lookup = None
+        assert cli("plan-status", name) == before
+        assert host.enqueues == sent and host.notices == notices
+    recovered = cli("plan-check", name)["rounds"]
+    assert [row["host"]["id"] for row in recovered] == deliveries
+    assert host.enqueues == sent and host.notices == notices
 
 
 def verify_controller_retired():
