@@ -164,6 +164,15 @@ pub fn handoff(kind: &str) -> Handoff {
     find(kind).map_or(Handoff::None, |a| a.handoff)
 }
 
+pub fn confirm_resume(kind: &str) -> bool {
+    let client = kind.strip_prefix("recovery-resume-").unwrap_or(kind);
+    matches!(handoff(client), Handoff::ManualResume)
+}
+
+pub fn batch_resume(kind: &str) -> bool {
+    find(kind).is_some_and(|a| a.resume.is_some() && !matches!(a.handoff, Handoff::ManualResume))
+}
+
 type Activity = fn(&[String]) -> Option<&'static str>;
 
 pub fn activity(kind: &str, rows: &[String]) -> Option<&'static str> {

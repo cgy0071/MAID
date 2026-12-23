@@ -1192,9 +1192,9 @@ impl Hub{
  "upgrade-recovery"=>Ok(json!(crate::upgrade::needs_review(self.db()?, reported_host_build())?)),
  "restart-pi"=>{
     let id=v["id"].as_str().context("Missing window")?;
-    if !self.entries.contains_key(id){return self.revive(id,v["saved"].as_str())}
+    if !self.entries.contains_key(id){return self.revive(id,Some(("pi",v["saved"].as_str().context("Missing Pi conversation")?)))}
     let entry=self.entries.get(id).context("Window unavailable")?;
-    ensure!(matches!(entry.info.kind.as_str(),"recovery-resume-pi"|"pi"),"Pi window changed");
+    ensure!(crate::adapters::confirm_resume(&entry.info.kind),"Pi window changed");
     let key=entry.history.as_ref().context("No saved Pi conversation. Open History.")?;
     ensure!(key.client==crate::history::Client::Pi && Some(key.id.as_str())==v["saved"].as_str(),"Pi conversation changed");
     let cwd=Path::new(&entry.info.cwd);
@@ -1436,7 +1436,7 @@ impl Hub{
  if let Some(id)=registry::find(self.db()?,key)?{
  let (old,_)=registry::read(self.db()?,&id)?;
  ensure!(Path::new(&old.cwd)==cwd && !old.secretary,"Original window is in a different scope");
- self.revive(&id,Some(&key.id))?;
+ self.revive(&id,Some((key.client.kind(),&key.id)))?;
  return Ok(json!(getinfo(&self.entries[&id])))
  }
  }

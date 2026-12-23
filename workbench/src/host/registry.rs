@@ -179,15 +179,19 @@ impl Hub {
  }
  Ok(all)
  }
- pub(super) fn revive(&mut self,id:&str,pi:Option<&str>)->Result<Value>{
+ pub(super) fn revive(&mut self,id:&str,expected:Option<(&str,&str)>)->Result<Value>{
  ensure!(self.upgrading.is_none()&&!self.entries.contains_key(id),"Host switching or client already open");
  let (mut info,key)=read(self.db()?,id)?;
+ if let Some(identity)=expected {
+    ensure!(key.as_ref().is_some_and(|k|(k.client.kind(),k.id.as_str())==identity),
+        "Saved conversation changed. Refresh History.");
+ }
  ensure!(!info.secretary||!self.entries.values().any(|e|e.info.secretary&&e.session.alive()),"Secretary already active");
  if let Some(k)=&key{
  let cwd=Path::new(&info.cwd);
  ensure!(!crate::external::active_history(Path::new(&self.state),cwd,k)?,"In use by another window");
- if k.client==crate::history::Client::Pi{
- ensure!(pi==Some(&k.id),"Confirm Pi restart individually");
+ if crate::adapters::confirm_resume(k.client.kind()){
+ ensure!(expected.is_some(),"Confirm Pi restart individually");
  crate::history::verify_saved_identity(k,cwd)?;
  }else{crate::history::validate(k,cwd)?;}
  }
@@ -202,7 +206,7 @@ impl Hub {
  let (mut ok,mut skipped,mut failed)=(0,0,0);
  for i in rows(self.db()?)?{
     if root.is_some_and(|p|i.secretary||p!=i.cwd){continue}
-    if self.entries.contains_key(&i.id)||i.starts_new||matches!(i.kind.as_str(),"shell"|"pi")||
+    if self.entries.contains_key(&i.id)||i.starts_new||!crate::adapters::batch_resume(&i.kind)||
        needs_launch_review(self.db()?,&i.id)? || (root.is_none()&&!previously_running(self.db()?,&i.id)?){
         skipped+=1;
         continue
@@ -219,8 +223,8 @@ impl Hub {
     for mut i in self.roster()?{
         let issue=self.db()?.query_row("SELECT problem FROM conversations WHERE id=?",[&i.id],|r|r.get::<_,String>(0)).optional()?.unwrap_or_default();
         let retry=!i.alive&&!i.starts_new&&!issue.is_empty()&&!self.entries.contains_key(&i.id)
-            && !matches!(i.kind.as_str(),"shell"|"pi") && !needs_launch_review(self.db()?,&i.id)?;
-        if !i.alive && !i.starts_new && i.kind=="pi" {
+            && crate::adapters::batch_resume(&i.kind) && !needs_launch_review(self.db()?,&i.id)?;
+        if !i.alive && !i.starts_new && crate::adapters::confirm_resume(&i.kind) {
             i.activity.push_str(" | Confirm Restart individually in MAID");
         }
         out.push((i,retry));
@@ -378,6 +382,23 @@ fn all_eleven_failures_remain_retryable_without_starting_unbound_secretary()->Re
  Ok(())
 }
 
+#[test]
+fn stale_restart_cannot_open_another_client_or_fresh_chat()->Result<()>{
+ let db=Connection::open_in_memory()?;
+ start_task_ledger(&db)?;
+ crate::upgrade::init(&db)?;
+ let mut info=sample();
+ let mut h=Hub{db:Some(db),..Default::default()};
+ for saved in [Some(Key{client:crate::history::Client::Codex,id:"original".into(),log:None}),
+               Some(Key{client:crate::history::Client::Pi,id:"changed".into(),log:None}),None] {
+    if let Some(k)=&saved {info.kind=k.client.kind().into();}
+    save(h.db()?,&info,saved.as_ref(),false)?;
+    let err=h.revive(&info.id,Some(("pi","original"))).unwrap_err();
+    assert!(err.to_string().contains("Saved conversation changed"));
+    assert!(h.entries.is_empty());
+ }
+ Ok(())
+}
 #[test]
 fn pi_requires_individual_confirmation_even_after_failure()->Result<()>{
  let db=Connection::open_in_memory()?;

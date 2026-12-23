@@ -1702,7 +1702,7 @@ fn handle_click(a:&mut App,db:&Path,action:Click,explicit_restart:bool)->Result<
         ensure!(a.recovery().is_some(),"Window changed. Check its current state.");
         let i=a.window().context("Select a conversation")?;
         let w=&a.wins[i];
-        if !w.starts_new_chat() && matches!(w.kind.as_str(),"recovery-resume-pi"|"pi") {
+        if !w.starts_new_chat() && crate::adapters::confirm_resume(&w.kind) {
             if let Some(saved)=a.host.upgrade_identities()?.and_then(|mut ids|ids.remove(&w.id)){
                 a.page=Page::ConfirmX(format!("Restart {}? Pi cannot verify other writers. Close other copies of this chat first.",a.caption(w)),false,
                     ConfirmTarget::RestartPi{id:w.id.clone(),saved,focused:matches!(a.page,Page::Conversation)});
