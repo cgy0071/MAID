@@ -258,6 +258,12 @@ fn drain(host:&Host, plan:&[(Info,u64)]) -> Result<()> {
 fn drain_batch(host:&Host,plan:&[(Info,u64)],partial:bool)->Result<()> {
     drain_checked(host,plan,partial,||Ok(()))
 }
+// Acknowledging exit and finishing client cleanup are separate events.
+// Extend passive observation only; never replay exit keys or extend consent.
+fn exit_wait(plan:&[(Info,u64)])->Duration {
+    Duration::from_secs(if plan.iter().any(|(w,_)|w.kind=="agy"){30}else{8})
+}
+
 fn drain_checked(host:&Host,plan:&[(Info,u64)],partial:bool,check:impl FnOnce()->Result<()>)->Result<()> {
     // This connection owns leases only for this attempt. Disconnect also
     // releases them if a pipe fails or the command is interrupted.
@@ -313,7 +319,7 @@ pub(super) fn stage_ready(state:&Path)->Result<()> {
     storage_check(state)?;
     let plan=inspect_batch(&host,true)?;
     drain_batch(&host,&plan,true)?;
-    let until=Instant::now()+Duration::from_secs(8);
+    let until=Instant::now()+exit_wait(&plan);
     loop {
         let saved=host.staged_windows()?;
         if plan.iter().all(|(p,_)|saved.contains(&p.id)){break}
@@ -403,7 +409,7 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
         }
         Ok(())
     })?;
-    let until=Instant::now()+Duration::from_secs(8);
+    let until=Instant::now()+exit_wait(&plan);
     let next=loop {
         let attempt=host.list().and_then(|rows| {
             if rows.iter().all(|w|!w.alive) && host.retire_if_safe(state,&rows)? {
