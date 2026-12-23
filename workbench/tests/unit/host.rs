@@ -1495,12 +1495,34 @@ wire_api = "responses"
     }
     packaged_upgrade(PackageGate::Upgrade,Some((dir,key)),None)
  }
+ fn fresh_agy_workspace(path:&Path)->Result<std::path::PathBuf>{
+    ensure!(path.is_absolute(),"AGY test workspace must be absolute");
+    let dir=path.canonicalize()?;
+    ensure!(dir.file_name().is_some_and(|n|n.to_string_lossy().starts_with("agy-live-"))
+        && dir.is_dir() && dir.read_dir()?.next().is_none(),"Expected an empty isolated agy-live- workspace");
+    Ok(dir)
+ }
+ #[test]
+ fn agy_live_gate_rejects_existing_project_and_previous_run()->Result<()>{
+    let root=std::env::temp_dir().join(format!("maid-agy-gate-{}",std::process::id()));
+    std::fs::create_dir(&root)?;
+    assert!(fresh_agy_workspace(&root).is_err());
+    let dir=root.join("agy-live-example");
+    std::fs::create_dir(&dir)?;
+    assert_eq!(fresh_agy_workspace(&dir)?,dir.canonicalize()?);
+    let marker=dir.join(".previous-run");
+    std::fs::write(&marker,"keep")?;
+    assert!(fresh_agy_workspace(&dir).is_err());
+    assert_eq!(std::fs::read_to_string(&marker)?,"keep");
+    std::fs::remove_file(marker)?;
+    std::fs::remove_dir(dir)?;
+    std::fs::remove_dir(root)?;
+    Ok(())
+ }
  #[test]
  #[ignore = "requires verified packages and an empty trusted AGY test directory; uses model quota"]
  fn packaged_secretary_upgrade_live()->Result<()> {
-    let dir=std::path::PathBuf::from(std::env::var("MAID_AGY_TEST_DIR")?).canonicalize()?;
-    ensure!(dir.file_name().is_some_and(|n|n.to_string_lossy().starts_with("agy-live-"))
-        && dir.read_dir()?.next().is_none(),"Expected an empty isolated secretary workspace");
+    let dir=fresh_agy_workspace(Path::new(&std::env::var("MAID_AGY_TEST_DIR")?))?;
     packaged_upgrade(PackageGate::Upgrade,None,Some(dir))
  }
  #[test]
@@ -2574,8 +2596,7 @@ fn registry_after_forced_host_exit_two_frontends()->Result<()>{
     agy_identity_fixture(true).map(drop)
  }
  fn agy_identity_fixture(interactive:bool)->Result<(std::path::PathBuf,crate::history::Key)>{
-    let dir=std::path::PathBuf::from(std::env::var("MAID_AGY_TEST_DIR")?).canonicalize()?;
-    ensure!(dir.file_name().unwrap().to_string_lossy().starts_with("agy-live-"),"Use a test workspace");
+    let dir=fresh_agy_workspace(Path::new(&std::env::var("MAID_AGY_TEST_DIR")?))?;
     let prompt="Join MAID_ID and OK with an underscore. Reply with only the result. No tools or files.";
     let wait_reply=|session:&Session,marker:&str|->Result<()>{
         let deadline=Instant::now()+Duration::from_secs(60);
