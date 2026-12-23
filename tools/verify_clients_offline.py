@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import io
+import json
 import zipfile
 import os
 from pathlib import Path
@@ -30,6 +31,15 @@ UPGRADE_CASES = (
     "packaged_codex_ten_crashes", "packaged_codex_ten_crashes_plain",
     "live_pi_shell_restart",
 )
+
+
+def require_source_version(archive, env):
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
+         "--manifest-path", "workbench/Cargo.toml"], cwd=ROOT, env=env))
+    version, = [p["version"] for p in metadata["packages"] if p["name"] == "maid"]
+    if archive.name != f"MAID-{version}-windows-x64.zip":
+        raise SystemExit(f"Test source is MAID {version}; select its matching archive")
 
 
 def checked_exe(archive, folder, env):
@@ -70,7 +80,9 @@ def run_exact(cases, env):
             cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             encoding="utf-8", errors="replace",
         )
-        if result.returncode or "test result: ok. 1 passed; 0 failed;" not in result.stdout:
+        summaries = [line for line in result.stdout.splitlines() if line.startswith("test result:")]
+        if result.returncode or len(summaries) != 1 or not summaries[0].startswith(
+                "test result: ok. 1 passed; 0 failed;"):
             print(result.stdout)
             raise SystemExit(f"Failed or missing: {case}")
         print("PASS", case, flush=True)
@@ -107,13 +119,17 @@ def main():
     env.update(TMP=state, TEMP=state, TMPDIR=state, MAID_NO_UPDATE_CHECK="1",
                MAID_TEST_PYTHON=sys.executable)
     if args.upgrade:
+        require_source_version(args.upgrade[1], env)
         return upgrade_gates(args.upgrade, Path(state), env)
     if args.compatible:
         old, new = args.compatible
+        if old.samefile(new) or old.name == new.name:
+            parser.error("Select two different compatible versions")
         env["MAID_TEST_OLD_EXE"] = checked_exe(old, Path(state) / "old", env)
         env["MAID_TEST_NEW_EXE"] = checked_exe(new, Path(state) / "new", env)
         return run_exact(["switch_host::tests::compatible_packages_keep_writer_and_draft"], env)
     if args.interaction:
+        require_source_version(args.interaction, env)
         env["MAID_TEST_NEW_EXE"] = checked_exe(args.interaction, Path(state) / "new", env)
         checks = [
             "host::bridge::tests::codex_approval_notification_offline",
