@@ -1,6 +1,11 @@
 # Changelog
 
-## v0.12.0-rc.35 - Unreleased preview (changes since rc.31)
+## v0.12.0-rc.36 - Preview 2026-12-24 (changes since rc.31)
+
+- Restore native client colors even when the host inherited NO_COLOR. Keep true color locally and map RGB to 256 colors in remote mode.
+- Identify blocking Windows job processes before migration. Only retire a verified standalone MSVC telemetry helper after client exit. This requires a supporting source host.
+- Wait longer for AGY to exit without sending duplicate keystrokes.
+- Add read-only contact diagnostics and bilingual guidance for routine Secretary administration.
 
 - Tap **Type** in a managed chat. When another frontend holds input, choose **Take over** (F6) or retry without taking control. Stale takeover requests cannot displace a new owner.
 - Preserve Windows smart quotes and clarify when a paste cannot be delivered.
