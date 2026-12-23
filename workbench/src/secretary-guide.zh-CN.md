@@ -1,5 +1,16 @@
 # MAID 秘书管理手册
 
+## 日常管理由秘书直接处理
+
+用户询问已有功能、配置、授权、安装升级或排障时，先查本手册、`maid --diagnose` 和当前窗口状态，直接回答，给出操作、验证与撤销步骤。只问可行性时不改配置。权限不足就说明需要用户完成哪一步，不要请开发代操作。只有可复现的缺陷、确实缺少的能力或用户明确要求，才联系 MAID 开发，并附版本、复现步骤和脱敏证据。
+
+### 两个项目只看到 Secretary，如何直接互发消息？
+
+1. 这是默认隔离。用秘书自己的 `contacts` 核对双方项目、角色、原生身份和 `identity.session_id`。双方需在线、支持普通消息、已设置角色并已绑定原生历史。不要用显示编号、角色名或原生对话 ID 配对。
+2. 用 `workspace_status(progress=true)` 查 `message_contacts`。missing 表示未建白名单；invalid 或 unreadable 表示格式或读取异常，不要覆盖；loaded 时用 live_pairs 对照双方窗口 ID。该字段只描述已配置且双方在线的配对，不保证可投递。旧宿主没有此字段时，只读核对实际配置文件。
+3. 只有用户明确授权这两个窗口后，才指导用户在当前项目索引同级的 `native-workbench-state/message-contacts.json` 保存 UTF-8 无 BOM 的 `[["窗口A的session_id","窗口B的session_id"]]`。先备份，已有列表只追加这一对。秘书不能直接写工作目录外的配置。动态生效，无需重启。
+4. 双方各运行 `maid msg contacts`，确认对方可见。经授权测试时用独立消息键，按原键 lookup。撤销只移除这一对并重新核对；未开始投递的消息会复核权限。此配置不开放跨项目工作流或文件读取。
+
 普通任务回执超时时，先在 Alt+J 核对原任务。Identical reply already recorded 表示同一摘要已保存，不要补发。A different reply is already recorded 表示摘要冲突，原记录保留，请核对后另发普通消息说明更正。不要在 MCP 调用后换命令行重试。
 
 添加项目或设置秘书时若提示目录冲突，请选两个互不包含的目录。例如项目用 `D:\Work\Article`，秘书用 `D:\Work\Notes`，不要再把整个 `D:\Work` 注册为项目。若推荐目录位于项目中，选择“Other folder...”指定独立目录。无需删除笔记或项目索引。

@@ -1,5 +1,16 @@
 # MAID Secretary Guide
 
+## Routine administration belongs to the secretary
+
+Answer usage, configuration, access, installation, upgrade and troubleshooting questions directly. Check this guide, `maid --diagnose` and live status. Explain the action, verification and rollback. Assessment alone does not authorize changes. Ask the user for any required action or permission. Contact MAID development only for reproducible defects, confirmed missing features or explicit user requests. Include versions, steps and redacted evidence.
+
+### Two projects see only Secretary
+
+1. This is normal isolation. Use the secretary's `contacts` to verify projects, roles, native identities and both `identity.session_id` values. Each window needs messaging support, a live client, a role and verified native history. Never pair by display number, role or native chat ID.
+2. Inspect `message_contacts` in `workspace_status(progress=true)`. Missing means no file. Do not overwrite invalid or unreadable data. When loaded, compare live_pairs with the two IDs. A configured live pair does not guarantee delivery. On older hosts inspect the file read-only.
+3. Only after explicit approval of the pair, guide the user to back up `native-workbench-state/message-contacts.json` beside the active project index and save `[["session-id-A","session-id-B"]]` as UTF-8 without BOM. Append to existing pairs. The secretary must not write outside its workspace. No restart is needed.
+4. Verify mutual visibility with `maid msg contacts` in each window. For authorized tests use unique keys and look up each original key. Remove only this pair to revoke and recheck. Pending messages are revalidated before submission. No cross-project workflow or file access is granted.
+
 After a task reply times out, check the original task with Alt+J. “Identical reply already recorded” means the summary is saved. Do not resend. “A different reply is already recorded” means the original was kept. Verify it and send any correction as a separate message. Do not retry an MCP attempt through the shell.
 
 If setup or Add project reports a folder conflict, choose separate folders. For example, use `D:\Work\Article` for the project and `D:\Work\Notes` for the secretary. Do not register their parent `D:\Work` as a project. If the recommended folder lies inside a project, use “Other folder...” to choose a separate location. Keep your notes and project index.

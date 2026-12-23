@@ -58,6 +58,25 @@
         Ok(())
     }
     #[test]
+    fn secretary_contact_diagnosis_is_read_only()->Result<()> {
+        let (mut h,a,b)=fixture("contact-diagnosis")?;
+        let request=json!({"op":"workspace_status","progress":true});
+        assert!(call(&mut h,&a,request.clone()).is_err());
+        h.entries.get_mut(a["session_id"].as_str().unwrap()).unwrap().info.secretary=true;
+        let path=Path::new(&h.state).join("message-contacts.json");
+        let mut inspect=||call(&mut h,&a,request.clone()).map(|s|s["message_contacts"].clone());
+        assert_eq!(inspect()?["state"],"missing");
+        assert!(!path.exists());
+        std::fs::write(&path,b"bad")?;
+        assert_eq!(inspect()?["state"],"invalid");
+        let pair=json!([a["session_id"],b["session_id"]]);
+        let data=json!([pair,["old","stale"]]).to_string();
+        std::fs::write(&path,&data)?;
+        assert_eq!(inspect()?,json!({"state":"loaded","live_pairs":[pair]}));
+        assert_eq!(std::fs::read_to_string(path)?,data);
+        Ok(())
+    }
+    #[test]
     fn secretary_progress_uses_one_screen_frame()->Result<()> {
         let (mut h,agy,codex)=fixture("screen-frame")?;
         h.entries.get_mut(codex["session_id"].as_str().unwrap()).unwrap().info.secretary=true;

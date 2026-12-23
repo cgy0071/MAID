@@ -357,9 +357,12 @@ fn contact(h:&Hub,src:&str,dst:&str)->bool{
     if src==dst{return false}
     if secretary_pair(h,src,dst){return true}
     if h.entries.get(src).zip(h.entries.get(dst)).is_some_and(|(a,b)|a.info.cwd==b.info.cwd){return true}
-    std::fs::read(Path::new(&h.state).join("message-contacts.json")).ok()
-        .and_then(|b|serde_json::from_slice::<Vec<[String;2]>>(&b).ok())
-        .is_some_and(|pairs|pairs.iter().any(|[a,b]|(a==src&&b==dst)||(a==dst&&b==src)))
+    contact_pairs(h).is_ok_and(|pairs|pairs.iter().any(|[a,b]|(a==src&&b==dst)||(a==dst&&b==src)))
+}
+fn contact_pairs(h:&Hub)->Result<Vec<[String;2]>, &'static str>{
+    let bytes=std::fs::read(Path::new(&h.state).join("message-contacts.json"))
+        .map_err(|e|if e.kind()==std::io::ErrorKind::NotFound{"missing"}else{"unreadable"})?;
+    serde_json::from_slice(&bytes).map_err(|_|"invalid")
 }
 fn message_pair(h:&Hub,src:&str,dst:&str)->Result<Value>{
     ensure!(contact(h,src,dst),"Different projects");
@@ -513,6 +516,7 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
                 "client":src.info.kind,"secretary":src.info.secretary,"role":role,"task":task,"handoff":handoff,
                 "verified_resume":verified,"capabilities":capabilities});
             if src.info.secretary {
+                context["management_guidance"]=json!("Handle normal MAID usage, configuration and troubleshooting yourself. Read maid --secretary-guide; check workspace_status(progress=true).message_contacts for cross-project pairs. Ask the user for missing authorization. Escalate only confirmed bugs, missing capabilities or explicit requests.");
                 context["secretary_policy"]=json!({
                     "configured_launch_flags":crate::adapters::secretary_limits(&src.info.kind),
                     "write_scope":"secretary_workspace_only",
@@ -548,7 +552,15 @@ pub(super) fn handle(h:&mut Hub,v:&Value)->Result<Value>{
                 }
                 windows.push(row);
             }
-            return Ok(json!({"host_version":env!("CARGO_PKG_VERSION"),"windows":windows}))
+            let mut status=json!({"host_version":env!("CARGO_PKG_VERSION"),"windows":windows});
+            if details {
+                let live=|id:&String|windows.iter().any(|w|w["alive"]==true && w["progress"]["window"]==id.as_str());
+                status["message_contacts"]=match contact_pairs(h){
+                    Ok(pairs)=>json!({"state":"loaded","live_pairs":pairs.iter().filter(|[a,b]|live(a)&&live(b)).collect::<Vec<_>>()}),
+                    Err(state)=>json!({"state":state,"live_pairs":[]}),
+                };
+            }
+            return Ok(status)
         }
         "role"=>return Ok(json!({"role":role(&h.state,src)?})),
         "set_role"=>{
