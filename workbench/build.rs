@@ -14,7 +14,16 @@ fn digest(paths: impl IntoIterator<Item = PathBuf>, lock: &[u8]) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     for path in paths {
         let normalized = path.to_string_lossy().replace('\\', "/");
-        let content = if normalized == "Cargo.lock" { lock.to_vec() } else { fs::read(&path).unwrap() };
+        // Rust normalizes CRLF before parsing. Match that behavior so a
+        // Windows checkout and a Git archive agree on host compatibility.
+        // Keep embedded assets byte-exact.
+        let content = if normalized == "Cargo.lock" {
+            lock.to_vec()
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            fs::read_to_string(&path).unwrap().replace("\r\n", "\n").into_bytes()
+        } else {
+            fs::read(&path).unwrap()
+        };
         for byte in normalized.bytes().chain([0]).chain(content).chain([0]) {
             hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
         }
