@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -9,6 +10,26 @@ import verify_awo_offline as verifier
 
 
 class OfflineEnvironmentTest(unittest.TestCase):
+    def test_scheduler_override_rejects_changed_scope_before_replacing_fixture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "snapshot"
+            fixture = target / verifier.PLANS[0]
+            fixture.parent.mkdir(parents=True)
+            fixture.write_bytes(b"original")
+            source = Path(tmp) / "plan.json"
+            for field, value in (("to", "other"), ("needs", []),
+                                 ("brief", {"artifacts": ["../caption.md"]})):
+                nodes = [
+                    dict(id="figure", to="draw", brief=dict(artifacts=["awo-test-output/Fig5.svg"])),
+                    dict(id="caption", to="draw", needs=["figure"],
+                         brief=dict(artifacts=["awo-test-output/caption.md"])),
+                ]
+                nodes[1][field] = value
+                source.write_text(json.dumps(dict(id="local", nodes=nodes)), encoding="utf-8")
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    verifier.stage_scheduler_plan(source, target)
+                self.assertEqual(fixture.read_bytes(), b"original")
+
     def test_managed_parent_is_not_visible_to_contract_child(self):
         parent = dict(os.environ)
         for name in ("MaId_HOST_INDEX", "maid_reply_state", "AWO_STATE", "AWO_ROOT",

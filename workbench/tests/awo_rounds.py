@@ -302,7 +302,8 @@ if plan:
     assert check["dispatched"] is False and not host.packets
     assert check["worker"]["model"] == worker_model
     assert check["reviewer"]["model"] == reviewer_rule["models"][0]
-    name = json.loads(plan.read_text(encoding="utf-8-sig"))["id"]
+    frozen_plan = json.loads(plan.read_text(encoding="utf-8-sig"))
+    name = frozen_plan["id"]
     assert not cli("plan-add", str(plan))["dispatched"]
     if scheduler or recovery:
         cli("plan-enable", name)
@@ -332,7 +333,9 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
     if plan:
         assert output.parent == root / "awo-test-output"
         if seq == 1:
-            assert output.name == ("figure.svg" if scheduler else "Fig5.svg")
+            expected_file = next(n for n in frozen_plan["nodes"] if n["id"] == "figure")["brief"]["artifacts"]
+            assert expected_file in (["awo-test-output/figure.svg"], ["awo-test-output/Fig5.svg"])
+            assert spec["artifacts"] == expected_file
         else:
             assert output.name.startswith("repair-") and output.name.endswith("-" + original.name)
     label = "10" if seq == 1 else "10 ms"

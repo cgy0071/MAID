@@ -1,6 +1,7 @@
 """Run MAID's offline AWO contracts against a temporary source snapshot."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -50,16 +51,38 @@ def contract_env(parent, target, runtime):
     return env
 
 
+def stage_scheduler_plan(source, target):
+    """Allow only the isolated figure/repair/caption scenario, never its live ledger."""
+    data = source.read_bytes()
+    plan = json.loads(data.decode("utf-8-sig"))
+    nodes = plan["nodes"]
+    if len(nodes) != 2:
+        raise ValueError("Expected figure and caption only")
+    for node, name, needs, paths in (
+        (nodes[0], "figure", [], ("awo-test-output/Fig5.svg", "awo-test-output/figure.svg")),
+        (nodes[1], "caption", ["figure"], ("awo-test-output/caption.md",)),
+    ):
+        if (node["id"] != name or node["to"] != "draw" or node.get("needs", []) != needs
+                or node["brief"]["artifacts"] not in [[path] for path in paths]):
+            raise ValueError("Unexpected offline scheduler target, dependency or artifact")
+    (target / PLANS[0]).write_bytes(data)
+    print("Scheduler plan SHA256:", hashlib.sha256(data).hexdigest(), flush=True)
+
+
 def main():
     # Redirected Windows consoles may use GBK. Keep the actual cargo failure
     # visible even when a terminal fixture contains unrepresentable glyphs.
     sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("awo", type=Path)
+    parser.add_argument("--scheduler-plan", type=Path,
+                        help="Copy an isolated figure/caption JSON into the disposable scheduler fixture")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="maid-awo-") as temp:
         target = Path(temp) / "awo"
         snapshot(args.awo.resolve(), target)
+        if args.scheduler_plan:
+            stage_scheduler_plan(args.scheduler_plan, target)
         # ConPTY children may still be releasing their profiles after cargo exits.
         runtime = tempfile.mkdtemp(prefix="maid-contracts-")
         print("Isolated test state:", runtime, flush=True)
