@@ -1,5 +1,6 @@
 """ConPTY test of installed launcher fallback and manual migration between releases."""
 from contextlib import closing
+import argparse
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ import winpty
 from check_reader_exit import READ_SCREEN
 
 
-def exercise(root, old, new):
+def exercise(root, old, new, *, compatible=False):
     index = root / "projects.json"
     project = root / "work"
     project.mkdir()
@@ -78,6 +79,25 @@ def exercise(root, old, new):
             conn.execute("CREATE TABLE IF NOT EXISTS notes(identity TEXT,field TEXT,value TEXT,"
                          "PRIMARY KEY(identity,field))")
             conn.execute("INSERT OR REPLACE INTO notes VALUES (?, 'role', 'UpgradeQA')", (original_id,))
+        if compatible:
+            client, = [p for p in psutil.process_iter(["exe"])
+                       if p.info["exe"] and Path(p.info["exe"]) == root / "codex.exe"]
+            original_host = client.parent()
+            assert Path(original_host.exe()) == before
+            other = launch(after)
+            wait(other, "UpgradeQA")
+            other.write("\x1b[B")
+            wait(other, "[Restore project]")
+            other.write("\x1b[B")
+            wait(other, f"PID={client.pid}")
+            diagnosis = subprocess.check_output([after, "--diagnose"], cwd=root, env=env,
+                                                encoding="utf-8", errors="replace", timeout=10)
+            assert "Host: compatible | 1 live" in diagnosis.splitlines(), diagnosis
+            assert f"Running host version: {before.parent.name}" in diagnosis.splitlines(), diagnosis
+            assert original_host.is_running() and client.is_running()
+            assert not any(Path(p.exe()) == before for p in psutil.Process(other.pid).children())
+            print("PASS compatible frontends share host, client PID and visible role without fallback")
+            return
         other = launch(after)
         wait(other, "Viewport")
         fallback = next(c for c in psutil.Process(other.pid).children() if Path(c.exe()) == before)
@@ -187,5 +207,10 @@ def exercise(root, old, new):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("old")
+    parser.add_argument("new")
+    parser.add_argument("--compatible", action="store_true", help="Expect reuse without fallback")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="maid-upgrade-") as folder:
-        exercise(Path(folder), *sys.argv[1:])
+        exercise(Path(folder), args.old, args.new, compatible=args.compatible)
