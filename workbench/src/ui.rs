@@ -67,7 +67,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Reader(reader::View), Skills(String,String,serde_json::Value,u16), Reply(String,u16,bool), Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{AfterMove(bool),Restore(bool),SavedHistory,ReadOnly,RemoteMode,Document(usize),SkillToggle,BrowseRow(usize),Address,Client(usize),Mode(usize),Cycle(bool),Restart,Shell,InboxRead,InboxOpen,ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize,bool),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{AfterMove(bool),Restore(bool),SavedHistory,ReadOnly,StartTyping,RemoteMode,Document(usize),SkillToggle,BrowseRow(usize),Address,Client(usize),Mode(usize),Cycle(bool),Restart,Shell,InboxRead,InboxOpen,ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize,bool),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -127,6 +127,10 @@ fn paste_into_client(a:&mut App,value:&str)->Result<()>{
     Ok(())
 }
 fn paste_draft(a:&mut App,value:&str){
+    if matches!(a.page,Page::Conversation) && !a.typing && a.window().is_some_and(|i|a.wins[i].managed_live()){
+        a.note="Not pasted. Enter to type, then paste again.".into();
+        return
+    }
     if a.save_focus{return}
     let Some((text,field))=text_field(&mut a.page) else{return};
     let value=match field {
@@ -273,7 +277,11 @@ impl App {
     fn enable_typing(&mut self,i:usize)->Result<()> {
         let w=&self.wins[i];
         if !self.typing && w.alive && w.external.is_none() && !w.output_unavailable {
-            self.host.acquire(&w.id)?;
+            self.host.acquire(&w.id).map_err(|e|{
+                if e.to_string().contains("Input belongs to another window"){
+                    anyhow::anyhow!("Ctrl+] in other window, then Enter here")
+                }else{e}
+            })?;
             self.typing=true;
         }
         Ok(())
@@ -610,9 +618,17 @@ fn footer(f:&mut Frame, r:Rect, actions:&[Action], color:bool){
     f.render_widget(Paragraph::new(Line::from(spans)).style(base),r);
 }
 // Conversation status shares the footer, never the child viewport.
-fn conversation_footer(f:&mut Frame, r:Rect, typing:bool, writable:bool, notice:Option<&str>, color:bool) {
+fn conversation_footer(f:&mut Frame, r:Rect, typing:bool, writable:bool, notice:Option<&str>, color:bool, buttons:&mut Vec<(Rect,Click)>) {
     let all=actions(&Page::Conversation,Node::Secretary,false,typing,writable);
-    let Some(notice)=notice.filter(|_|r.width>=24) else {footer(f,r,all,color);return};
+    let notice=notice.filter(|_|r.width>=24);
+    let available=if notice.is_some(){r.width-10}else{r.width};
+    if !typing && writable && r.height>0 {
+        let esc=action_width(all[0]) as u16;
+        let width=action_width(all[1]) as u16;
+        let x=if esc<=available{esc}else{0};
+        if x+width<=available{buttons.push((Rect::new(r.x+x,r.y,width,1),Click::StartTyping));}
+    }
+    let Some(notice)=notice else {footer(f,r,all,color);return};
     // Keep the focus/lease hints visible when space permits, with room for
     // the message that explains an input denial or a host warning.
     let mut keys=0;
@@ -1288,7 +1304,7 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
     else if full && a.typing && notice.is_none() && a.window().is_some_and(|i|crate::adapters::pointer(&a.wins[i].kind).copy_hint){
         footer(f,foot,&[("Ctrl+]","Read only"),("Drag","Select"),("Ctrl+C","Copy selection")],a.color);
     }
-    else if full { conversation_footer(f,foot,a.typing,writable,notice,a.color); }
+    else if full { conversation_footer(f,foot,a.typing,writable,notice,a.color,&mut a.buttons); }
     else if matches!(a.page,Page::Home) { footer(f,foot,tree_actions(a),a.color); }
     else { footer(f,foot,actions(&a.page,a.selected,a.save_focus,a.typing,writable),a.color); }
     // Touch keyboards often have no ']' key. Only make the actual release
@@ -1543,6 +1559,10 @@ fn handle_click(a:&mut App,db:&Path,action:Click,explicit_restart:bool)->Result<
     match action {
         Click::Document(i)=>{
             if let Page::Reader(v)=&mut a.page{v.open(i)?}
+            return Ok(())
+        }
+        Click::StartTyping=>{
+            if !a.typing && matches!(a.page,Page::Conversation){return press(a,K::Enter,Mod::NONE)}
             return Ok(())
         }
         Click::ReadOnly=>{
@@ -3777,11 +3797,16 @@ mod tests{
             }).unwrap();
             key(&mut a,KeyEvent::new(K::Enter,Mod::NONE),db,10).unwrap();
             term.draw(|f|{let (_,hits)=draw(f,&mut a);assert_eq!(hits.is_empty(),width<72);}).unwrap();
-            let last=a.buttons.iter().filter(|(_,c)|*c!=Click::Inbox).map(|(r,_)|r.bottom()).max().unwrap();
+            let last=a.buttons.iter().filter(|(_,c)|!matches!(c,Click::Inbox|Click::StartTyping)).map(|(r,_)|r.bottom()).max().unwrap();
             assert!(a.viewport.y>=last && a.viewport.bottom()==22);
             assert_eq!(a.wins[0].size,(22-a.viewport.y,if width<72{width-2}else{width-width/3-2}));
-            for (r,_) in &a.buttons {
+            for (r,action) in &a.buttons {
                 let word=(r.x..r.right()).map(|x|term.backend().buffer()[(x,r.y)].symbol()).collect::<String>();
+                if *action==Click::StartTyping {
+                    assert_eq!(r.y,23);
+                    assert_eq!(word," Enter  Type ");
+                    continue
+                }
                 assert!(word.starts_with('[') && word.ends_with(']'),"{word}");
             }
             key(&mut a,KeyEvent::new(K::Esc,Mod::NONE),db,10).unwrap();
@@ -4004,7 +4029,13 @@ mod tests{
         phone.update(&mut remote,true,at(0));
         phone.update(&mut remote,true,at(160));
         assert!(phone.owner.is_none());
-        remote.enable_typing(0)?;
+        let start_typing=remote.buttons.iter().find(|(_,c)|*c==Click::StartTyping).unwrap().1;
+        local.enable_typing(0)?;
+        let denied=click(&mut remote,db,start_typing).unwrap_err();
+        assert!(denied.to_string().contains("Ctrl+]") && !remote.typing);
+        local.release_input()?;
+        click(&mut remote,db,start_typing)?;
+        assert!(remote.typing);
         phone.update(&mut remote,true,at(180));
         phone.update(&mut remote,true,at(350));
         assert_eq!(phone.owner.as_ref(),Some(&id));
