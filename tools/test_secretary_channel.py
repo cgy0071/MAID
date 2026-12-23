@@ -389,6 +389,85 @@ class DraftContract(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 chats[2].deliver_receipt(db, cid, self.fail, current=current, now=4)
 
+    def test_shared_event_numbers_lost_ack_and_one_revoked_work_account(self):
+        from secretary_demo import event
+
+        class Queue:
+            def __init__(self):
+                self.rows = {}
+                self.cancelled = []
+
+            def enqueue(self, *, key, target, **fields):
+                delivery = f"job-{len(self.rows)}"
+                self.rows[key] = dict(key=key, target=target, delivery=delivery, status="queued")
+                raise TimeoutError("lost acknowledgement")
+
+            def lookup(self, key):
+                return self.rows[key].copy()
+
+            def cancel_queued(self, *, task, window):
+                self.cancelled.append((task, window))
+                next(row for row in self.rows.values() if row["delivery"] == task)["status"] = "cancelled"
+
+        current = ("p", "w", "draw", "original")
+        for retired in ("qq", "weixin"):
+            with self.subTest(retired=retired), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "shared.db"
+                queue = Queue()
+                records = {}
+                with closing(sc.open_store(path)) as db:
+                    drafts.initialize(db)
+                    dispatch.initialize(db)
+                    for platform in ("qq", "weixin"):
+                        peer = sc.Peer(platform, "work", "owner", "owner", True)
+                        binding = sc.bind(db, peer, {"p": ["w"]}, queries={"p": ["tasks"]})
+                        chat = WorkChat(peer, binding)
+                        args = dict(target=drafts.allow_local(db, binding, *current), current=current)
+                        preview = chat.preview(db, event(platform, "001", "draft\nfigure.svg\ndraw"),
+                                               now=1, **args)
+                        confirm = event(platform, "002", "confirm " + preview["preview"])
+                        cid = chat.preview(db, confirm, now=2, **args)["confirmation"]
+                        with self.assertRaises(TimeoutError):
+                            dispatch.approve_local(db, peer, binding, current, cid, now=3, queue=queue)
+                        key, delivery = db.execute(
+                            "SELECT dispatch_key,delivery FROM direct_attempts WHERE confirmation=?", (cid,)
+                        ).fetchone()
+                        self.assertIsNone(delivery)
+                        records[platform] = peer, binding, cid, queue.rows[key]
+                active = "weixin" if retired == "qq" else "qq"
+                peer, binding, cid, row = records[active]
+                old_peer, old_binding, old_cid, old_row = records[retired]
+                self.assertNotEqual(cid, old_cid)
+                row.update(status="done", seq=9, report={"summary": "private"})
+                with closing(sc.open_store(path)) as db:
+                    sc.revoke(db, old_binding)
+                    old = WorkChat(old_peer, old_binding)
+                    chat = WorkChat(peer, binding)
+                    sent = []
+                    options = dict(queue=queue, resolve=lambda *_: current,
+                                   submit=lambda p: sent.append(p) or "accepted", now=5)
+                    self.assertEqual(tick(db, old, queue=queue, resolve=self.fail,
+                                          submit=self.fail, now=4), {"revoked_cancelled": 1})
+                    if active == "weixin":
+                        self.assertEqual(tick(db, chat, **options), {"waiting": 1})
+                        self.assertFalse(sent)
+                        progress = dict(window="w", recent_incoming=[])
+                        chat.ingest(db, event(active, "003", "tasks p"),
+                                    {"windows": [dict(secretary=False, progress=progress)]})
+                    self.assertEqual(tick(db, chat, **options), {"accepted": 1})
+                    self.assertEqual(tick(db, chat, **options), {})
+                    self.assertEqual(tick(db, old, **options), {})
+                    self.assertEqual(queue.cancelled, [(old_row["delivery"], "w")])
+                    self.assertEqual(len(queue.rows), 2)
+                    self.assertEqual(len(sent), 1)
+                    self.assertIn(cid, str(sent))
+                    self.assertNotIn(old_cid, str(sent))
+                    self.assertNotIn("private", str(sent))
+                    if active == "qq":
+                        self.assertEqual(sent[0]["target"]["msgId"], "002")
+                    else:
+                        self.assertEqual(sent[0]["msg"]["context_token"], "demo-003")
+
     def test_receipt_outbound_retry_and_interrupted_worker(self):
         class Queue:
             def enqueue(self, **packet):
