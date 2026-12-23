@@ -1661,6 +1661,7 @@ wire_api = "responses"
             let shot=settled_frame(&old,&row.id)?;
             let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
             p.process(&shot.data);
+            check_agy_setup(p.screen(),"secretary startup")?;
             let id=old.upgrade_identities()?.and_then(|mut ids|ids.remove(&row.id));
             if let Some(id)=id.filter(|id|!id.is_empty() && live.activity=="Idle"
                 && empty_dispatch_prompt("agy",p.screen()) && !client_blocks_submission("agy",p.screen())) {
@@ -1698,6 +1699,7 @@ wire_api = "responses"
                 let frame=settled_frame(host,&row.id)?;
                 let mut parser=vt100::Parser::new(frame.rows,frame.cols,0);
                 parser.process(&frame.data);
+                check_agy_setup(parser.screen(),"secretary restore")?;
                 if empty_dispatch_prompt("agy",parser.screen()) && !client_blocks_submission("agy",parser.screen()){break}
                 ensure!(Instant::now()<deadline,"Secretary prompt unavailable");
                 thread::sleep(Duration::from_millis(200));
@@ -1713,16 +1715,19 @@ wire_api = "responses"
                 parser.process(&shot.data);
                 let text=parser.screen().contents();
                 ensure!(!expected.iter().any(|(w,_,m,..)|w!=window && text.contains(*m)),"Mixed histories");
+                if *is_agy {check_agy_setup(parser.screen(),"mixed restore")?;}
                 let ready=if *is_agy {empty_dispatch_prompt("agy",parser.screen()) && !client_blocks_submission("agy",parser.screen())}
                     else {codex_checkpoint_prompt(parser.screen(),plain)};
                 if text.contains(*marker) && ready{break}
-                ensure!(Instant::now()<deadline,"Client did not restore {marker} and reach its prompt");
+                ensure!(Instant::now()<deadline,
+                    "Restore timeout: marker_present={}, prompt_ready={ready}, plain={plain}, size={}x{}, nonempty_lines={}",
+                    text.contains(*marker),shot.cols,shot.rows,text.lines().filter(|l|!l.trim().is_empty()).count());
                 thread::sleep(Duration::from_millis(150));
             }
         }
         Ok(())
     };
-    verify(&old)?;
+    verify(&old).context("Initial client startup before upgrade")?;
     if crash {
         drop(old);
         for round in 1..=10 {
@@ -1746,7 +1751,7 @@ wire_api = "responses"
         return Ok(())
     }
     ensure!(install("MAID_TEST_NEW_EXE","check")?.args(["--upgrade-host","--check"]).status()?.success(),"Preflight failed");
-    verify(&old)?;
+    verify(&old).context("Old host before upgrade")?;
     let review=matches!(gate,PackageGate::LaunchReview);
     if matches!(gate,PackageGate::PlainUpgrade) {
         let id=&expected[0].0;
@@ -1849,7 +1854,7 @@ wire_api = "responses"
     std::fs::write(state.join("external-sources.json"),json!({"herdr":base.join("missing/herdr.exe")}).to_string())?;
     ensure!(next.arg("--upgrade-host").status()?.success(),"Upgrade failed");
     let new=Host::negotiated_existing(&state)?;
-    let result=verify(&new).and_then(|_|->Result<()>{
+    let result=verify(&new).context("Replacement host after upgrade").and_then(|_|->Result<()>{
         if probe {
             let window=&expected[0].0;
             for (id,..) in &expected {
@@ -2629,6 +2634,20 @@ fn registry_after_forced_host_exit_two_frontends()->Result<()>{
  fn isolated_secretary_agy_roundtrip()->Result<()>{
     agy_identity_fixture(true).map(drop)
  }
+ fn check_agy_setup(screen:&vt100::Screen,stage:&str)->Result<()> {
+    if let Some(hint @ ("project_trust"|"agy_eligibility_failed"|"agy_theme_setup"|"agy_data_consent"))=target_hint("agy",screen){
+        anyhow::bail!("AGY blocked during {stage}: {hint}");
+    }
+    Ok(())
+ }
+ #[test]
+ fn agy_restore_reports_gate_without_transcript(){
+    let mut p=vt100::Parser::new(32,96,0);
+    assert!(check_agy_setup(p.screen(),"restore").is_ok());
+    p.process(b"private text\r\nError: Eligibility check failed\r\n>\r\n? for shortcuts");
+    assert_eq!(check_agy_setup(p.screen(),"restore").unwrap_err().to_string(),
+        "AGY blocked during restore: agy_eligibility_failed");
+ }
  fn agy_identity_fixture(interactive:bool)->Result<(std::path::PathBuf,crate::history::Key)>{
     let dir=fresh_agy_workspace(Path::new(&std::env::var("MAID_AGY_TEST_DIR")?))?;
     let prompt="Join MAID_ID and OK with an underscore. Reply with only the result. No tools or files.";
@@ -2640,8 +2659,7 @@ fn registry_after_forced_host_exit_two_frontends()->Result<()>{
                 let screen=p.screen();
                 let hint=target_hint("agy",screen);
                 let activity=activity_label("agy",screen);
-                ensure!(!matches!(hint,Some("project_trust"|"agy_eligibility_failed"|"agy_theme_setup"|"agy_data_consent")),
-                    "AGY blocked before {marker}: {hint:?}, {activity}");
+                check_agy_setup(screen,marker)?;
                 if screen.contents().contains(marker) && empty_dispatch_prompt("agy",screen)
                     && !client_blocks_submission("agy",screen){return Ok(())}
                 ensure!(session.alive() && Instant::now()<deadline,"AGY did not finish {marker}: {hint:?}, {activity}");
@@ -2669,7 +2687,9 @@ fn registry_after_forced_host_exit_two_frontends()->Result<()>{
                 thread::sleep(Duration::from_millis(300));
             }
             let reopened=Session::spawn_with_args(&dir,"agy",36,120,Some(true),&[],&resume)?;
+            let deadline=Instant::now()+Duration::from_secs(15);
             loop {
+                check_agy_setup(reopened.parser.lock().unwrap().screen(),"history reclaim")?;
                 if let Ok(again)=crate::history::discover_owned(&dir,&reopened,"agy"){
                     ensure!(again.id==key.id,"AGY restored a different conversation");
                     if interactive{
@@ -2688,7 +2708,8 @@ fn registry_after_forced_host_exit_two_frontends()->Result<()>{
         }
         let p=s.parser.lock().unwrap();
         let hint=target_hint("agy",p.screen());
-        ensure!(s.alive() && Instant::now()<until && !matches!(hint,Some("project_trust"|"agy_eligibility_failed"|"agy_theme_setup"|"agy_data_consent")),
+        check_agy_setup(p.screen(),"history discovery")?;
+        ensure!(s.alive() && Instant::now()<until,
             "AGY state {:?}, activity {}, binding: {:?}",hint,activity_label("agy",p.screen()),result.err());
         drop(p);
         thread::sleep(Duration::from_millis(500));
