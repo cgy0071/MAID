@@ -568,3 +568,11 @@ AWO ee68122，D:/anaconda/python.exe 3.12.4，独立临时目录。设置 AWO_RO
 从 fa9ed1d 导出源文件，同步至 300314c 的工作台源文件和测试，仅在隔离副本中将 Cargo.toml 和 Cargo.lock 的版本改为 0.12.0。只改 ui.rs 时宿主指纹不变；只改 host/sounds.rs 时指纹变化。试包 SHA-256：`3e23b727e68950b078c0a402b043f1dc880a7672f7178e102d4992912866682a`。不含预览或演示启动器，包含项目文件技能。Rust 297 通过、0 失败、34 默认跳过，解包冒烟 5/5，rc.19 至试包的真实 Codex 离线升级核对 2 个绑定、0 个额外窗口。正式发版时须按最终提交重新构建及校验。
 
 项目技能：window_context_scopes_project_skill_across_host_reopen 用真实桥接处理函数、测试窗口及临时 SQLite 验证技能正文、窗口关闭技能、重开账本后恢复项目默认、秘书排除及跨目录拒绝。独立副本只改 SKILL.md 时宿主指纹变化。两个包均重跑 5 项冒烟、rc.19 跨包升级和双向兼容性验证。
+
+### Windows 升级：编译任务与退出残留（2026-12-23）
+
+- 默认 unknown_member_remains_blocking：未知进程必须显示 PID，清理请求不能结束它。
+- 指定 MAID_TEST_MSVC_BIN 为已核验 MSVC 14.41.34120 的 Hostx64/x64 目录，分别以 cargo test --locked --manifest-path workbench/Cargo.toml 加下列过滤名和 -- --ignored --nocapture 运行。
+- msvc_upgrade_cleanup：cl.exe 活跃时阻塞；真实编译 C 文件成功；挂起的真实 VCTIP 在客户端在线或只读检查时保留，退出后限定清理，Job 最终为空。
+- batch_retires_verified_vctip：两个模拟 Codex 窗口正常退出后各留一个真实挂起 VCTIP；真实隔离宿主切换后两条绑定保持，额外窗口为零。
+- 本次默认 Rust 345 通过、62 跳过；以上两项忽略测试另行通过。真实编译未自然产生长期残留，回归用受控挂起模拟。未切生产宿主。

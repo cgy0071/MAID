@@ -18,7 +18,7 @@ rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 zstd = { version = "0.13", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Wdk_Storage_FileSystem", "Win32_System_IO"] }
+windows-sys = { version = "0.61.2", features = ["Wdk_Storage_FileSystem", "Win32_System_IO", "Win32_Security_Cryptography"] }
 winapi = { version = "0.3", features = ["tlhelp32","handleapi", "jobapi","jobapi2", "winnt","sddl","securitybaseapi","processthreadsapi","namedpipeapi","winbase","memoryapi","fileapi","ioapiset","synchapi","errhandlingapi","winuser","wincon"] }
 
 [patch.crates-io]

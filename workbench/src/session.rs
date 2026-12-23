@@ -408,6 +408,14 @@ impl Session {
         ensure!(self.owns_pid(m.pid) && m.file.is_absolute(),"Pi session owner changed");
         Ok((m.id,m.file))
     }
+    pub(crate) fn upgrade_processes(&self, clean:bool) -> Result<Vec<String>> {
+        #[cfg(windows)]
+        if let Some(job)=&self.job {
+            return job.inspect(self.exit_confirmed(),clean)
+        }
+        let _=clean;
+        Ok(Vec::new())
+    }
     pub fn tree_exited(&self) -> bool {
         if !self.exit_confirmed(){return false}
         #[cfg(windows)]
@@ -439,6 +447,13 @@ fn quit_fixture() -> Result<()> {
         std::io::stdin().read_exact(&mut key)?;
     }
     ensure!(key == [4] || (key==[3] && std::env::var_os("MAID_TEST_INTERRUPT").is_some()), "A graceful upgrade must send exactly the native quit key");
+    #[cfg(windows)]
+    if let Some(bin)=std::env::var_os("MAID_TEST_RESIDUAL_BIN"){
+        use std::os::windows::process::CommandExt;
+        let child=std::process::Command::new(Path::new(&bin).join("vctip.exe"))
+            .creation_flags(0x08000004).spawn()?;
+        std::fs::write(format!("residual-{}",child.id()),b"created")?;
+    }
     crossterm::terminal::disable_raw_mode()?;
     Ok(())
 }
@@ -556,6 +571,7 @@ impl Drop for Session {
 
 #[cfg(windows)]
 pub(crate) mod job {
+    mod inspection;
     use anyhow::{ensure, Context, Result};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use winapi::um::{jobapi2::{AssignProcessToJobObject, CreateJobObjectW, QueryInformationJobObject, SetInformationJobObject},

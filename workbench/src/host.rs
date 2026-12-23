@@ -830,6 +830,7 @@ impl Hub{
         stable.push((id.clone(), generation));
     }
     if !ready || stable.is_empty() { return Ok(()) }
+    if self.entries.values().any(|e| !e.session.upgrade_processes(false).is_ok_and(|items|items.is_empty())){return Ok(())}
     // Commit the identities before the first graceful quit. A crash before
     // exit is confirmed leaves an inert record, never an automatic replay.
     let checkpoints = stable.iter().map(|(id, _)| self.checkpoint(&self.entries[id]))
@@ -1186,6 +1187,20 @@ impl Hub{
  if let Some(k)=self.entries.get(&i.id).and_then(|e|e.history.clone()).or_else(||registry::read(self.db.as_ref()?,&i.id).ok()?.1){map.insert(i.id,k.id);}
  } Ok(json!(map))},
  "staged-windows"=>{self.stage_clean_exits()?;Ok(json!(self.staged))}
+ "upgrade-processes"=>{
+    let clean=v["clean"]==true;
+    let auto=v["tracked_only"]==true;
+    let blockers=if clean {self.upgrade_blockers()?}else{BTreeMap::new()};
+    let mut map=BTreeMap::new();
+    for (id,e) in &self.entries {
+        let tracked=self.upgrading.as_ref().is_some_and(|(_,ids)|ids.contains(id));
+        let allow=clean && (!auto || tracked) && blockers.get(id)==Some(&UpgradeBlocker::ChildStillRunning)
+            && e.delivery.is_none() && e.session.exited_cleanly();
+        let notes=e.session.upgrade_processes(allow).unwrap_or_else(|err|vec![err.to_string()]);
+        if !notes.is_empty(){map.insert(id,notes);}
+    }
+    Ok(json!(map))
+ }
  "upgrade-blockers"=>Ok(serde_json::to_value(self.upgrade_blockers()?)?),
  "check-target"=>{self.check_target(v["build"].as_str().context("Missing replacement build")?,v["version"].as_str(),conn)?;Ok(Value::Null)}
  "watch-upgrade"=>{self.track_upgrade(v["build"].as_str().context("Missing replacement build")?,v["version"].as_str(),conn)?;Ok(Value::Null)}
@@ -1593,7 +1608,7 @@ fn installed_shell_prefers_launcher_and_portable_stays_local() -> Result<()> {
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
-pub struct Host{ pipe:Mutex<Option<pipe::Client>>, connected:Arc<AtomicBool>, pub(crate) durable_stage:bool, pub(crate) version:String, pub(crate) skew:bool, identity_check:bool, target_check:bool, legacy_protocol:bool, upgrade_protocol:bool, pub(crate) view_resize:bool, pub(crate) receipt_review:bool, can_replace:bool }
+pub struct Host{ pipe:Mutex<Option<pipe::Client>>, connected:Arc<AtomicBool>, process_check:bool, pub(crate) durable_stage:bool, pub(crate) version:String, pub(crate) skew:bool, identity_check:bool, target_check:bool, legacy_protocol:bool, upgrade_protocol:bool, pub(crate) view_resize:bool, pub(crate) receipt_review:bool, can_replace:bool }
 const SKEW_NOTE:&str="Update ready. The previous host can switch only after conversations, input leases, and unfinished tasks are clear.";
 impl Host { pub fn warning(&self)->Option<&'static str>{self.skew.then_some(if self.can_replace {SKEW_NOTE} else {"This frontend is older than the background host. Reopen MAID with the current installation."})} }
 // Legacy hosts combine writer contention and durable recovery in one error.
@@ -1623,7 +1638,7 @@ fn target_advice(message:&str, current:&std::path::Path)->Option<String>{
 }
 
 impl Host{
- #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{durable_stage:false,version:String::new(),skew:false,identity_check:false,target_check:false,legacy_protocol:false,upgrade_protocol:false,view_resize:true,receipt_review:true,can_replace:true,pipe:Mutex::new(None),connected:Arc::new(AtomicBool::new(false))}}
+ #[cfg(test)] pub(crate) fn disconnected_fixture()->Self{Self{process_check:false,durable_stage:false,version:String::new(),skew:false,identity_check:false,target_check:false,legacy_protocol:false,upgrade_protocol:false,view_resize:true,receipt_review:true,can_replace:true,pipe:Mutex::new(None),connected:Arc::new(AtomicBool::new(false))}}
  // The pipe identifies the state directory, not protocol compatibility.
  pub(crate) fn negotiated_existing(state:&Path)->Result<Self>{Self::negotiated(pipe::Client::open(&pipe::name(state)?)?)}
  pub(crate) fn prepare_upgrade(state:&Path)->Result<()>{
@@ -1655,12 +1670,13 @@ impl Host{
     Ok(())
  }
  fn negotiated(client:pipe::Client)->Result<Self>{
-    let mut host=Self{durable_stage:false,version:String::new(),skew:false,identity_check:false,target_check:false,legacy_protocol:false,upgrade_protocol:false,view_resize:false,receipt_review:false,can_replace:true,pipe:Mutex::new(Some(client)),connected:Arc::new(AtomicBool::new(true))};
+    let mut host=Self{process_check:false,durable_stage:false,version:String::new(),skew:false,identity_check:false,target_check:false,legacy_protocol:false,upgrade_protocol:false,view_resize:false,receipt_review:false,can_replace:true,pipe:Mutex::new(Some(client)),connected:Arc::new(AtomicBool::new(true))};
     let hello=host.rpc(json!({"op":"hello","protocol":1})).context("Session host handshake failed")?;
     ensure!(hello["service"]=="maid.sessions" && hello["protocol"]==1 && hello["ready"]==true,
         "Incompatible session host; existing conversations were left open");
     host.identity_check=hello["identity_check"]==true;
     host.target_check=hello["target_check"]==true;
+    host.process_check=hello["process_check"]==true;
     host.durable_stage=hello["durable_stage"]==true;
     host.version=hello["version"].as_str().unwrap_or("unknown").to_owned();
     host.legacy_protocol=hello["host_build"].as_str().is_none();
@@ -1816,6 +1832,10 @@ impl Host{
  }
  pub(crate) fn upgrade_recovery(&self) -> Result<bool> {
     Ok(self.upgrade_protocol && self.rpc(json!({"op":"upgrade-recovery"}))?==true)
+ }
+ pub(crate) fn upgrade_processes(&self,clean:bool,tracked_only:bool)->Result<BTreeMap<String,Vec<String>>>{
+    if !self.process_check {ensure!(!clean || tracked_only,"Previous host lacks telemetry cleanup");return Ok(BTreeMap::new())}
+    Ok(serde_json::from_value(self.rpc(json!({"op":"upgrade-processes","clean":clean,"tracked_only":tracked_only}))?)?)
  }
  pub(crate) fn upgrade_blockers(&self) -> Result<BTreeMap<String, UpgradeBlocker>> {
     if self.legacy_protocol {
@@ -2076,7 +2096,7 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
  if v["op"]=="hello" {
     negotiated=v["protocol"]==1;
     let reply=if negotiated{
-        let hello=json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true,"build":reported_build(),"version":reported_version(),"host_build":reported_host_build(),"upgrade_resume":1,"durable_stage":true,"identity_check":true,"target_check":true,"view_resize":true,"receipt_review":true}});
+        let hello=json!({"ok":{"service":"maid.sessions","protocol":1,"ready":true,"client_color":true,"build":reported_build(),"version":reported_version(),"host_build":reported_host_build(),"upgrade_resume":1,"process_check":true,"durable_stage":true,"identity_check":true,"target_check":true,"view_resize":true,"receipt_review":true}});
         #[cfg(test)]
         let hello=if std::env::var_os("MAID_NO_IDENTITY_FIXTURE").is_some(){
             let mut legacy=hello;

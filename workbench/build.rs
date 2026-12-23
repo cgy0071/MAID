@@ -70,6 +70,7 @@ fn main() {
     ].into_iter().map(PathBuf::from).collect::<Vec<_>>();
     files(Path::new("src/adapters"), &mut host_paths);
     files(Path::new("src/host"), &mut host_paths);
+    files(Path::new("src/session"), &mut host_paths);
     host_paths.push(PathBuf::from("Cargo.lock"));
     files(Path::new("third_party/vt100/src"), &mut host_paths);
     host_paths.push(PathBuf::from("third_party/vt100/Cargo.toml"));

@@ -123,12 +123,30 @@ pub(super) fn checkpoint_wait<'a>(host:&Host,w:&'a Info)->Option<&'a str> {
     (w.activity!="Idle").then(||activity_reason(host,w))
 }
 
+fn process_report(host:&Host,rows:&[Info],clean:bool)->Result<std::collections::BTreeMap<String,Vec<String>>> {
+    let notes=host.upgrade_processes(clean,false)?;
+    for (id,items) in &notes {
+        let label=rows.iter().find(|w|&w.id==id).map(|w|w.name.as_str()).unwrap_or(id);
+        for item in items {println!("Wait   {label} - {item}");}
+    }
+    Ok(notes)
+}
+
 fn inspect_windows(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
     let blockers = host.upgrade_blockers()?;
     let mut plan = vec![];
     let mut blocked = false;
     let mut rows=host.list()?;
     label_windows(&mut rows,false);
+    let processes=process_report(host,&rows,false)?;
+    blocked |= !processes.is_empty();
+    for (id,reason) in &blockers {
+        if !rows.iter().any(|w|w.alive && &w.id==id) && !processes.contains_key(id) {
+            let label=rows.iter().find(|w|&w.id==id).map(|w|w.name.as_str()).unwrap_or(id);
+            println!("Wait   {label} - {}",reason.message());
+            blocked=true;
+        }
+    }
     if host.durable_stage {
         let staged=host.staged_windows()?;
         for w in rows.iter().filter(|w|!w.alive && staged.contains(&w.id)) {
@@ -136,6 +154,7 @@ fn inspect_windows(host:&Host,partial:bool)->Result<Vec<(Info,u64)>> {
         }
     }
     for w in rows.into_iter().filter(|w| w.alive) {
+        if processes.contains_key(&w.id){continue}
         let reason=match assess(host,&w,blockers.get(&w.id).copied())? {
             Ok(generation)=>{println!("Ready  {}",w.name);plan.push((w,generation));continue}
             Err(reason)=>reason,
@@ -282,6 +301,9 @@ fn drain_checked(host:&Host,plan:&[(Info,u64)],partial:bool,check:impl FnOnce()-
         // sending the first exit key, including saved histories on disk.
         host.watch_upgrade()?;
         check()?;
+        let pending=process_report(host,&current,false)?;
+        ensure!(pending.keys().all(|id|partial && !plan.iter().any(|(w,_)|&w.id==id)),
+            "Session processes changed. No exit keys sent.");
         for (w,g) in plan {
             ensure!(!host.tasks()?.iter().any(|t|matches!(t["status"].as_str(),Some("queued"|"sent"))
                 && (!partial || t["from"]==w.id || t["to"]==w.id || t["from"].is_null() || t["to"].is_null())),"Task pending");
@@ -410,8 +432,15 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
         Ok(())
     })?;
     let until=Instant::now()+exit_wait(&plan);
+    let grace=Instant::now()+Duration::from_secs(2);
+    let mut checked_helpers=false;
     let next=loop {
         let attempt=host.list().and_then(|rows| {
+            if !checked_helpers && Instant::now()>=grace && rows.iter().all(|w|!w.alive) {
+                checked_helpers=true;
+                // Only an explicit switch may clean up its own stopped clients.
+                host.upgrade_processes(true,true)?;
+            }
             if rows.iter().all(|w|!w.alive) && host.retire_if_safe(state,&rows)? {
                 Ok(None)
             } else { Ok(Some(rows)) }
@@ -435,6 +464,7 @@ fn switch(state:&Path, check:bool, start:impl FnOnce(&Path)->Result<Host>)->Resu
         if Instant::now()>=until {
             let mut rows=rows;
             label_windows(&mut rows,false);
+            process_report(&host,&rows,false)?;
             for w in rows.iter().filter(|w|w.alive){println!("Still open: {}",w.name);}
             anyhow::bail!("Previous host retained. Check remaining clients and tasks. No forced termination.")
         }
@@ -667,17 +697,22 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn batch_restores_two_windows_and_respects_a_writer()->Result<()> { batch(false,false) }
+    fn batch_restores_two_windows_and_respects_a_writer()->Result<()> { batch(false,false,false) }
     #[cfg(windows)]
     #[test]
-    fn staged_windows_reopen_after_unbound_client_is_resolved()->Result<()> { batch(true,false) }
+    fn staged_windows_reopen_after_unbound_client_is_resolved()->Result<()> { batch(true,false,false) }
     #[cfg(windows)]
     #[test]
     #[ignore]
-    fn installed_grok_shutdown()->Result<()> {batch(false,true)}
+    fn installed_grok_shutdown()->Result<()> {batch(false,true,false)}
 
     #[cfg(windows)]
-    fn batch(stage:bool,grok:bool)->Result<()> {
+    #[test]
+    #[ignore="requires MAID_TEST_MSVC_BIN and Windows Job isolation"]
+    fn batch_retires_verified_vctip()->Result<()> {batch(false,false,true)}
+
+    #[cfg(windows)]
+    fn batch(stage:bool,grok:bool,residue:bool)->Result<()> {
         use std::{fs,process::{Child,Command}};
         struct Guard(Child);
         impl Drop for Guard {fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
@@ -693,6 +728,8 @@ mod tests {
             cmd.args(["--exact","host::tests::serve_fixture","--nocapture"])
                 .env("MAID_TEST_PIPE_STATE",&state).env("CODEX_HOME",&home).env("MAID_TEST_AUTO_QUIT","1");
             if old{cmd.env("MAID_LEGACY_FIXTURE","1");}
+            cmd.env_remove("MAID_TEST_RESIDUAL_BIN");
+            if old && residue {cmd.env("MAID_TEST_RESIDUAL_BIN",std::env::var("MAID_TEST_MSVC_BIN")?);}
             if old && stage {cmd.env("MAID_NO_IDENTITY_FIXTURE","1");}
             let guard=Guard(cmd.spawn()?);
             for _ in 0..150{
@@ -828,6 +865,9 @@ mod tests {
         let mut current=None;
         switch(&state,false,|_|{
             assert!(old.0.wait()?.success());
+            if residue {
+                assert_eq!(fs::read_dir(&base)?.flatten().filter(|e|e.file_name().to_string_lossy().starts_with("residual-")).count(),2);
+            }
             let pending=handoff_bindings(&state,&original)?;
             for (n,id) in ids.iter().enumerate(){
                 assert_eq!(pending[id],format!("22000000-0000-0000-0000-{:012}",n+1));
@@ -885,9 +925,10 @@ pub(super) fn manage(state:&Path)->Result<()>{
         let mut wait=0;
         println!("Host upgrade pending: {} -> {}",host.version,env!("CARGO_PKG_VERSION"));
         if let Err(e)=host.check_target(){println!("Target paused: {e}")}
+        let processes=process_report(&host,&labels,false)?;
         for (i,w) in rows.iter().enumerate(){
             let reason=blockers.get(&w.id).copied();
-            let status=if w.alive {assess(&host,w,reason)?.err()} else {reason.map(|r|r.message())};
+            let status=if processes.contains_key(&w.id){Some("Process pending")}else if w.alive {assess(&host,w,reason)?.err()} else {reason.map(|r|r.message())};
             let label=if let Some(msg)=status {wait+=1;msg}
                 else if w.alive {ready+=1;"Ready"} else {"Stopped"};
             println!("{}  {}  | {}",i+1,labels[i].name,label);
@@ -897,12 +938,16 @@ pub(super) fn manage(state:&Path)->Result<()>{
         }
         println!("{ready} ready | {wait} need attention. No exit keys sent.");
         println!("Keep / Relink saves a stopped entry only. Save work and exit inside the client yourself. Do not use Close.");
+        if !processes.is_empty() {
+            println!("[T] Clean verified VCTIP only in stopped sessions, then refresh");
+        }
         let line=answer("[O] Open MAID  [L number] Relink  [S number] Skip recovery / keep entry  [R] Refresh  [C] Cancel this check >")?;
         let mut args=line.split_whitespace();
         let action=args.next().unwrap_or("").to_ascii_lowercase();
         match action.as_str(){
             "c"|""=>return Ok(()),
             "o"=>{drop(host);ensure!(std::process::Command::new(std::env::current_exe()?).env_remove("MAID_PROJECT_INDEX").env_remove("MAID_WORKBENCH_CONFIG").status()?.success(),"Workbench closed with an error");return Ok(())},
+            "t"=>{process_report(&host,&labels,true)?;sleep(Duration::from_millis(200));continue},
             "l"|"s"=>{},
             _=>continue,
         }
