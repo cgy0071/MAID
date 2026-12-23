@@ -1,0 +1,33 @@
+# QQ 与微信工作账号：秘书私聊离线演示
+
+[English](secretary-messaging.md)
+
+在源码根目录使用 Python 3.10+。演示创建临时项目和独立的模拟工作账号，不登录平台、不连接生产宿主，也不使用娱乐机器人。退出时临时数据清除。Windows 安装包不包含此工具。
+
+```powershell
+python -B tools/secretary_demo.py both
+```
+
+```text
+qq projects
+weixin files demo
+qq tasks demo
+weixin reviews demo
+qq draft new.md Write report
+weixin confirm
+qq confirm
+:pending qq
+```
+
+前四条分别返回已授权项目、已登记文件快照、最近任务计数和审核轮次。文件清单只含相对名称、字节数和 UTC 修改时间，不读取正文；登记不代表审核通过。任务回执与 AWO 验收分开统计。另可试用 `qq status demo` 和 `weixin alerts demo`。
+
+微信不能确认 QQ 的草稿，应显示 No current draft。QQ 确认后仍显示 No task dispatched。本机执行 `:pending qq` 核对目标、输出和剩余时间，再复制其输出的 `:simulate qq …` 模拟一次投递及回执，或使用 `:reject qq … 原因` 退回。冒号命令仅供本地控制台使用。输入 `quit` 退出。
+
+## 连接器约定
+
+- 本机绑定工作账号、平台、发送者与私聊，按项目授予查询权限。只接收绑定人的直接文本。连接来源不能由消息正文指定。
+- 连接器提交 channel、bindingId、chatId、eventId、text 五个字符串。前四项构成去重键，同键异文拒绝。换绑使用新编号。回复按 requestId 关联原请求、replyId 领取，不能跨渠道转发。
+- QQ 使用原事件编号。微信回复上下文仅由连接器保管，失效后等待同一绑定的新私聊。仅明确未提交的回复可以重试；提交结果不明时待核对，平台接受不代表已读。
+- 撤销后停止外发。重启按原键核对任务，不重复派发。文件传输、主动推送与真实平台送达不在演示范围。
+
+[离线回归用例](../tools/test_secretary_channel.py) · [工作账号入口](../tools/secretary_worker.py)

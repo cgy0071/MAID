@@ -4,6 +4,8 @@ English | [中文](README.zh-CN.md)
 
 [Secretary guide](workbench/src/secretary-guide.en.md) covers workspace status, upgrades and task delivery.
 
+[Offline QQ and Weixin demo](docs/secretary-messaging.md) (source only; no live accounts).
+
 **A lightweight multi-project AI terminal workbench and project secretary.**
 
 When juggling multiple coding or research projects, you should not have to hop across a dozen terminals to track what each AI changed. MAID offers two modes that work independently or together:
