@@ -49,14 +49,14 @@ def exercise(base, cycles):
     term = winpty.PtyProcess.spawn([str(exe), "--index", str(index)], cwd=str(base),
                                    env=env, dimensions=(72, 270), backend=winpty.Backend.ConPTY)
 
-    def drain():
+    def drain(term=term):
         try:
             while term.read(32768):
                 pass
         except (EOFError, OSError):
             pass
 
-    def until(label):
+    def until(label, term=term):
         end = time.monotonic() + 8
         while time.monotonic() < end:
             screen = subprocess.run([sys.executable, "-B", "-c", READ_SCREEN, str(term.pid)],
@@ -68,8 +68,8 @@ def exercise(base, cycles):
         rows = screen.stdout.splitlines()
         raise TimeoutError(f"{label}: rc={screen.returncode}, title={rows[:1]}, footer={rows[-1:]}")
 
-    def tap(label):
-        for y, line in enumerate(until(label).splitlines(), 1):
+    def tap(label, term=term):
+        for y, line in enumerate(until(label, term).splitlines(), 1):
             if label in line:
                 x = line.index(label) + 2
                 term.write(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
@@ -90,6 +90,36 @@ def exercise(base, cycles):
             term.write(key)
             time.sleep(0.2)
         original = client(234)
+        tap("prompt")
+        until("TYPING")
+        phone = winpty.PtyProcess.spawn([str(exe), "--index", str(index)], cwd=str(base),
+                                       env=dict(env, MAID_LOW_TRAFFIC="1"), dimensions=(40, 90),
+                                       backend=winpty.Backend.ConPTY)
+        try:
+            threading.Thread(target=drain, args=(phone,), daemon=True).start()
+            tap("codex", phone)
+            until("prompt", phone)
+            phone.write("\r")
+            until("READ ONLY", phone)
+            phone.setwinsize(40, 52)
+            tap(" Type ", phone)
+            until("Take over", phone)
+            until("TYPING")
+            tap("Take over", phone)
+            until("TYPING", phone)
+            until("READ ONLY")
+            term.write("\r")
+            until("Take over")
+            term.write("\x1b[17~")
+            until("TYPING")
+            until("READ ONLY", phone)
+            tap("Read only")
+            until("READ ONLY")
+            assert client(234) == original
+            print("PASS: narrow remote tap, desktop F6 takeover and original client PID")
+        finally:
+            if phone.isalive():
+                phone.close(force=True)
         def verify_source(name):
             header = f"Source / {name}   42"
             rows = until(header).splitlines()
