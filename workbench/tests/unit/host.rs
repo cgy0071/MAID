@@ -1484,9 +1484,42 @@ wire_api = "responses"
  fn packaged_codex_context_offline()->Result<()> {
     packaged_upgrade(PackageGate::Context,None,None)
  }
+ fn check_upgrade_versions(old:&str,new:&str)->Result<()>{
+    ensure!(new==env!("CARGO_PKG_VERSION"),"Target package must match the test build");
+    let previous=crate::update::release_order(old).context("Invalid source package version")?;
+    ensure!(previous<crate::update::release_order(new).context("Invalid target package version")?,
+        "Expected an older source package");
+    Ok(())
+ }
+ #[test]
+ fn live_upgrade_rejects_wrong_package_pair(){
+    let current=env!("CARGO_PKG_VERSION");
+    assert!(check_upgrade_versions("0.11.2",current).is_ok());
+    for (old,new) in [(current,current),("invalid",current),("9.0.0",current),("0.5.0","0.5.1")]{
+        assert!(check_upgrade_versions(old,new).is_err());
+    }
+ }
+ #[test]
+ #[ignore = "package preflight only; no model calls"]
+ fn packaged_agy_preflight()->Result<()>{
+    let version=|name:&str|->Result<String>{
+        let path=std::path::PathBuf::from(std::env::var(name)?);
+        ensure!(path.is_absolute() && path.is_file(),"Expected absolute package executable: {name}");
+        let out=std::process::Command::new(path).arg("--version").output()?;
+        ensure!(out.status.success(),"Package version check failed: {name}");
+        Ok(std::str::from_utf8(&out.stdout)?.trim().strip_prefix("MAID ")
+            .context("Expected MAID version output")?.to_owned())
+    };
+    check_upgrade_versions(&version("MAID_TEST_OLD_EXE")?,&version("MAID_TEST_NEW_EXE")?)?;
+    for kind in ["agy","codex"] {
+        ensure!(crate::session::available(kind),"Missing client: {kind}");
+    }
+    Ok(())
+ }
  #[test]
  #[ignore = "requires verified packages, Codex and a trusted isolated AGY workspace; uses model quota"]
  fn packaged_mixed_upgrade_live()->Result<()> {
+    packaged_agy_preflight()?;
     let (dir,key)=agy_identity_fixture(true)?;
     let until=Instant::now()+Duration::from_secs(15);
     while crate::history::validate(&key,&dir).is_err(){
@@ -1522,6 +1555,7 @@ wire_api = "responses"
  #[test]
  #[ignore = "requires verified packages and an empty trusted AGY test directory; uses model quota"]
  fn packaged_secretary_upgrade_live()->Result<()> {
+    packaged_agy_preflight()?;
     let dir=fresh_agy_workspace(Path::new(&std::env::var("MAID_AGY_TEST_DIR")?))?;
     packaged_upgrade(PackageGate::Upgrade,None,Some(dir))
  }
