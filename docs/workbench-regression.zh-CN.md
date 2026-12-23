@@ -420,6 +420,17 @@ Python 3.12.4、3.10.11 各 41/41。按窗口与投递编号关联，重复项�
 
 Windows 安装 Codex、AGY 和 Cargo 后执行 `D:/anaconda/python.exe -B tools/verify_clients_offline.py D:/MAID-tests`。传入已存在的临时目录；加 `--check` 只检查空间，安装 Claude 后可加 `--claude` 验证 MCP 回执。每轮新建独立目录，保留测试记录，不复用旧身份。含双项目审核后为六个 Codex 实例预留 5.5 GiB，不包含其他并发构建。不能由此推算正式安装所需空间。
 
+### Windows 交互和兼容宿主专项
+
+从源码根目录执行以下命令，传入已校验来源且附带同名 .sha256 的归档。交互专项使用目标版本源码和已安装的 Codex，模拟模型在本机回环运行。加 --claude 时还要求安装 Claude CLI，检查信任提示不被自动通过。通知测试统计内部事件，不代表扬声器或远程音频实测。
+
+```powershell
+& D:/anaconda/python.exe -B tools/verify_clients_offline.py D:/MAID-tests --interaction dist/MAID-0.12.0-rc.35-windows-x64.zip --claude
+& D:/anaconda/python.exe -B tools/verify_clients_offline.py D:/MAID-tests --compatible dist/MAID-0.12.0-rc.35-windows-x64.zip dist/MAID-0.12.0-windows-x64.zip
+```
+
+--compatible 要求两个版本号不同、且与测试源码的宿主指纹一致。在持有输入权并留有草稿时调用升级命令，验证原宿主继续运行、第二连接无法抢占、草稿可继续输入。只有宿主指纹不同且预期发生迁移时才使用下方 --upgrade。
+
 ### Windows 跨版本恢复专项
 
 使用与目标包匹配的源码，安装 Cargo、Codex CLI、Pi。准备两个受信的不同版本 ZIP 及同名 .sha256，示例：

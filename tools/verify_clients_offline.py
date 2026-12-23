@@ -57,8 +57,11 @@ def upgrade_gates(packages, state, env):
         raise SystemExit("Select distinct source and target releases")
     env["MAID_TEST_OLD_EXE"] = checked_exe(old, state / "old", env)
     env["MAID_TEST_NEW_EXE"] = checked_exe(new, state / "new", env)
-    for name in UPGRADE_CASES:
-        case = "host::tests::" + name
+    run_exact(("host::tests::" + name for name in UPGRADE_CASES), env)
+
+
+def run_exact(cases, env):
+    for case in cases:
         # Child hosts print into libtest output. Check each exact filter separately:
         # cargo exits successfully even if a renamed test matched nothing.
         result = subprocess.run(
@@ -78,11 +81,16 @@ def main():
     parser.add_argument("temp_root", type=Path, help="Existing writable scratch directory")
     parser.add_argument("--check", action="store_true", help="Check free space only")
     parser.add_argument("--claude", action="store_true", help="Include local Claude CLI MCP reply")
-    parser.add_argument("--upgrade", type=Path, nargs=2, metavar=("OLD_ZIP", "NEW_ZIP"),
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--upgrade", type=Path, nargs=2, metavar=("OLD_ZIP", "NEW_ZIP"),
                         help="Run only the packaged Codex migration and Pi restart gates")
+    modes.add_argument("--compatible", type=Path, nargs=2, metavar=("OLD_ZIP", "NEW_ZIP"),
+                       help="Check compatible releases retain input ownership and draft")
+    modes.add_argument("--interaction", type=Path, metavar="ZIP",
+                       help="Check Codex notifications, secretary, paste and restart")
     args = parser.parse_args()
-    if args.upgrade and args.claude:
-        parser.error("--upgrade runs separately from --claude")
+    if (args.upgrade or args.compatible) and args.claude:
+        parser.error("--claude cannot be combined with two-package checks")
     root = args.temp_root.resolve(strict=True)
     if not root.is_dir():
         parser.error("Expected a directory")
@@ -100,6 +108,23 @@ def main():
                MAID_TEST_PYTHON=sys.executable)
     if args.upgrade:
         return upgrade_gates(args.upgrade, Path(state), env)
+    if args.compatible:
+        old, new = args.compatible
+        env["MAID_TEST_OLD_EXE"] = checked_exe(old, Path(state) / "old", env)
+        env["MAID_TEST_NEW_EXE"] = checked_exe(new, Path(state) / "new", env)
+        return run_exact(["switch_host::tests::compatible_packages_keep_writer_and_draft"], env)
+    if args.interaction:
+        env["MAID_TEST_NEW_EXE"] = checked_exe(args.interaction, Path(state) / "new", env)
+        checks = [
+            "host::bridge::tests::codex_approval_notification_offline",
+            "host::bridge::tests::resumed_codex_notifications_offline",
+            "host::bridge::tests::secretary_resumed_codex_offline",
+            "host::tests::installed_codex_interrupt_restarts_same_chat",
+            "host::tests::installed_pinned_paste_offline",
+        ]
+        if args.claude:
+            checks.append("host::bridge::tests::claude_trust_offline")
+        return run_exact(checks, env)
     cases = CASES
     if args.claude:
         if not shutil.which("claude.exe"):
