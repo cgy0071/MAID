@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.12.0-rc.35 - Unreleased preview (changes since rc.31)
+
+- Tap **Type** in a managed chat. When another frontend holds input, choose **Take over** (F6) or retry without taking control. Stale takeover requests cannot displace a new owner.
+- Preserve Windows smart quotes and clarify when a paste cannot be delivered.
+- Reject stale Pi restart confirmations after a saved chat changes. Keep manually confirmed sessions out of batch recovery.
+- Register fallback Windows launch paths for Codex, DSH, OpenCode and Pi in their adapters.
+- Ignore CRLF versus LF in Rust sources when checking host compatibility. A change to host code can still require migration.
+
 ## v0.12.0-rc.31 - Preview candidate
 
 - Clarify Move role choices for keeping or closing the old chat, including the post-transfer confirmation.
