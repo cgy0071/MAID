@@ -501,6 +501,33 @@ fn package_entry(dir:&Path, kind:&str)->Option<std::path::PathBuf>{
  std::fs::write(r.join("entry.mjs"),"").unwrap();std::fs::write(r.join("package.json"),r#"{"bin":{"openclaw":"entry.mjs"}}"#).unwrap();assert!(package_entry(&t,"openclaw").is_some());
  std::fs::write(t.join("other.js"),"").unwrap();std::fs::write(r.join("package.json"),r#"{"bin":{"openclaw":"../../other.js"}}"#).unwrap();assert!(package_entry(&t,"openclaw").is_none());std::fs::remove_dir_all(t).unwrap();
 }
+fn installed_entry(dir: &Path, kind: &str, filename: &str) -> Option<std::path::PathBuf> {
+    let native = dir.join(filename);
+    if native.is_file() { return Some(native); }
+    if !cfg!(windows) { return None; }
+    package_entry(dir, kind).or_else(|| {
+        let fallback = dir.join(crate::adapters::find(kind)?.windows_entry?);
+        fallback.is_file().then_some(fallback)
+    })
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_launch_prefers_native_and_ignores_unrelated_wrappers() {
+    let dir = std::env::temp_dir().join(format!("maid-entry-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let launcher = dir.join("pi-launcher.js");
+    let native = dir.join("pi.exe");
+    std::fs::write(dir.join("pi.cmd"), "").unwrap();
+    assert_eq!(installed_entry(&dir, "pi", "pi.exe"), None);
+    std::fs::write(&launcher, "").unwrap();
+    assert_eq!(installed_entry(&dir, "pi", "pi.exe"), Some(launcher));
+    assert_eq!(installed_entry(&dir, "codex", "codex.exe"), None);
+    std::fs::write(&native, "").unwrap();
+    assert_eq!(installed_entry(&dir, "pi", "pi.exe"), Some(native));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 pub fn executable(kind: &str) -> Result<std::path::PathBuf> {
     let k = kind.to_ascii_lowercase();
     ensure!(CLIENTS.contains(&k.as_str()) && k!="shell", "Unsupported client");
@@ -510,17 +537,7 @@ pub fn executable(kind: &str) -> Result<std::path::PathBuf> {
     if let Some(h) = home { dirs.push(h.join(".local/bin")); dirs.push(h.join("AppData/Local/agy/bin")); }
     if let Some(path) = std::env::var_os("PATH") { dirs.extend(std::env::split_paths(&path)); }
     for dir in dirs.into_iter().filter(|p|p.is_absolute()) {
-        let file = dir.join(&filename);
-        if file.is_file() { return Ok(file); }
-        if cfg!(windows){
-            if let Some(entry)=package_entry(&dir,&k){return Ok(entry)}
-            let alt=match k.as_str(){"dsh"=>Some("node_modules/@deepseek-harness-tui/dsh-tui/bin/dsh-tui.js"),"opencode"=>Some("node_modules/opencode-ai/bin/opencode.exe"),"pi"=>Some("pi-launcher.js"),_=>None};
-            if let Some(rel)=alt{let p=dir.join(rel);if p.is_file(){return Ok(p)}}
-        }
-        if k=="codex" && cfg!(windows) {
-            let npm=dir.join("node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe");
-            if npm.is_file() {return Ok(npm);}
-        }
+        if let Some(entry) = installed_entry(&dir, &k, &filename) { return Ok(entry); }
     }
     anyhow::bail!("Native {k} executable not installed")
 }

@@ -399,15 +399,17 @@ pub struct Adapter {
     handoff: Handoff,
     blocker: Option<Blocker>,
     pub kind: &'static str,
+    pub windows_entry: Option<&'static str>,
     pub package: Option<&'static str>,
     pub resume: Option<Resume>,
     pub followup: bool,
 }
 
 macro_rules! adapters {
-    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, escape=$esc:path)? $(, eof_interrupt=$eof:literal)? $(, approval_keys=$keys:path)? $(, pointer=$pointer:expr)? $(, receipt=$receipt:ident)? $(, bridge=$bridge:expr)? $(, secretary=$secretary:expr)? $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
+    ($(($kind:literal, $package:expr, $resume:expr, $followup:expr, $mode:ident $(, windows_entry=$entry:literal)? $(, escape=$esc:path)? $(, eof_interrupt=$eof:literal)? $(, approval_keys=$keys:path)? $(, pointer=$pointer:expr)? $(, receipt=$receipt:ident)? $(, bridge=$bridge:expr)? $(, secretary=$secretary:expr)? $(, exit=$exit:path)? $(, launch=$launch:ident)? $(, blocker=$probe:path)? $(, activity=$activity:path)? $(, idle=$idle:expr)? $(, windows_input=$input:path)? $(, prompt_limit=$limit:path)? $(, editor=$editor:expr)? $(, automatic=$auto:literal)?)),+ $(,)?) => {
         pub const CLIENTS: &[&str] = &[$($kind),+];
         const ALL: &[Adapter] = &[$(Adapter {
+            windows_entry: adapters!(@probe $($entry)?),
             escape: adapters!(@probe $($esc)?),
             eof_interrupt: adapters!(@auto $($eof)?),
             approval_keys: adapters!(@probe $($keys)?),
@@ -438,13 +440,13 @@ macro_rules! adapters {
 
 adapters! {
     ("shell", None, None, cfg!(windows), None, editor=DispatchEditor::Shell),
-    ("codex", None, Some(Resume::Id("resume")), true, Managed, approval_keys=codex::APPROVAL_KEYS, pointer=Pointer::CODEX, receipt=CodexTool, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--sandbox", "read-only"], prompt_flag: None }, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle), editor=DispatchEditor::Rows(codex::ready), automatic=true),
+    ("codex", None, Some(Resume::Id("resume")), true, Managed, windows_entry="node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe", approval_keys=codex::APPROVAL_KEYS, pointer=Pointer::CODEX, receipt=CodexTool, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--sandbox", "read-only"], prompt_flag: None }, exit=exit::CODEX, launch=CodexSettings, blocker=codex::blocker, idle=('›',codex::idle), editor=DispatchEditor::Rows(codex::ready), automatic=true),
     ("claude", None, Some(Resume::Id("--resume")), false, ManualExit, pointer=Pointer::CLAUDE, receipt=Bash, bridge=BridgeAccess::Messages, secretary=Secretary { limits: &["--permission-mode", "plan"], prompt_flag: None }, launch=ClaudeConfig, blocker=claude::blocker),
     ("agy", None, Some(Resume::Id("--conversation")), false, Managed, escape=agy::WINDOWS_ESCAPE, pointer=Pointer::LOCAL, bridge=BridgeAccess::Workflow, secretary=Secretary { limits: &["--mode", "plan"], prompt_flag: Some("--prompt-interactive") }, exit=exit::AGY, launch=AgyDirectory, blocker=agy::blocker, activity=agy::activity, idle=('>',agy::idle), windows_input=agy::windows_input, prompt_limit=usize::MAX, editor=DispatchEditor::Rows(agy::ready), automatic=true),
-    ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, eof_interrupt=true, receipt=DshTool, launch=DshPatch, blocker=dsh::blocker, editor=DispatchEditor::Text(dsh::dsh_editor_visible)),
+    ("dsh", None, Some(Resume::Id("--resume")), true, VerifiedExit, windows_entry="node_modules/@deepseek-harness-tui/dsh-tui/bin/dsh-tui.js", eof_interrupt=true, receipt=DshTool, launch=DshPatch, blocker=dsh::blocker, editor=DispatchEditor::Text(dsh::dsh_editor_visible)),
     ("grok", None, Some(Resume::Id("--resume")), false, Managed, exit=exit::GROK, blocker=grok::blocker, activity=grok::activity),
-    ("opencode", None, None, false, None, secretary=Secretary { limits: &[], prompt_flag: Some("--prompt") }),
-    ("pi", None, Some(Resume::PiLog("--session")), false, ManualResume, eof_interrupt=true, receipt=Bash, secretary=Secretary { limits: &[], prompt_flag: None }, launch=PiExtension, blocker=pi::blocker),
+    ("opencode", None, None, false, None, windows_entry="node_modules/opencode-ai/bin/opencode.exe", secretary=Secretary { limits: &[], prompt_flag: Some("--prompt") }),
+    ("pi", None, Some(Resume::PiLog("--session")), false, ManualResume, windows_entry="pi-launcher.js", eof_interrupt=true, receipt=Bash, secretary=Secretary { limits: &[], prompt_flag: None }, launch=PiExtension, blocker=pi::blocker),
     ("gemini", Some("@google/gemini-cli"), None, false, None),
     ("openclaw", Some("openclaw"), None, false, None, launch=Tui),
     ("hermes", None, None, false, None),
