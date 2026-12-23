@@ -1150,9 +1150,15 @@
     h.input(&w.id,&[4])?;
     wait("MAID local shell ready")?;
     assert_eq!(h.list()?[0].kind,"recovery-resume-pi");
+    let other=Host::negotiated_existing(&state)?;
+    let pending=other.upgrade_identities()?.unwrap()[&w.id].clone();
+    assert_eq!(pending,id);
     assert!(h.restart_pi(&w.id,"wrong").is_err());
     assert!(h.restart_client(&w.id).is_err());
     h.restart_pi(&w.id,id)?;
+    wait("PiRestartProbe")?;
+    assert!(other.restart_pi(&w.id,&pending).is_err());
+    assert_eq!(other.list()?.len(),1);
     wait("PiRestartProbe")?;
     assert_eq!(h.upgrade_identities()?.unwrap()[&w.id],id);
     h.close(&w.id)?;
