@@ -1,4 +1,4 @@
-"""ConPTY test of installed launcher fallback and manual migration from rc.19."""
+"""ConPTY test of installed launcher fallback and manual migration between releases."""
 from contextlib import closing
 import json
 import os
@@ -69,6 +69,15 @@ def exercise(root, old, new):
         wait(first, "PID=")
         first.write("\x1d")
         time.sleep(.5)
+        db = next(root.glob("native-workbench-state/host-*/window-tasks.sqlite3"))
+        with closing(sqlite3.connect(db)) as conn:
+            [(original_id, original_info)] = conn.execute("SELECT id,info FROM conversations")
+            original_row = json.loads(original_info)
+        roles = root / "native-workbench-state" / "roles.sqlite3"
+        with closing(sqlite3.connect(roles)) as conn, conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS notes(identity TEXT,field TEXT,value TEXT,"
+                         "PRIMARY KEY(identity,field))")
+            conn.execute("INSERT OR REPLACE INTO notes VALUES (?, 'role', 'UpgradeQA')", (original_id,))
         other = launch(after)
         wait(other, "Viewport")
         fallback = next(c for c in psutil.Process(other.pid).children() if Path(c.exe()) == before)
@@ -119,11 +128,19 @@ def exercise(root, old, new):
         upgrade()
         t = launch(after)
         wait(t, "Viewport")
-        db = next(root.glob("native-workbench-state/host-*/window-tasks.sqlite3"))
+        wait(t, "UpgradeQA")
+        diagnosis = subprocess.check_output([after, "--diagnose"], cwd=root, env=env,
+                                            encoding="utf-8", errors="replace", timeout=10)
+        if "Running host version:" in diagnosis:
+            assert f"Running host version: {after.parent.name}" in diagnosis.splitlines(), diagnosis
+        assert "Host: compatible" in diagnosis, diagnosis
         with closing(sqlite3.connect(db)) as conn:
             rows = conn.execute("SELECT info,saved,was_running FROM conversations").fetchall()
             assert len(rows) == 1 and rows[0][1:] == (None, 0), rows
-            assert json.loads(rows[0][0])["starts_new"]
+            stopped = json.loads(rows[0][0])
+            assert stopped["starts_new"] and stopped["id"] == original_id
+            for field in ("id", "cwd", "kind", "name", "secretary"):
+                assert stopped[field] == original_row[field], field
         print("PASS fallback, blocked client kept alive, manual exit, one stopped entry")
         # Seed only this disposable host with two failed entries, one repairable.
         with closing(sqlite3.connect(db)) as conn, conn:
@@ -150,7 +167,11 @@ def exercise(root, old, new):
         with closing(sqlite3.connect(db)) as conn:
             issues = dict(conn.execute("SELECT id,problem FROM conversations"))
             assert not issues["native-test1"] and issues["native-test2"] not in ("", "Recovery failed: fixture")
-        print("PASS individual retry and mixed batch recovery")
+            bindings = {k: json.loads(v)["id"] for k, v in conn.execute(
+                "SELECT id,saved FROM conversations WHERE saved IS NOT NULL")}
+            assert bindings == {f"native-test{n}": f"019b1234-5678-7000-8000-00000000000{n}"
+                                for n in (1, 2)}, bindings
+        print("PASS individual retry and mixed batch recovery; registry identities preserved")
     finally:
         for t in terminals:
             if t.isalive():
