@@ -4,6 +4,7 @@ use rusqlite::Connection;
 
 #[derive(Default)]
 pub(super) struct Layout {
+    pub input_offer: Option<(String,String)>,
     pub remote_detected: bool,
     pub remote_override: Option<bool>,
     pub fit_pending: Option<String>,

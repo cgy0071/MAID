@@ -52,7 +52,7 @@ fn set_policy(db:&rusqlite::Connection,e:&mut Entry,policy:Policy)->Result<()>{
 
 #[path="bridge.rs"]
 pub(crate) mod bridge;
-struct Entry{launch_session_id:Option<String>,launch_id:String,first_line:Option<String>,interrupt:Option<Instant>,grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit,resume_claim:Option<pipe::ResumeClaim>,delivery:Option<TrackedDelivery>,exit_frame:Option<u64>}
+struct Entry{launch_session_id:Option<String>,launch_id:String,first_line:Option<String>,interrupt:Option<Instant>,grant:Option<ReceiveGrant>,token:String,info:Info,session:Session,writer:Option<u64>,writer_epoch:u64,view_owner:Option<u64>,history:Option<crate::history::Key>,color:Option<bool>,quit:UpgradeQuit,resume_claim:Option<pipe::ResumeClaim>,delivery:Option<TrackedDelivery>,exit_frame:Option<u64>}
 
 // Only a fresh recovery shell has a known cwd and an empty command line.
 fn bound_resume(line:&mut Option<String>, key:&crate::history::Key, bytes:&[u8])->bool {
@@ -919,7 +919,7 @@ impl Hub{
     #[cfg(test)]
     if history.is_some() && std::env::var_os("MAID_TEST_RESUME_SHELL").is_some() {
         let session = Session::spawn(Path::new(&info.cwd), rows, cols)?;
-        return Ok(Entry { launch_session_id:None, launch_id, grant:None, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,first_line:None,interrupt:None });
+        return Ok(Entry { launch_session_id:None, launch_id, grant:None, token, info, session, writer:None, writer_epoch:0, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,first_line:None,interrupt:None });
     }
     let mut launch_args=if info.secretary {
         bridge::check_secretary_folder(Path::new(&info.cwd))?;
@@ -935,7 +935,7 @@ impl Hub{
           ("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],
         &launch_args)?;
     let grant = (info.kind=="shell" && info.policy==Policy::Automatic).then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
-    Ok(Entry { launch_session_id, launch_id, grant, token, info, session, writer:None, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,first_line:None,interrupt:None })
+    Ok(Entry { launch_session_id, launch_id, grant, token, info, session, writer:None, writer_epoch:0, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,first_line:None,interrupt:None })
  }
  fn release_exited_resume_claims(&mut self){
     for entry in self.entries.values_mut(){
@@ -1474,12 +1474,21 @@ impl Hub{
     let bytes=wheel_bytes(parser.screen(),row,col,up)?;
     e.quit.touched = true;
     e.session.input(&bytes)?;Ok(Value::Null)}
- "acquire"=>{
+ "input-owner"=>Ok(json!({"mine":e.writer==Some(conn),
+    "ticket":e.writer.filter(|&owner|owner!=conn).map(|_|format!("{}:{}",e.launch_id,e.writer_epoch))})),
+ "acquire"|"take-input"=>{
     ensure!(!e.quit.in_progress(),"Conversation is saving for the upgrade");
-    ensure!(e.writer.is_none()||e.writer==Some(conn),"Input belongs to another window");
+    if op=="take-input" {
+        ensure!(e.writer.is_some_and(|owner|owner!=conn) &&
+            v["ticket"]==format!("{}:{}",e.launch_id,e.writer_epoch),
+            "Input changed. Press Enter to check again.");
+    } else {
+        ensure!(e.writer.is_none()||e.writer==Some(conn),"Input belongs to another window");
+    }
     ensure!(e.session.alive(),"Session has exited");
     if let Some(db)=&self.db{e.commit_delivery_result(db)?;}
     ensure!(!e.session.submitting() && e.delivery.is_none(),"A queued task is submitting. Try typing again shortly.");
+    e.writer_epoch+=1;
     e.writer=Some(conn);Ok(Value::Null)}
  "release"=>{ensure!(e.writer==Some(conn),"No input lease");e.writer=None;Ok(Value::Null)}
  "paste"=>{
@@ -1748,7 +1757,7 @@ impl Host{
         // Wait on the original handshake; never reconnect to replay an operation.
         "hello"=>6000,
         "resize"|"fit-view"|"release-view"=>350,
-        "acquire"|"release"|"input"|"paste"|"wheel"|"pointer"=>750,
+        "input-owner"|"take-input"|"acquire"|"release"|"input"|"paste"|"wheel"|"pointer"=>750,
         "restore-group"=>60000,
         "retry-failure"=>5000,
         "create"|"resume"|"close"|"restart-client"=>5000,
@@ -1828,6 +1837,11 @@ impl Host{
  #[cfg(test)]
  pub fn resume(&self,cwd:&Path,key:&crate::history::Key,rows:u16,cols:u16)->Result<Info>{self.resume_selected(cwd,key,rows,cols,false)}
  pub fn resume_selected(&self,cwd:&Path,key:&crate::history::Key,rows:u16,cols:u16,manual_native:bool)->Result<Info>{ensure!(!self.skew,SKEW_NOTE);Ok(serde_json::from_value(self.rpc(json!({"op":"resume","manual_native":manual_native,"color":std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"history":key,"rows":rows,"cols":cols}))?)?)}
+ pub fn input_owner(&self,id:&str)->Result<Value>{self.rpc(json!({"op":"input-owner","id":id}))}
+ pub fn take_input(&self,id:&str,ticket:&str)->Result<()>{
+    self.rpc(json!({"op":"take-input","id":id,"ticket":ticket}))?;
+    Ok(())
+ }
  pub fn acquire(&self,id:&str)->Result<()>{self.rpc(json!({"op":"acquire","id":id}))?;Ok(())}
  pub fn release(&self,id:&str)->Result<()>{self.rpc(json!({"op":"release","id":id}))?;Ok(())}
  pub fn paste(&self,id:&str,text:&str)->Result<()>{

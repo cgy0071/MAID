@@ -128,6 +128,10 @@ If a queued message shows `project_trust`, ask the user to inspect the folder in
 - For Busy, check other terminals, Herdr and background clients. If the source is unknown, avoid guessing who holds the lock. Type in only one window at a time. Unbind leaves the external client open.
 - In read-only mode, scroll with the wheel or PgUp/PgDn. Enter enables typing. While typing, Esc goes to the client. Press Ctrl+] to return to read-only mode, then Esc to return to Projects.
 
+## Take over typing remotely
+
+In a read-only chat, press Enter or tap Enter Type. If another MAID window owns input, tap Take over or press F6. The previous window returns to read-only mode. Check the existing client draft before sending. If ownership changed, press Enter to check again. With older hosts, press Ctrl+] in the original window to release input.
+
 ## The local chat stays small after remote use
 
 1. Check which window shows LIVE TYPING for that chat. Idle describes the client workload. It can still have a typing owner. In that window, save any draft and press Ctrl+] or tap the Read only footer. Returning to Projects also releases typing. Keep the conversation open.

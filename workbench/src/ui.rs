@@ -67,7 +67,7 @@ impl ConfirmTarget {
     }
 }
 enum Page { Reader(reader::View), Skills(String,String,serde_json::Value,u16), Reply(String,u16,bool), Changes(changes::View), Center(center::View), Send(String,String,String,usize), Home, Conversation, Help(u16), Edit([String;3],usize), Transfer(usize), TransferNew(usize,usize,bool,usize), ConfirmX(String, bool, ConfirmTarget), Reopen(Picker), New(usize), Setup(PathBuf,usize,bool), SecBrowse(PathBuf,usize,Vec<PathBuf>,PathBuf,usize), SecPath(String,PathBuf,usize), Folder(PathBuf,usize,Vec<PathBuf>) }
-#[derive(Clone,Copy,Debug,PartialEq)]enum Click{AfterMove(bool),Restore(bool),SavedHistory,ReadOnly,StartTyping,RemoteMode,Document(usize),SkillToggle,BrowseRow(usize),Address,Client(usize),Mode(usize),Cycle(bool),Restart,Shell,InboxRead,InboxOpen,ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize,bool),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
+#[derive(Clone,Copy,Debug,PartialEq)]enum Click{AfterMove(bool),Restore(bool),SavedHistory,ReadOnly,StartTyping,TakeInput,RemoteMode,Document(usize),SkillToggle,BrowseRow(usize),Address,Client(usize),Mode(usize),Cycle(bool),Restart,Shell,InboxRead,InboxOpen,ManageTask,Inbox,ReadReply,OtherFolder,CenterRow(usize),SwitchPane,Field(usize),NewTarget,NativeResume,Open,Role,Transfer,SendTask,Close,Submit,Target,Message,ImportTask,ImportNote,Ready,StopReceiving,ReviewReceipt,ReceiveField(usize,bool),Confirm,Cancel,ReopenRefresh,ReopenSection(Section),ReopenRow(usize)}
 fn clean_message(v:&str)->String{v.chars().filter_map(|c|if matches!(c,'\n'|'\r'|'\t'){Some(' ')}else if c.is_control(){None}else{Some(c)}).collect()}
 // Byte offsets always point to extended grapheme boundaries. A fresh field opens at its end.
 fn text_field(page:&mut Page)->Option<(&mut String,usize)> {
@@ -260,7 +260,7 @@ impl App {
         let current=self.scroll.min(limit);
         self.scroll=if down==matches!(self.selected,Node::Project(_)){current.saturating_add(n).min(limit)}else{current.saturating_sub(n)};
     }
-    fn navigate(&mut self,n:Node){self.selected=n;self.typing=false;self.scroll=0;self.pan=ViewportPan::default();self.note.clear();}
+    fn navigate(&mut self,n:Node){self.layout.input_offer=None;self.selected=n;self.typing=false;self.scroll=0;self.pan=ViewportPan::default();self.note.clear();}
     fn recovery(&self)->Option<usize>{
         self.window().filter(|&i| {
             let w=&self.wins[i];
@@ -277,14 +277,39 @@ impl App {
     fn enable_typing(&mut self,i:usize)->Result<()> {
         let w=&self.wins[i];
         if !self.typing && w.alive && w.external.is_none() && !w.output_unavailable {
-            self.host.acquire(&w.id).map_err(|e|{
-                if e.to_string().contains("Input belongs to another window"){
-                    anyhow::anyhow!("Ctrl+] in other window, then Enter here")
-                }else{e}
-            })?;
+            self.layout.input_offer=None;
+            if let Err(e)=self.host.acquire(&w.id){
+                if !e.to_string().contains("Input belongs to another window"){return Err(e)}
+                if let Ok(owner)=self.host.input_owner(&w.id){
+                    if let Some(ticket)=owner["ticket"].as_str(){
+                        self.layout.input_offer=Some((w.id.clone(),ticket.to_owned()));
+                        anyhow::bail!("Input in use. F6 to take over.")
+                    }
+                }
+                anyhow::bail!("Ctrl+] in other window, then Enter here")
+            }
             self.typing=true;
         }
         Ok(())
+    }
+    fn offered_input(&self)->bool{
+        !self.typing && matches!(self.page,Page::Conversation) && self.layout.find.is_none() &&
+        self.window().is_some_and(|i|{
+            let w=&self.wins[i];
+            w.alive && !w.output_unavailable && w.external.is_none() &&
+                self.layout.input_offer.as_ref().is_some_and(|(id,_)|id==&w.id)
+        })
+    }
+    fn check_input(&mut self)->bool{
+        if !self.typing{return false}
+        let Some(i)=self.window() else{return false};
+        if self.host.input_owner(&self.wins[i].id).is_ok_and(|v|v["mine"]==false){
+            self.typing=false;
+            workspace::stop_drag(self);
+            self.note="Input moved to another window. Enter to retry.".into();
+            return true
+        }
+        false
     }
     fn open_conversation(&mut self,i:usize){
         if self.window()!=Some(i){self.navigate(Node::Window(i));}
@@ -1273,7 +1298,12 @@ fn draw_page(f:&mut Frame,a:&mut App)->(Rect,Vec<Option<Node>>){
             .or_else(||text.first().map(String::as_str)).or(receive_status.as_deref())
     }else{None};
     let writable=live && !external && !output_unavailable;
-    if let Some(reply)=notice.filter(|n|n.starts_with("Reply: ")) {
+    if full && a.offered_input(){
+        let take=("F6","Take over");
+        let width=action_width(take) as u16;
+        footer(f,foot,&[take,("Enter","Retry"),("Esc","Projects")],a.color);
+        if foot.width>=width{a.buttons.push((Rect::new(foot.x,foot.y,width,1),Click::TakeInput));}
+    }else if let Some(reply)=notice.filter(|n|n.starts_with("Reply: ")) {
         let more=match (a.typing,full,foot.width){
             (true,_,48..)=>" [Read reply]  Ctrl+] Read only",
             (_,true,48..)=>" [Read reply]  Esc Back",
@@ -1561,6 +1591,16 @@ fn handle_click(a:&mut App,db:&Path,action:Click,explicit_restart:bool)->Result<
             if let Page::Reader(v)=&mut a.page{v.open(i)?}
             return Ok(())
         }
+        Click::TakeInput=>{
+            if a.offered_input(){
+                let (id,ticket)=a.layout.input_offer.take().unwrap();
+                a.host.take_input(&id,&ticket)?;
+                a.typing=true;
+                a.scroll_to_live();
+                a.note.clear();
+            }
+            return Ok(())
+        }
         Click::StartTyping=>{
             if !a.typing && matches!(a.page,Page::Conversation){return press(a,K::Enter,Mod::NONE)}
             return Ok(())
@@ -1845,6 +1885,10 @@ fn key(a:&mut App,k:KeyEvent,db:&Path,page:usize)->Result<bool>{
         return Ok(true)
     }
     if k.kind==KeyEventKind::Release || (k.kind==KeyEventKind::Repeat && matches!(k.code,K::Enter|K::Delete)){return Ok(true)}
+    if k.code==K::F(6) && k.kind==KeyEventKind::Press && k.modifiers.is_empty() && a.offered_input(){
+        click(a,db,Click::TakeInput)?;
+        return Ok(true)
+    }
     if let Some(i)=a.recovery(){
         if a.wins[i].kind!="shell" && k.modifiers==Mod::ALT && k.code==K::Char('e'){
             a.original=ledger::snapshot(db,&a.wins[i].id)?;
@@ -2875,7 +2919,12 @@ pub fn run(projects:Vec<(String,PathBuf)>,db:&Path,index:&Path,state:&Path,demo:
     let mut drawn=ratatui::layout::Size::default();
     let mut repaint=Repaint::default();
     let mut presented_client=None;
+    let mut lease_check=Instant::now();
     loop{
+        if a.typing && lease_check.elapsed()>=Duration::from_millis(500){
+            dirty|=a.check_input();
+            lease_check=Instant::now();
+        }
         *xroots.lock().unwrap()=a.projects.iter().map(|(_,p)|p.clone()).collect();
         while let Ok(u)=rx.try_recv(){
             if matches!(u,Update::ConnectionPending){continue}
@@ -4032,7 +4081,21 @@ mod tests{
         let start_typing=remote.buttons.iter().find(|(_,c)|*c==Click::StartTyping).unwrap().1;
         local.enable_typing(0)?;
         let denied=click(&mut remote,db,start_typing).unwrap_err();
-        assert!(denied.to_string().contains("Ctrl+]") && !remote.typing);
+        assert!(denied.to_string().contains("F6") && !remote.typing);
+        small.draw(|f|{draw(f,&mut remote);})?;
+        let take=remote.buttons.iter().find(|(_,c)|*c==Click::TakeInput).unwrap().1;
+        local.release_input()?;
+        local.enable_typing(0)?;
+        assert!(click(&mut remote,db,take).is_err(),"stale offer must not transfer input");
+        assert!(click(&mut remote,db,start_typing).is_err());
+        click(&mut remote,db,take)?;
+        assert!(local.host.input(&id,b"x").is_err());
+        assert!(local.host.release(&id).is_err());
+        assert!(local.check_input() && !local.typing);
+        assert!(remote.host.input_owner(&id)?["mine"]==true);
+        assert!(local.enable_typing(0).is_err());
+        key(&mut local,KeyEvent::new(K::F(6),Mod::NONE),db,10)?;
+        assert!(local.typing && remote.check_input() && !remote.typing);
         local.release_input()?;
         click(&mut remote,db,start_typing)?;
         assert!(remote.typing);
