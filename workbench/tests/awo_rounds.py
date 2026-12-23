@@ -49,6 +49,8 @@ class TestPipe(MaidRPC):
         self.packets = {}
         self.enqueues = 0
         self.lookups = []
+        self.keys_by_delivery = {}
+        self.hidden_key = None
         self.notices = {}
         self.dismissed = set()
         self.scheduler_calls = Counter()
@@ -56,6 +58,8 @@ class TestPipe(MaidRPC):
         self.notice_ms = {}
 
     def call(self, op, **fields):
+        if op == "lookup" and self.hidden_key is not None and fields["key"] == self.hidden_key:
+            return None
         print(json.dumps(dict(op=op, **fields)), flush=True)
         result = json.loads(input())
         if op == "lookup" and result:
@@ -72,6 +76,7 @@ class TestPipe(MaidRPC):
             self.dismissed.add(fields["task"])
         if op == "queue_checked":
             self.enqueues += 1
+            self.keys_by_delivery[result["id"]] = fields["key"]
             assert fields["constraint"] == {"models": [worker_model], "reasoning": "high"}
             self.packets[result["id"]] = fields["packet"]
             self.last_key = fields["key"]
@@ -181,6 +186,34 @@ def restart_before_report(node, task, delivery, count):
     assert (original_key, delivery) in host.lookups
     assert host.enqueues == len(host.packets) == count
     return recovered
+
+
+def verify_read_only_reconciliation(name, expected):
+    before = cli("plan-status", name)
+    deliveries = [row["delivery"] for row in before["rounds"]]
+    assert len(set(deliveries)) == len(deliveries) == expected
+    assert set(deliveries) == set(host.packets)
+    keys = [host.keys_by_delivery[d] for d in deliveries]
+    assert len(set(keys)) == expected
+    sent, notices = host.enqueues, host.notices.copy()
+    # Simulate one missing host record without mutating either ledger.
+    for missing in (keys[-1], None):
+        host.hidden_key = missing
+        start = len(host.lookups)
+        try:
+            rows = cli("plan-check", name)["rounds"]
+        finally:
+            host.hidden_key = None
+        assert host.lookups[start:] == [(k, d) for k, d in zip(keys, deliveries) if k != missing]
+        assert [r["delivery"] for r in rows] == deliveries
+        for row, key in zip(rows, keys):
+            if key == missing:
+                assert row["host"] == {"status": "unconfirmed"}
+            else:
+                assert row["host"]["id"] == row["delivery"]
+                assert row["host"]["status"] == "done"
+        assert cli("plan-status", name) == before
+        assert host.enqueues == sent and host.notices == notices
 
 
 def verify_controller_retired():
@@ -305,6 +338,7 @@ for seq, verdict in enumerate(("repair", "accept"), 1):
         status = cli("status", task)
     assert status["notification"] == ("sent" if seq == 1 else "queued"), status["notification"]
     if pending_review_restart and seq == 2:
+        verify_read_only_reconciliation(name, 2)
         chain = cli("evidence", task)
         assert len(chain) == 2 and chain[1]["parent"] == chain[0]["task"]
         assert [r["delivery"] for r in chain] == list(host.packets)
@@ -459,6 +493,8 @@ if plan:
     assert summary(caption["task"]) == {"review": "accepted", "rounds": 1}
     final = advance()
     assert final["phase"] == "complete"
+    if restart_codex:
+        verify_read_only_reconciliation(name, 3)
     if continuous:
         assert next(snapshots) == {}
         snapshots.close()
