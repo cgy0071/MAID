@@ -20,7 +20,7 @@ REQUIRED = (*PLANS, *("scripts/" + name + ".py" for name in (
 )))
 
 
-def snapshot(source, target):
+def snapshot(source, target, expected=None):
     missing = [name for name in REQUIRED if not (source / name).is_file()]
     if missing:
         raise SystemExit("Incomplete AWO checkout: " + ", ".join(missing))
@@ -36,6 +36,8 @@ def snapshot(source, target):
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
         digest.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
+    if expected is not None and digest.hexdigest() != expected.lower():
+        raise SystemExit("AWO source snapshot changed; review before running contracts")
     print("AWO snapshot SHA256:", digest.hexdigest(), flush=True)
 
 
@@ -51,9 +53,12 @@ def contract_env(parent, target, runtime):
     return env
 
 
-def stage_scheduler_plan(source, target):
+def stage_scheduler_plan(source, target, expected):
     """Allow only the isolated figure/repair/caption scenario, never its live ledger."""
     data = source.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != expected.lower():
+        raise ValueError("Scheduler plan changed; review before running contracts")
     plan = json.loads(data.decode("utf-8-sig"))
     nodes = plan["nodes"]
     if len(nodes) != 2:
@@ -66,7 +71,7 @@ def stage_scheduler_plan(source, target):
                 or node["brief"]["artifacts"] not in [[path] for path in paths]):
             raise ValueError("Unexpected offline scheduler target, dependency or artifact")
     (target / PLANS[0]).write_bytes(data)
-    print("Scheduler plan SHA256:", hashlib.sha256(data).hexdigest(), flush=True)
+    print("Scheduler plan SHA256:", digest, flush=True)
 
 
 def main():
@@ -77,12 +82,16 @@ def main():
     parser.add_argument("awo", type=Path)
     parser.add_argument("--scheduler-plan", type=Path,
                         help="Copy an isolated figure/caption JSON into the disposable scheduler fixture")
+    parser.add_argument("--plan-sha256", help="Reviewed digest of the custom scheduler plan")
+    parser.add_argument("--awo-sha256", help="Reviewed AWO snapshot digest before plan substitution")
     args = parser.parse_args()
+    if bool(args.scheduler_plan) != bool(args.plan_sha256):
+        parser.error("--scheduler-plan and --plan-sha256 must be supplied together")
     with tempfile.TemporaryDirectory(prefix="maid-awo-") as temp:
         target = Path(temp) / "awo"
-        snapshot(args.awo.resolve(), target)
+        snapshot(args.awo.resolve(), target, args.awo_sha256)
         if args.scheduler_plan:
-            stage_scheduler_plan(args.scheduler_plan, target)
+            stage_scheduler_plan(args.scheduler_plan, target, args.plan_sha256)
         # ConPTY children may still be releasing their profiles after cargo exits.
         runtime = tempfile.mkdtemp(prefix="maid-contracts-")
         print("Isolated test state:", runtime, flush=True)

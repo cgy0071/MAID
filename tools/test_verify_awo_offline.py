@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,8 +28,18 @@ class OfflineEnvironmentTest(unittest.TestCase):
                 nodes[1][field] = value
                 source.write_text(json.dumps(dict(id="local", nodes=nodes)), encoding="utf-8")
                 with self.subTest(field=field), self.assertRaises(ValueError):
-                    verifier.stage_scheduler_plan(source, target)
+                    verifier.stage_scheduler_plan(source, target, hashlib.sha256(source.read_bytes()).hexdigest())
                 self.assertEqual(fixture.read_bytes(), b"original")
+            nodes[1]["brief"]["artifacts"] = ["awo-test-output/caption.md"]
+            data = json.dumps(dict(id="local", nodes=nodes)).encode()
+            expected = hashlib.sha256(data).hexdigest()
+            source.write_bytes(data.replace(b"local", b"other"))
+            with self.assertRaisesRegex(ValueError, "plan changed"):
+                verifier.stage_scheduler_plan(source, target, expected)
+            self.assertEqual(fixture.read_bytes(), b"original")
+            source.write_bytes(data)
+            verifier.stage_scheduler_plan(source, target, expected.upper())
+            self.assertEqual(fixture.read_bytes(), data)
 
     def test_managed_parent_is_not_visible_to_contract_child(self):
         parent = dict(os.environ)
