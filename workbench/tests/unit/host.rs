@@ -2008,6 +2008,7 @@ wire_api = "responses"
         } else if automatic {cmd.env("MAID_TEST_AUTO_QUIT","1");}
         else {cmd.env("MAID_TEST_RESUME_SHELL","1");}
         if old {cmd.env("MAID_LEGACY_FIXTURE","1");}
+        if !old && !color {cmd.env("NO_COLOR","1");}
         Ok(ChildGuard(cmd.spawn()?))
     };
     let mut old=launch(!interrupt)?;
@@ -2273,7 +2274,15 @@ wire_api = "responses"
             let shot=settled_frame(&first,&row.id)?;
             let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
             p.process(&shot.data);
-            if p.screen().contents().contains(marker) && (!fresh || p.screen().contents().contains("Offline fixture reply")) && codex_checkpoint_prompt(p.screen(),!color) {break;}
+            if p.screen().contents().contains(marker) && (!fresh || p.screen().contents().contains("Offline fixture reply")) && codex_checkpoint_prompt(p.screen(),false) {
+                if !color {
+                    let styled=(0..shot.rows).any(|y|(0..shot.cols).any(|x|p.screen().cell(y,x).is_some_and(|cell|
+                        matches!(cell.fgcolor(),vt100::Color::Rgb(..)|vt100::Color::Idx(16..=255)) ||
+                        matches!(cell.bgcolor(),vt100::Color::Rgb(..)|vt100::Color::Idx(16..=255)))));
+                    ensure!(styled,"Restored Codex frame lacks extended colors");
+                }
+                break;
+            }
             if Instant::now()>=deadline {
                 bail!("Restored client did not load the original saved turn: {:?}", p.screen().contents());
             }

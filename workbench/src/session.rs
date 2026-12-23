@@ -433,6 +433,10 @@ impl Session {
 fn quit_fixture() -> Result<()> {
     if std::env::var_os("MAID_TEST_AUTO_QUIT").is_none() { return Ok(()); }
     crossterm::terminal::enable_raw_mode()?;
+    if std::env::var_os("MAID_TEST_COLOR_PROBE").is_some() && std::env::var_os("NO_COLOR").is_none(){
+        print!("\x1b[38;2;95;215;135mCOLOR_RESTORED\x1b[0m\r\n");
+        std::fs::write(format!("color-{}",std::process::id()),b"color")?;
+    }
     let mut out=std::io::stdout();
     write!(out,"\x1b[2J\x1b[H{}\r\n\u{203a} Ask Codex to do anything\x1b[2;3H","\u{2500}".repeat(40))?;
     out.flush()?;

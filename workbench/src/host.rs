@@ -904,6 +904,9 @@ impl Hub{
     crate::upgrade::stage(self.db()?, target, &checkpoints)
  }
  fn spawn_entry(&self, mut info: Info, history: Option<crate::history::Key>, rows: u16, cols: u16, color: Option<bool>) -> Result<Entry> {
+    // The host can be started by a monochrome automation shell. Its environment
+    // must not strip styles from the shared PTY. Each frontend renders locally.
+    let color=if info.kind=="shell"{color}else{Some(color.unwrap_or(true))};
     info.policy=load_policy(self.db()?,&info.id)?;
     if let Some(key)=&history {key.client.resume_spec(&key.id)?;}
     // Different state directories use different pipes. A saved client
@@ -962,7 +965,7 @@ impl Hub{
                 "Duplicate saved conversation");
             crate::upgrade::begin(self.db()?, &id)?;
             let order = cp.info.name.rsplit_once('#').and_then(|(_,v)|v.parse::<u64>().ok());
-            let entry = self.spawn_entry(cp.info, Some(cp.key), cp.rows, cp.cols, cp.color)?;
+            let entry = self.spawn_entry(cp.info, Some(cp.key), cp.rows, cp.cols, Some(true))?;
             crate::upgrade::finish(self.db()?, &id)?;
             self.next = self.next.max(order.unwrap_or_default().min(1_000_000));
             self.entries.insert(id.clone(), entry);
@@ -1091,7 +1094,7 @@ impl Hub{
     }
     e.resume_claim=None;
     let history=e.history.clone();
-    let color=e.color;
+    let color=if info.kind=="shell"{e.color}else{Some(true)};
     let entry=self.spawn_entry(info,history,rows,cols,color)?;
     registry::record(self.db()?,&entry)?;
     self.last_dispatch.remove(id);
@@ -1853,10 +1856,10 @@ impl Host{
     }
     Ok(serde_json::from_value(self.rpc(json!({"op":"upgrade-blockers"}))?)?)
  }
- pub fn create(&self,cwd:&Path,kind:&str,secretary:bool,rows:u16,cols:u16)->Result<Info>{ensure!(!self.skew,SKEW_NOTE);Ok(serde_json::from_value(self.rpc(json!({"op":"create","color":std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"kind":kind,"secretary":secretary,"rows":rows,"cols":cols}))?)?)}
+ pub fn create(&self,cwd:&Path,kind:&str,secretary:bool,rows:u16,cols:u16)->Result<Info>{ensure!(!self.skew,SKEW_NOTE);Ok(serde_json::from_value(self.rpc(json!({"op":"create","color":kind!="shell" || std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"kind":kind,"secretary":secretary,"rows":rows,"cols":cols}))?)?)}
  #[cfg(test)]
  pub fn resume(&self,cwd:&Path,key:&crate::history::Key,rows:u16,cols:u16)->Result<Info>{self.resume_selected(cwd,key,rows,cols,false)}
- pub fn resume_selected(&self,cwd:&Path,key:&crate::history::Key,rows:u16,cols:u16,manual_native:bool)->Result<Info>{ensure!(!self.skew,SKEW_NOTE);Ok(serde_json::from_value(self.rpc(json!({"op":"resume","manual_native":manual_native,"color":std::env::var_os("NO_COLOR").is_none(),"cwd":cwd,"history":key,"rows":rows,"cols":cols}))?)?)}
+ pub fn resume_selected(&self,cwd:&Path,key:&crate::history::Key,rows:u16,cols:u16,manual_native:bool)->Result<Info>{ensure!(!self.skew,SKEW_NOTE);Ok(serde_json::from_value(self.rpc(json!({"op":"resume","manual_native":manual_native,"color":true,"cwd":cwd,"history":key,"rows":rows,"cols":cols}))?)?)}
  pub fn input_owner(&self,id:&str)->Result<Value>{self.rpc(json!({"op":"input-owner","id":id}))}
  pub fn take_input(&self,id:&str,ticket:&str)->Result<()>{
     self.rpc(json!({"op":"take-input","id":id,"ticket":ticket}))?;

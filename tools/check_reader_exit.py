@@ -50,16 +50,19 @@ def exercise(base, cycles):
     term = winpty.PtyProcess.spawn([str(exe), "--index", str(index)], cwd=str(base),
                                    env=env, dimensions=(72, 270), backend=winpty.Backend.ConPTY)
 
+    local_color = threading.Event()
     remote_color = threading.Event()
 
     def drain(term=term):
         try:
             tail = ""
             while chunk := term.read(32768):
-                if term is not desktop and not remote_color.is_set():
+                event, sgr = ((local_color, "38;2;95;215;135") if term is desktop
+                              else (remote_color, "38;5;78"))
+                if not event.is_set():
                     tail += chunk
-                    if "38;5;78m" in tail or "38;5;78;" in tail:
-                        remote_color.set()
+                    if sgr + "m" in tail or sgr + ";" in tail:
+                        event.set()
                     tail = tail[-24:]
         except (EOFError, OSError):
             pass
@@ -100,6 +103,7 @@ def exercise(base, cycles):
             term.write(key)
             time.sleep(0.2)
         original = client(234)
+        assert local_color.wait(2), "RGB chat prompt missing on desktop"
         tap("prompt")
         until("TYPING")
         submitted = project / "submitted.txt"
@@ -122,6 +126,7 @@ def exercise(base, cycles):
             tap("Take over", phone)
             until("TYPING", phone)
             until("READ ONLY")
+            local_color.clear()
             phone.write("“远程输入”")
             until("远程输入", phone)
             assert not submitted.exists(), "Draft submitted during remote takeover"
@@ -130,6 +135,7 @@ def exercise(base, cycles):
             term.write("\x1b[17~")
             until("TYPING")
             until("READ ONLY", phone)
+            assert local_color.wait(2), "Desktop lost RGB after remote handback"
             assert not submitted.exists(), "Draft submitted during local handback"
             term.write("-back")
             until("-back")

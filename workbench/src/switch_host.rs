@@ -728,6 +728,7 @@ mod tests {
             cmd.args(["--exact","host::tests::serve_fixture","--nocapture"])
                 .env("MAID_TEST_PIPE_STATE",&state).env("CODEX_HOME",&home).env("MAID_TEST_AUTO_QUIT","1");
             if old{cmd.env("MAID_LEGACY_FIXTURE","1");}
+            if !old && !grok {cmd.env("NO_COLOR","1").env("MAID_TEST_COLOR_PROBE","1");}
             cmd.env_remove("MAID_TEST_RESIDUAL_BIN");
             if old && residue {cmd.env("MAID_TEST_RESIDUAL_BIN",std::env::var("MAID_TEST_MSVC_BIN")?);}
             if old && stage {cmd.env("MAID_NO_IDENTITY_FIXTURE","1");}
@@ -878,6 +879,11 @@ mod tests {
         })?;
         let new=Host::negotiated_existing(&state)?;
         let restored=new.list()?;
+        let deadline=Instant::now()+Duration::from_secs(5);
+        while fs::read_dir(&base)?.flatten().filter(|e|e.file_name().to_string_lossy().starts_with("color-")).count()!=2 {
+            ensure!(Instant::now()<deadline,"Restored client inherited monochrome environment");
+            sleep(Duration::from_millis(40));
+        }
         assert_eq!(restored.iter().filter(|r|r.alive).count(),2);
         for id in ids {
             assert!(restored.iter().any(|r|r.id==id && r.alive));
