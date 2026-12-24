@@ -14,4 +14,12 @@ MAID-0.12.0-windows-x64.zip SHA256：7b983c9fbc3869a09e171ec7713012202a73f3fc6dc
 | 私聊 | secretary_channel_snapshot_contract 和 secretary_private_queue_contract 两项通过；不连接 QQ 或微信。 |
 | AWO | verify_awo_offline.py 12/12，快照 333f6dc7aff4981be0f70e4b332adafb1f5748dfd2374c2301c5bbbdabe8b6c3。含审核、回执、通知确认丢失与调度重启；五组各三次回报至通知耗时 3562–5062 ms。 |
 
-未替换生产程序。未确认 UU 真机操作、用户对本次构建的人工验收、真实账户无人值守 AWO 长时运行或线上分发。既有 rc.38 的普通 AGY 混合测试不能代替本包的同项测试；本包的 AGY 测试限上述秘书路径。发布前由用户复核。
+## 同包补测
+
+使用本页 SHA256 对应的目标包、D:/anaconda/python.exe 3.12.4、已信任且仍为空的混合测试目录。分别从 0.11.2、0.12.0-rc.36 运行 packaged_mixed_upgrade_live，各通过一次。每轮新建独立宿主、账本及真实 AGY 历史，另有两条合成 Codex 历史。核对三条绑定、角色、任务、交接、独立历史标记及空提示框。没有复用生产项目。
+
+为人工测试准备本地独立入口 Try-MAID.cmd，使用本包可执行文件、独立索引和基于 reader_exit_fixture.rs 的 15 分钟离线输入回显程序，不发送模型请求。复制到临时目录以 90×40 ConPTY 启动脚本，验证出现 UU offline test，依次按 ↓、N、→、Enter、Enter，确认出现 OFFLINE MOCK 和 prompt。
+
+真机复核：先在桌面打开模拟对话，点绿色 prompt 输入中文草稿，不按回车。在 UU 远程 CMD 再打开同一脚本，选中同一对话，点 Type 和 Take over，核对草稿和 PID。切换只读后用 Y 选行复制，区分 Windows 剪贴板和手机端同步。回到桌面复核宽度和颜色。在模拟对话输入状态按 Ctrl+C，核对无历史时提示新建而非恢复。
+
+未替换生产程序。未确认 UU 真机操作、用户对本次构建的人工验收、真实账户无人值守 AWO 长时运行或线上分发。发布前由用户复核。
