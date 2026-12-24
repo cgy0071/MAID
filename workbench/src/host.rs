@@ -1713,6 +1713,22 @@ impl Host{
         #[cfg(windows)] {use std::os::windows::process::CommandExt;
         let mut launch=std::process::Command::new(std::env::current_exe()?);
         bridge::configure_child(&mut launch);
+        // Stdio::null redirects the child's standard streams, but Windows
+        // can also copy the caller's original pipes as unrelated handles.
+        // A background host would then keep a script waiting for EOF.
+        use std::os::windows::io::AsRawHandle;
+        use std::io::IsTerminal;
+        use windows_sys::Win32::Foundation::{SetHandleInformation,HANDLE_FLAG_INHERIT};
+        for (terminal,handle) in [
+            (std::io::stdout().is_terminal(),std::io::stdout().as_raw_handle()),
+            (std::io::stderr().is_terminal(),std::io::stderr().as_raw_handle()),
+        ] {
+            if !terminal && !handle.is_null() {
+                // SAFETY: borrowed standard handle; only clear inheritance,
+                // never close or redirect the caller's stream.
+                unsafe { SetHandleInformation(handle,HANDLE_FLAG_INHERIT,0); }
+            }
+        }
         launch.arg("--native-host").arg(state)
         .creation_flags(0x08000000).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()?;}
         Ok(())

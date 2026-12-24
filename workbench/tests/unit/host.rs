@@ -1501,7 +1501,8 @@ wire_api = "responses"
  }
  #[test]
  #[ignore = "package preflight only; no model calls"]
- fn packaged_agy_preflight()->Result<()>{
+ fn packaged_agy_preflight()->Result<()>{agy_source_version().map(drop)}
+ fn agy_source_version()->Result<String>{
     let version=|name:&str|->Result<String>{
         let path=std::path::PathBuf::from(std::env::var(name)?);
         ensure!(path.is_absolute() && path.is_file(),"Expected absolute package executable: {name}");
@@ -1510,23 +1511,24 @@ wire_api = "responses"
         Ok(std::str::from_utf8(&out.stdout)?.trim().strip_prefix("MAID ")
             .context("Expected MAID version output")?.to_owned())
     };
-    check_upgrade_versions(&version("MAID_TEST_OLD_EXE")?,&version("MAID_TEST_NEW_EXE")?)?;
+    let old=version("MAID_TEST_OLD_EXE")?;
+    check_upgrade_versions(&old,&version("MAID_TEST_NEW_EXE")?)?;
     for kind in ["agy","codex"] {
         ensure!(crate::session::available(kind),"Missing client: {kind}");
     }
-    Ok(())
+    Ok(old)
  }
  #[test]
  #[ignore = "requires verified packages, Codex and a trusted isolated AGY workspace; uses model quota"]
  fn packaged_mixed_upgrade_live()->Result<()> {
-    packaged_agy_preflight()?;
+    let gate=if agy_source_version()?=="0.11.2" {PackageGate::Stable0112} else {PackageGate::Upgrade};
     let (dir,key)=agy_identity_fixture(true)?;
     let until=Instant::now()+Duration::from_secs(15);
     while crate::history::validate(&key,&dir).is_err(){
         ensure!(Instant::now()<until,"AGY seed still busy");
         thread::sleep(Duration::from_millis(300));
     }
-    packaged_upgrade(PackageGate::Upgrade,Some((dir,key)),None)
+    packaged_upgrade(gate,Some((dir,key)),None)
  }
  fn fresh_agy_workspace(path:&Path)->Result<std::path::PathBuf>{
     ensure!(path.is_absolute(),"AGY test workspace must be absolute");
@@ -1864,12 +1866,30 @@ wire_api = "responses"
     // Restoring native clients must not require the optional pane provider.
     std::fs::write(state.join("external-sources.json"),json!({"herdr":base.join("missing/herdr.exe")}).to_string())?;
     if stable {
-        // A background host may keep a capture pipe alive past CLI exit.
-        let log=base.join("handoff.txt");
-        let status=next.arg("--upgrade-host").stdout(std::fs::File::create(&log)?).status()?;
-        let report=std::fs::read_to_string(log)?;
-        ensure!(status.success() && report.contains("Verified 2 saved chat bindings."),
-            "Legacy handoff not verified: {report}");
+        // Capture both streams as a script would. The replacement must not
+        // hold either pipe open after the upgrade command itself has exited.
+        use std::process::Stdio;
+        fn capture(mut stream:impl std::io::Read+Send+'static)->std::sync::mpsc::Receiver<std::io::Result<String>> {
+            let (tx,rx)=std::sync::mpsc::channel();
+            thread::spawn(move||{let _=tx.send(std::io::read_to_string(&mut stream));});
+            rx
+        }
+        let mut cli=next.arg("--upgrade-host").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let stdout=capture(cli.stdout.take().unwrap());
+        let stderr=capture(cli.stderr.take().unwrap());
+        let status=cli.wait()?;
+        let out=stdout.recv_timeout(Duration::from_secs(3));
+        let err=stderr.recv_timeout(Duration::from_secs(3));
+        if out.is_err() || err.is_err() {
+            if let Ok(host)=Host::negotiated_existing(&state) {
+                for (window,..) in &expected {let _=host.close(window);}
+                let _=host.stop_if_idle();
+            }
+            anyhow::bail!("Upgrade exited {status}; missing EOF stdout={} stderr={}",out.is_err(),err.is_err());
+        }
+        let report=out??;
+        ensure!(status.success() && report.contains(&format!("Verified {} saved chat bindings.",expected.len())),
+            "Legacy handoff not verified: {report} {}",err??);
     } else {
         ensure!(next.arg("--upgrade-host").status()?.success(),"Upgrade failed");
     }
