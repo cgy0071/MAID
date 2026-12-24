@@ -27,6 +27,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 Open a new PowerShell or CMD window and run `maid`. **Upgrading an older installation?** If it does not recognize `install` or `update`, rerun the installer above once and open a new terminal.
 
+**Still seeing old upgrade instructions?** `maid update` uses a cached PowerShell manager. To refresh only that script, run this once in PowerShell. It leaves the client version, channel, project index and running host unchanged. For a custom installation, append `-InstallDir 'D:\your-install-folder'`.
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1))) -RefreshManagerOnly
+```
+
 | Action | Command |
 |---|---|
 | Start the current version | `maid` |

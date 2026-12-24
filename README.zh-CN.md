@@ -27,6 +27,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 打开新的 PowerShell 或 CMD，输入 `maid` 即可启动。**旧版用户**如果遇到 `install` 或 `update` 命令无法识别，请先重跑上方安装命令一次，再打开新终端。
 
+**更新时仍看到旧的宿主升级提示？** `maid update` 使用本机缓存的管理脚本。在 PowerShell 中运行一次以下命令，仅刷新脚本，保留客户端版本、通道、项目索引和运行中的宿主。自定义安装路径请在命令末尾加上 `-InstallDir 'D:\你的安装目录'`。
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/cgy0071/MAID/main/install.ps1))) -RefreshManagerOnly
+```
+
 | 操作 | 命令 |
 |---|---|
 | 启动当前版本 | `maid` |

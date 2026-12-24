@@ -5,6 +5,7 @@ param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'MAID\workbench'),
     [string]$DataDir,
     [switch]$InstallSkill,
+    [switch]$RefreshManagerOnly,
     [switch]$NoPath
 )
 
@@ -215,6 +216,28 @@ function Prepare-MaidWorkspaceHost([string]$Destination, [string]$LauncherPath) 
     }
 }
 
+function Write-MaidManager([string]$bin, [string]$staging) {
+    # Cache the same implementation for managed updates, including installs via irm | iex.
+    $manager = Join-Path $bin 'manage.ps1'
+    if ($PSCommandPath -ine $manager) {
+        $script = @'
+param([ValidateSet('stable','preview','current')][string]$Track)
+$InstallDir = Split-Path -Parent $PSScriptRoot
+$NoPath = $true
+$RefreshManagerOnly = $false
+$InstallSkill = $false
+$DataDir = $Version = $Channel = $null
+if ($Track -ne 'current') { $Channel = $Track }
+'@
+        $script += "`n" + ${function:Invoke-MaidInstaller}.ToString()
+        $nextManager = Join-Path $staging 'manage.ps1'
+        Write-TextFile $nextManager $script
+        if (Test-Path -LiteralPath $manager) {
+            [IO.File]::Replace($nextManager, $manager, (Join-Path $staging 'old.ps1'))
+        } else { [IO.File]::Move($nextManager, $manager) }
+    }
+}
+
 function Install-MaidRelease {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or
         [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
@@ -230,6 +253,16 @@ function Install-MaidRelease {
     $releases = Join-Path $root 'releases'
     $pointer = Join-Path $root 'current.txt'
     $launcher = Join-Path $bin 'maid.cmd'
+    if ($RefreshManagerOnly) {
+        if ($Version -or $Channel -or $InstallSkill -or $DataDir) {
+            throw 'Use -RefreshManagerOnly with the existing installation directory only.'
+        }
+        if (!(Test-Path -LiteralPath $pointer -PathType Leaf) -or
+            !(Test-Path -LiteralPath (Join-Path $bin 'manage.ps1') -PathType Leaf) -or
+            !(Test-Path -LiteralPath $launcher -PathType Leaf)) {
+            throw 'No managed MAID installation found. Run the regular installer first.'
+        }
+    }
     $previousCommands = @(Get-Command maid -All -ErrorAction SilentlyContinue)
     [void][IO.Directory]::CreateDirectory($root)
     $lockPath = Join-Path $root 'install.lock'
@@ -257,6 +290,15 @@ function Install-MaidRelease {
             $index = $settings.index
         }
 
+        if ($RefreshManagerOnly) {
+            if (!$previous -or !$index -or !(Test-Path -LiteralPath (Join-Path $releases "$previous\maid.exe") -PathType Leaf)) {
+                throw 'Incomplete MAID installation. Run the regular installer first.'
+            }
+            [void][IO.Directory]::CreateDirectory($staging)
+            Write-MaidManager $bin $staging
+            Write-Host "Refreshed MAID update manager. Kept MAID $previous and its host."
+            return
+        }
         $track = if ($Channel) { $Channel } elseif ($previous -match '-rc\.') { 'preview' } else { 'stable' }
         $package = Get-ReleaseAsset $Version $track
         $number = $package.Version
@@ -308,24 +350,7 @@ function Install-MaidRelease {
         } else {
             [IO.Directory]::Move($unpacked, $destination)
         }
-        # Cache the same implementation for managed updates, including installs via irm | iex.
-        $manager = Join-Path $bin 'manage.ps1'
-        if ($PSCommandPath -ine $manager) {
-            $script = @'
-param([ValidateSet('stable','preview','current')][string]$Track)
-$InstallDir = Split-Path -Parent $PSScriptRoot
-$NoPath = $true
-$InstallSkill = $false
-$DataDir = $Version = $Channel = $null
-if ($Track -ne 'current') { $Channel = $Track }
-'@
-            $script += "`n" + ${function:Invoke-MaidInstaller}.ToString()
-            $nextManager = Join-Path $staging 'manage.ps1'
-            Write-TextFile $nextManager $script
-            if (Test-Path -LiteralPath $manager) {
-                [IO.File]::Replace($nextManager, $manager, (Join-Path $staging 'old.ps1'))
-            } else { [IO.File]::Move($nextManager, $manager) }
-        }
+        Write-MaidManager $bin $staging
         $batch = @'
 @echo off
 setlocal DisableDelayedExpansion

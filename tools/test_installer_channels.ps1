@@ -26,6 +26,7 @@ try {
     $env:MAID_TRIAL_PREVIEW = (Get-Item -LiteralPath $Preview).BaseName -replace '^MAID-|-windows-x64$',''
     $stub = @'
 function Invoke-WebRequest([switch]$UseBasicParsing,$Uri,$Method,$TimeoutSec,$ErrorAction,$OutFile) {
+    if ($env:MAID_TRIAL_HOST -eq 'offline') { throw 'Unexpected download' }
     if ($Uri.EndsWith('/latest')) {
         return @{BaseResponse=@{ResponseUri=[uri]"https://github.com/cgy0071/MAID/releases/tag/v$env:MAID_TRIAL_STABLE"}}
     }
@@ -50,6 +51,7 @@ function Invoke-WebRequest([switch]$UseBasicParsing,$Uri,$Method,$TimeoutSec,$Er
     $probe = 'function Invoke-MaidInstallerCommand([string]$Executable, [string]$Argument) {'
     $fixture = @'
     if ($env:MAID_TRIAL_HOST) {
+        if ($env:MAID_TRIAL_HOST -eq 'offline') { throw 'Unexpected executable invocation' }
         if ($Argument -eq '--diagnose') { return @{ExitCode=0;Output="Host: $env:MAID_TRIAL_HOST"} }
         if ($Argument -eq '--help') { return @{ExitCode=0;Output='--upgrade-host --manage --recovery'} }
         if ($Argument -ne '--version') { throw "Unexpected host operation: $Argument" }
@@ -67,6 +69,21 @@ function Invoke-WebRequest([switch]$UseBasicParsing,$Uri,$Method,$TimeoutSec,$Er
     }
     & $script -NoPath -InstallDir $root -DataDir $data -Channel preview
     Verify-Channel $env:MAID_TRIAL_PREVIEW
+    $manager = Join-Path $root 'bin\manage.ps1'
+    $originalHash = (Get-FileHash -LiteralPath $manager).Hash
+    $protected = @($launcher, $index, (Join-Path $root 'current.txt'),
+        (Join-Path $root "releases\$env:MAID_TRIAL_PREVIEW\maid-install.json"))
+    $before = (Get-FileHash -LiteralPath $protected).Hash -join ','
+    [IO.File]::WriteAllText($manager, "throw 'old manager'")
+    $env:MAID_TRIAL_HOST = 'offline'
+    try {
+        & ([scriptblock]::Create([IO.File]::ReadAllText($script))) -InstallDir $root -RefreshManagerOnly
+    } finally { $env:MAID_TRIAL_HOST = $null }
+    if ((Get-FileHash -LiteralPath $manager).Hash -ne $originalHash -or
+        ((Get-FileHash -LiteralPath $protected).Hash -join ',') -ne $before) {
+        throw 'Manager refresh did not preserve the existing installation'
+    }
+    Write-Host 'PASS: offline manager refresh with unchanged index, settings, pointer and launcher'
     function Verify-RejectedUpdate($pattern, $number) {
         $ErrorActionPreference = 'Continue'
         $failure = & $launcher update 2>&1
