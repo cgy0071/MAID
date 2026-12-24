@@ -67,6 +67,23 @@ function Invoke-WebRequest([switch]$UseBasicParsing,$Uri,$Method,$TimeoutSec,$Er
         $settings = Get-Content -LiteralPath (Join-Path $root "releases\$number\maid-install.json") -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($settings.index -ne $index -or (Get-FileHash -LiteralPath $index).Hash -ne $hash) { throw 'Index changed' }
     }
+    function Verify-ClientDefaults {
+        # Execute a sibling copy of the generated CMD with the executable call
+        # replaced by a local probe. Read the same channel pointer as the launcher.
+        $probePath = Join-Path $root 'bin\client-defaults.cmd'
+        $call = '"%~dp0..\releases\%MAID_VERSION%\maid.exe" %*'
+        $body = [IO.File]::ReadAllText($launcher)
+        if (!$body.Contains($call)) { throw 'Cannot isolate client defaults probe' }
+        $probeLine = 'echo %MAID_CODEX_COPY_ON_SELECT%:%CLAUDE_CODE_NO_FLICKER%'
+        foreach ($value in @('', '0')) {
+            $setup = "set MAID_CODEX_COPY_ON_SELECT=$value" + [Environment]::NewLine +
+                     "set CLAUDE_CODE_NO_FLICKER=$value" + [Environment]::NewLine
+            [IO.File]::WriteAllText($probePath, $setup + $body.Replace($call,$probeLine))
+            $expectedFlags = if ($value) { '0:0' } else { '1:1' }
+            $actual = & $probePath | Select-Object -Last 1
+            if ($actual -cne $expectedFlags) { throw "Wrong launcher defaults: $actual" }
+        }
+    }
     & $script -NoPath -InstallDir $root -DataDir $data -Channel preview
     Verify-Channel $env:MAID_TRIAL_PREVIEW
     $manager = Join-Path $root 'bin\manage.ps1'
@@ -106,6 +123,7 @@ function Invoke-WebRequest([switch]$UseBasicParsing,$Uri,$Method,$TimeoutSec,$Er
         }
         $expected = if ($track -eq 'stable') { $env:MAID_TRIAL_STABLE } else { $env:MAID_TRIAL_PREVIEW }
         Verify-Channel $expected
+        Verify-ClientDefaults
         & $launcher update
         if ($LASTEXITCODE) { throw "Failed to update $track" }
         Verify-Channel $expected

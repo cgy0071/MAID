@@ -114,6 +114,8 @@ On the home screen press `?` to see **Remote mode**. Press `R` or click the foot
 
 Remote mode slows refresh when idle. A remote reader wraps the chat locally. Once you start typing, the client fits that window. To use the larger local display again, tap **Ctrl+] Read only** in the typing window or press `Ctrl+]`. Keep the local chat at the latest output and bring it to the foreground. It retries automatically. Use `Ctrl+L` in the local preview or read-only chat to redraw and retry.
 
+The installed `maid.cmd` launcher requests Codex copy-on-select and Claude flicker reduction on both channels. It preserves existing settings for `MAID_CODEX_COPY_ON_SELECT` and `CLAUDE_CODE_NO_FLICKER`. Set the former to `0` before starting the host to leave copying to Codex's own configuration. Launching `maid.exe` directly skips the launcher defaults.
+
 If dragging is unavailable, press `Y` in a read-only chat. Use the arrow keys and `Space` to mark rows or `A` for the visible screen, then `C` to copy to the Windows clipboard. Press `Esc` to return. Copying to a phone depends on clipboard sharing in the remote client.
 
 ### Key capabilities
