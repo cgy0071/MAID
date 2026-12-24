@@ -99,7 +99,9 @@ def main():
         ["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target],
         cwd=CRATE))
     roots = release_roots(meta)
-    subprocess.run(["cargo", "build", "--release", "--locked", "--target", target],
+    # Apply deterministic linking only to MAID, not to dependency build scripts.
+    subprocess.run(["cargo", "rustc", "--bin", "maid", "--release", "--locked", "--target", target,
+                    "--", "-C", "link-arg=/Brepro"],
                    cwd=CRATE, env=release_environment(roots), check=True)
     app = next(p for p in meta["packages"] if p["id"] == meta["resolve"]["root"])
     exe = Path(meta["target_directory"]) / target / "release" / "maid.exe"
@@ -116,7 +118,8 @@ def main():
     archive = dst / f"MAID-{version}-windows-x64.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zip_file:
         for name, data in entries:
-            zip_file.writestr(name, data)
+            # ZipInfo uses a fixed DOS epoch instead of the packaging machine's clock.
+            zip_file.writestr(zipfile.ZipInfo(name), data, compress_type=zipfile.ZIP_DEFLATED)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_suffix(".sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
     print(archive.name, digest)
