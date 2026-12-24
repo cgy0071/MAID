@@ -11,6 +11,14 @@
 - 新包分别以 0.11.2、rc.36 为源运行 packaged_mixed_upgrade_live 和 packaged_secretary_upgrade_live，四项全部通过。启动前核对两处已授权目录为空，四次使用独立宿主、原生 AGY 新历史及独立账本。0.11.2 秘书仅有配置时保留入口、显式关联；rc.36 秘书有绑定时验证恢复。生产诊断仍为 rc.36，12 live。
 - 新入口 D:/MAID-tests/UU-e2618a9/Try-MAID.cmd 使用独立配置及离线模拟客户端。临时副本以 90×40 ConPTY 启动，直接匹配输出流未命中，改用 UTF-8 子进程读取渲染后的控制台，确认 OFFLINE MOCK 和 prompt。未验证真实 UU 触控或剪贴板同步，未发布。
 
+### 交互与兼容宿主复核
+
+使用 e2618a9 归档及上面的 0.12.0 ZIP，仅更新外部验证脚本，使交互和兼容检查各自使用全新编译目录。交互专项加 --claude 通过 6/6：批准与完成通知事件、秘书与恢复后的 Codex 通信、中断恢复、粘贴、Claude 信任提示。仅 MCP 专项需要解包的可执行文件，其余含测试宿主，未验证设备音频。
+
+rc.36 与目标包指纹不同，--compatible 拒绝该组合（Old host differs from test build），实际迁移见上方。另从 e2618a9 仅改版本生成本地 0.12.0-rc.99.test 对照包，未分发。与 0.12.0 的兼容检查通过：宿主进程存活、原输入权保留、草稿可续写、释放后第二连接可接管。日志 D:/MAID-tests/e2618a9-fresh-interaction.log 和 e2618a9-same-host.log。
+
+QQ / 微信私聊工作进程为源码中的离线工具，未装入 ZIP。后续 7729607、3474629 的轮询调整不改变候选包内程序。
+
 ## 早期候选包 ad5c023
 
 2026-12-24，源码 ad5c023 的干净 Git 归档，仅将 workbench/Cargo.toml 和 Cargo.lock 中 MAID 的版本由 0.12.0-rc.36 改为 0.12.0。未改变分支版本。使用 D:/anaconda/python.exe 3.12.4。

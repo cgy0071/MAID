@@ -128,10 +128,11 @@ def main():
         ("MAID_", "AWO_", "CODEX_", "OPENAI_", "ANTHROPIC_", "AGY_", "GEMINI_", "PI_"))}
     env.update(TMP=state, TEMP=state, TMPDIR=state, MAID_NO_UPDATE_CHECK="1",
                MAID_TEST_PYTHON=sys.executable)
-    if args.upgrade:
+    if args.upgrade or args.interaction or args.compatible:
         # Unpacked archives can share a package version and older mtimes.
         # Never reuse another checkout's test binary or compiled host identity.
         env["CARGO_TARGET_DIR"] = str(Path(state) / "target")
+    if args.upgrade:
         if args.review_pane:
             env["MAID_TEST_REVIEW_PYTHON"] = sys.executable
         require_source_version(args.upgrade[1], env)
