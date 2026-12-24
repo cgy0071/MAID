@@ -93,6 +93,8 @@ def main():
     parser.add_argument("temp_root", type=Path, help="Existing writable scratch directory")
     parser.add_argument("--check", action="store_true", help="Check free space only")
     parser.add_argument("--claude", action="store_true", help="Include local Claude CLI MCP reply")
+    parser.add_argument("--review-pane", action="store_true",
+                        help="Exercise the ConPTY recovery UI during --upgrade (requires pywinpty and psutil)")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--upgrade", type=Path, nargs=2, metavar=("OLD_ZIP", "NEW_ZIP"),
                         help="Run only the packaged Codex migration and Pi restart gates")
@@ -103,6 +105,8 @@ def main():
     args = parser.parse_args()
     if (args.upgrade or args.compatible) and args.claude:
         parser.error("--claude cannot be combined with two-package checks")
+    if args.review_pane and not args.upgrade:
+        parser.error("--review-pane requires --upgrade")
     root = args.temp_root.resolve(strict=True)
     if not root.is_dir():
         parser.error("Expected a directory")
@@ -119,6 +123,11 @@ def main():
     env.update(TMP=state, TEMP=state, TMPDIR=state, MAID_NO_UPDATE_CHECK="1",
                MAID_TEST_PYTHON=sys.executable)
     if args.upgrade:
+        # Unpacked archives can share a package version and older mtimes.
+        # Never reuse another checkout's test binary or compiled host identity.
+        env["CARGO_TARGET_DIR"] = str(Path(state) / "target")
+        if args.review_pane:
+            env["MAID_TEST_REVIEW_PYTHON"] = sys.executable
         require_source_version(args.upgrade[1], env)
         return upgrade_gates(args.upgrade, Path(state), env)
     if args.compatible:
