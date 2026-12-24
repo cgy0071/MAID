@@ -1589,7 +1589,12 @@ wire_api = "responses"
  fn packaged_plain_upgrade_offline()->Result<()> {
     packaged_upgrade(PackageGate::PlainUpgrade,None,None)
  }
- enum PackageGate {Upgrade,PlainUpgrade,Context,Crash,PlainCrash,PartialExit,PartialCrash,LaunchReview}
+ #[test]
+ #[ignore = "requires published 0.11.2 and candidate packages, offline Codex"]
+ fn packaged_stable_0112_upgrade()->Result<()> {
+    packaged_upgrade(PackageGate::Stable0112,None,None)
+ }
+ enum PackageGate {Upgrade,Stable0112,PlainUpgrade,Context,Crash,PlainCrash,PartialExit,PartialCrash,LaunchReview}
  fn packaged_upgrade(gate:PackageGate,agy:Option<(std::path::PathBuf,crate::history::Key)>,secretary:Option<std::path::PathBuf>)->Result<()> {
     let probe=matches!(gate,PackageGate::Context);
     let plain=matches!(gate,PackageGate::PlainCrash|PackageGate::PlainUpgrade);
@@ -1632,6 +1637,8 @@ wire_api = "responses"
     if plain {source.env("NO_COLOR","1");next.env("NO_COLOR","1");} else if crash {source.env_remove("NO_COLOR");}
     let mut guard=ChildGuard(source.arg("--native-host").arg(&state).spawn()?);
     let old=ready(&state);
+    let stable=matches!(gate,PackageGate::Stable0112);
+    if stable {ensure!(old.version=="0.11.2","Expected 0.11.2 source host");}
     if crash {ensure!(old.version==env!("CARGO_PKG_VERSION"),"Unexpected package version");}
     else {ensure!(old.skew,"Expected a different previous version");}
     let second_id=key.id.replacen("-8000-","-9000-",1);
@@ -1688,11 +1695,15 @@ wire_api = "responses"
         let rows=host.list()?;
         let count=expected.len()+usize::from(sec.is_some());
         ensure!(rows.len()==count,"Unexpected window count");
-        let bindings=host.upgrade_identities()?.context("Missing identities")?;
-        ensure!(bindings.len()==count,"Unexpected binding count");
+        // 0.11.2 exposes no binding RPC. Check each distinct history marker
+        // below, require verified handoff output and exact IDs after switching.
+        let legacy=stable && host.version=="0.11.2";
+        let bindings=host.upgrade_identities()?;
+        if legacy {ensure!(bindings.is_none(),"Unexpected 0.11.2 identity protocol");}
+        else {ensure!(bindings.as_ref().is_some_and(|b|b.len()==count),"Missing or incomplete identities");}
         ensure!(rows.iter().filter(|r|r.secretary).count()==usize::from(sec.is_some()),"Secretary count changed");
         if let Some((row,native))=&sec {
-            ensure!(bindings.get(&row.id)==Some(native),"Secretary binding changed");
+            ensure!(bindings.as_ref().and_then(|b|b.get(&row.id))==Some(native),"Secretary binding changed");
             ensure!(rows.iter().any(|r|r.id==row.id && r.secretary && r.alive && r.kind=="agy"
                 && r.cwd==row.cwd && r.receive_left==0),"Secretary scope or allowance changed");
             loop {
@@ -1707,7 +1718,7 @@ wire_api = "responses"
         }
         for (window,id,marker,fields,is_agy) in &expected {
             ensure!(rows.iter().any(|r|r.alive && r.id==*window),"Missing live window");
-            ensure!(bindings.get(window)==Some(id),"Unexpected binding");
+            if !legacy {ensure!(bindings.as_ref().and_then(|b|b.get(window))==Some(id),"Unexpected binding");}
             ensure!(crate::ledger::snapshot(&roles,window)?==*fields,"Role changed");
             loop {
                 let shot=settled_frame(host,window)?;
@@ -1852,7 +1863,16 @@ wire_api = "responses"
     }
     // Restoring native clients must not require the optional pane provider.
     std::fs::write(state.join("external-sources.json"),json!({"herdr":base.join("missing/herdr.exe")}).to_string())?;
-    ensure!(next.arg("--upgrade-host").status()?.success(),"Upgrade failed");
+    if stable {
+        // A background host may keep a capture pipe alive past CLI exit.
+        let log=base.join("handoff.txt");
+        let status=next.arg("--upgrade-host").stdout(std::fs::File::create(&log)?).status()?;
+        let report=std::fs::read_to_string(log)?;
+        ensure!(status.success() && report.contains("Verified 2 saved chat bindings."),
+            "Legacy handoff not verified: {report}");
+    } else {
+        ensure!(next.arg("--upgrade-host").status()?.success(),"Upgrade failed");
+    }
     let new=Host::negotiated_existing(&state)?;
     let result=verify(&new).context("Replacement host after upgrade").and_then(|_|->Result<()>{
         if probe {

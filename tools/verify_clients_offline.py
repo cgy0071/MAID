@@ -61,12 +61,14 @@ def checked_exe(archive, folder, env):
     return str(exe)
 
 
-def upgrade_gates(packages, state, env):
+def upgrade_gates(packages, state, env, *, stable_0112=False):
     old, new = packages
     if old.samefile(new):
         raise SystemExit("Select distinct source and target releases")
     env["MAID_TEST_OLD_EXE"] = checked_exe(old, state / "old", env)
     env["MAID_TEST_NEW_EXE"] = checked_exe(new, state / "new", env)
+    if stable_0112:
+        return run_exact(["host::tests::packaged_stable_0112_upgrade"], env)
     run_exact(("host::tests::" + name for name in UPGRADE_CASES), env)
 
 
@@ -93,6 +95,8 @@ def main():
     parser.add_argument("temp_root", type=Path, help="Existing writable scratch directory")
     parser.add_argument("--check", action="store_true", help="Check free space only")
     parser.add_argument("--claude", action="store_true", help="Include local Claude CLI MCP reply")
+    parser.add_argument("--from-0112", action="store_true",
+                        help="Run only the legacy 0.11.2 Codex handoff gate with --upgrade")
     parser.add_argument("--review-pane", action="store_true",
                         help="Exercise the ConPTY recovery UI during --upgrade (requires pywinpty and psutil)")
     modes = parser.add_mutually_exclusive_group()
@@ -107,6 +111,8 @@ def main():
         parser.error("--claude cannot be combined with two-package checks")
     if args.review_pane and not args.upgrade:
         parser.error("--review-pane requires --upgrade")
+    if args.from_0112 and (not args.upgrade or args.review_pane):
+        parser.error("--from-0112 requires --upgrade without --review-pane")
     root = args.temp_root.resolve(strict=True)
     if not root.is_dir():
         parser.error("Expected a directory")
@@ -129,7 +135,7 @@ def main():
         if args.review_pane:
             env["MAID_TEST_REVIEW_PYTHON"] = sys.executable
         require_source_version(args.upgrade[1], env)
-        return upgrade_gates(args.upgrade, Path(state), env)
+        return upgrade_gates(args.upgrade, Path(state), env, stable_0112=args.from_0112)
     if args.compatible:
         old, new = args.compatible
         if old.samefile(new) or old.name == new.name:

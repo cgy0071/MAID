@@ -20,3 +20,15 @@
 增强 staged_windows_reopen_after_unbound_client_is_resolved：由当前源码的测试宿主处理单色底栏重叠、正常窗口和未绑定窗口。Windows PTY 模拟客户端，断言收到重叠画面；预检受阻时三窗口仍存活，分阶段处理、重连并解除阻塞后，原绑定 2/2，额外窗口 0。默认 Rust 测试 346 通过、62 忽略。此项验证宿主流程，不代表发布包在真实 Codex 自然重绘中触发过该画面。
 
 追加验证后生产诊断为 rc.36、12 live。未执行生产切换、真机 UU 或 AWO 在线联调。
+
+## 追加：正式版 0.11.2 直接迁移
+
+源 ZIP SHA256 51868f7026babf1e5353fed418c0555e4ef32c8cef06dcde415e8aa303bc754b，与 GitHub 正式版资产一致。目标为本页 rc.37 隔离包。目标源码树同步新版测试脚本和 workbench/tests/unit/host.rs 后执行：
+
+~~~powershell
+& D:/anaconda/python.exe -B -X utf8 tools/verify_clients_offline.py D:/MAID-tests --from-0112 --upgrade $stableZip $newZip
+~~~
+
+旧宿主不提供身份查询，直接跑新版套件在迁移前报 Missing identities。专项限定源版本，旧端核对独立历史标记、窗口和角色字段；要求升级程序确认两个交接绑定，目标端逐项核对原生 ID、历史、角色、任务、交接和输入状态。首次用管道收集输出时测试未返回，停止该隔离宿主后改为文件记录。专项及全新目录命令复测均通过，恢复 2、额外 0。rc.36 → 候选包带恢复界面套件复测 9/9。
+
+范围：真实 Codex CLI、合成历史、隔离账本。未验证 0.11.2 的 AGY、未绑定历史或生产数据。文件记录解决了测试等待，未证实外部程序使用管道收集升级结果时的行为。
