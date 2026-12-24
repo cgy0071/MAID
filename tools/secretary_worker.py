@@ -179,10 +179,14 @@ def serve(db, chat, *, queue, resolve, submit, stop, clock=time.time):
                 raise
             counts = {"store_busy": 1}
         totals.update(counts)
-        # Keep receipt checks responsive; back off on empty or unavailable queues.
+        # Repeated queued/sent observations are not new work. Limit the wait
+        # for live tasks even if this worker was previously idle for 15s.
         if counts.keys() - {"unknown", "revoked_unknown", "identity_changed", "waiting", "store_busy",
-                            "waiting_query_context", "waiting_preview_context", "waiting_receipt"}:
+                            "waiting_query_context", "waiting_preview_context", "waiting_receipt",
+                            "queued", "sent"}:
             delay = 1
+        elif counts.get("queued") or counts.get("sent"):
+            delay = min(delay, 5)
         if stop.wait(delay):
             break
         delay = min(15, delay * 2)

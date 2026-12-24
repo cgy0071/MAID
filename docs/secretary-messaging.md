@@ -25,6 +25,8 @@ Weixin cannot confirm the QQ draft: expect No current draft. QQ confirmation sti
 
 ## Connector contract
 
+The offline worker looks up the original task key without dispatching again. While tasks stay queued or sent, the polling delay increases from one to five seconds. An accepted receipt resets it to one second. Idle workers and workers waiting only for missing receipts on completed tasks back off to 15 seconds. These delays exclude lookup time.
+
 - Bind the work account, platform, sender and private chat locally. Grant queries per project. Accept direct text from the bound peer only. The message body cannot select the connection.
 - Submit five strings: channel, bindingId, chatId, eventId and text. The first four form the deduplication key. Reject changed text under the same key. Rebinding issues a new ID. Correlate by requestId and claim by replyId. Never forward across platforms.
 - QQ replies use the original event ID. Keep Weixin context in the connector; after expiry wait for fresh contact on the same binding. Retry only known non-submissions. Reconcile uncertain outcomes. Acceptance is not proof of reading.

@@ -550,6 +550,51 @@ class DraftContract(unittest.TestCase):
                     self.assertEqual(other.unresolved_receipts(db), [])
                     self.assertIsNone(chat.deliver_receipt(db, cid, self.fail, current=current, now=30))
 
+    def test_worker_backs_off_during_long_task_then_delivers_once(self):
+        current = ("p", "w", "draw", "original")
+        peer = sc.Peer("qq", "work", "owner", "private", True)
+        delays, sent, keys = [], [], []
+
+        class Queue:
+            def enqueue(self, **packet):
+                keys.append(packet["key"])
+
+            def lookup(self, key):
+                self_key, = keys
+                if key != self_key:
+                    raise AssertionError("Unexpected dispatch key")
+                row = dict(key=key, target=current, delivery="delivery", status="queued")
+                if len(delays) >= 3:
+                    row.update(status="sent")
+                if len(delays) >= 6:
+                    row.update(status="done", seq=1, report={"summary": "ready"})
+                return row
+
+        class Stop:
+            def is_set(self):
+                return len(delays) >= 8
+
+            def wait(self, seconds):
+                delays.append(seconds)
+                return self.is_set()
+
+        with closing(sc.open_store(":memory:")) as db:
+            drafts.initialize(db)
+            dispatch.initialize(db)
+            binding = sc.bind(db, peer, {"p": ["w"]}, queries={"p": ["tasks"]})
+            target = drafts.allow_local(db, binding, *current)
+            item = drafts.record(db, peer, target, "1", current=current, now=0,
+                                 body="draw", output="new.svg")
+            cid = drafts.record(db, peer, target, "2", current=current, now=1,
+                                confirm=item["preview"])["confirmation"]
+            queue = Queue()
+            dispatch.approve_local(db, peer, binding, current, cid, now=2, queue=queue)
+            counts = serve(db, WorkChat(peer, binding), queue=queue, resolve=lambda *a: current,
+                           submit=lambda payload: sent.append(payload) or "accepted", stop=Stop())
+            self.assertEqual(counts, {"queued": 3, "sent": 3, "accepted": 1})
+            self.assertEqual((len(keys), len(sent)), (1, 1))
+            self.assertEqual(delays, [1, 2, 4, 5, 5, 5, 1, 2])
+
     def test_receipt_recovery_checks_sequence_and_current_permissions(self):
         current = ("p", "w", "draw", "instance")
         peer = sc.Peer("qq", "work", "owner", "private", True)
