@@ -32,5 +32,6 @@ The offline worker looks up the original task key without dispatching again. Whi
 - QQ replies use the original event ID. Keep Weixin context in the connector; after expiry wait for fresh contact on the same binding. Retry only known non-submissions. Reconcile uncertain outcomes. Acceptance is not proof of reading.
 - If a restart loses the inbound cursor, an exact replay of a saved draft returns the original record even after expiry. Advance the cursor without sending another preview. The replay cannot renew Weixin context or extend the ten-minute confirmation window.
 - Stop outbound replies on revocation. Reconcile tasks by original key after restart without dispatching again. File transfers, unsolicited push and real delivery are outside this demo.
+- After a binding or target is revoked, request cancellation only if the host still confirms the task is queued. Observe sent tasks without cancelling them. Pending cancellations and outstanding sent tasks back off to five seconds. If only unverifiable records remain, the delay can reach 15 seconds.
 
 [Offline tests](../tools/test_secretary_channel.py) · [Work endpoint](../tools/secretary_worker.py)

@@ -11,6 +11,13 @@ from secretary_codecs import CODECS
 import secretary_dispatch as dispatch
 import secretary_drafts as drafts
 
+# A revoked but still queued task needs timely cancellation checks. Sent
+# tasks are only observed, never cancelled. Neither counts as fresh progress.
+ACTIVE_WAIT = frozenset({"queued", "sent", "revoked_pending", "revoked_sent"})
+IDLE_WAIT = frozenset({"unknown", "revoked_unknown", "identity_changed", "waiting", "store_busy",
+                       "waiting_query_context", "waiting_preview_context", "waiting_receipt",
+                       "denied", "unverified", "revoked_unverified"})
+
 
 @dataclass(frozen=True)
 class WorkEndpoint:
@@ -181,11 +188,9 @@ def serve(db, chat, *, queue, resolve, submit, stop, clock=time.time):
         totals.update(counts)
         # Repeated queued/sent observations are not new work. Limit the wait
         # for live tasks even if this worker was previously idle for 15s.
-        if counts.keys() - {"unknown", "revoked_unknown", "identity_changed", "waiting", "store_busy",
-                            "waiting_query_context", "waiting_preview_context", "waiting_receipt",
-                            "queued", "sent"}:
+        if counts.keys() - IDLE_WAIT - ACTIVE_WAIT:
             delay = 1
-        elif counts.get("queued") or counts.get("sent"):
+        elif counts.keys() & ACTIVE_WAIT:
             delay = min(delay, 5)
         if stop.wait(delay):
             break

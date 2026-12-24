@@ -714,13 +714,31 @@ class DraftContract(unittest.TestCase):
                 self.assertCountEqual(queue.calls, [("1", "w"), ("2", "w")])
                 queue.rows[keys[0]] = dict(key=keys[0], target=current, delivery="0", status="sent")
                 self.assertEqual(dispatch.cancellation_intent(db, keys[0], queue=queue), {"status": "sent"})
+                # One sent task, one cancellation still unacknowledged. Neither
+                # should keep an unattended worker spinning at one-second intervals.
+                delays = []
+
+                class Stop:
+                    def is_set(self):
+                        return len(delays) >= 5
+
+                    def wait(self, seconds):
+                        delays.append(seconds)
+                        return self.is_set()
+
+                counts = serve(db, WorkChat(peer, binding), queue=queue, resolve=self.fail,
+                               submit=self.fail, stop=Stop())
+                self.assertEqual(counts, {"revoked_sent": 5, "revoked_pending": 5})
+                self.assertEqual(queue.calls[2:], [("1", "w")] * 5)
+                self.assertEqual(delays, [1, 2, 4, 5, 5])
+                calls_before_restart = len(queue.calls)
             with closing(sc.open_store(path)) as db:
                 queue.rows[keys[0]]["status"] = "queued"
                 queue.rows[keys[1]]["delivery"] = "changed"
                 states = dispatch.sweep_revoked(db, queue=queue)
                 self.assertEqual(states[keys[0]], "unverified")
                 self.assertEqual(states[keys[1]], "unverified")
-                self.assertEqual(len(queue.calls), 2)
+                self.assertEqual(len(queue.calls), calls_before_restart)
                 # Another worker settles the same key while this lookup is in flight.
                 queue.rows[keys[1]]["delivery"] = "1"
 
