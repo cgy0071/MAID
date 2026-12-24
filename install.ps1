@@ -362,10 +362,8 @@ if not defined MAID_VERSION (
     echo MAID has no active release. Run the MAID installer again. 1>&2
     exit /b 1
 )
-if not "%MAID_VERSION:-rc.=%"=="%MAID_VERSION%" (
-    set MAID_CODEX_COPY_ON_SELECT=1
-    set CLAUDE_CODE_NO_FLICKER=1
-)
+if not defined MAID_CODEX_COPY_ON_SELECT set "MAID_CODEX_COPY_ON_SELECT=1"
+if not defined CLAUDE_CODE_NO_FLICKER set "CLAUDE_CODE_NO_FLICKER=1"
 "%~dp0..\releases\%MAID_VERSION%\maid.exe" %*
 exit /b %errorlevel%
 :install
