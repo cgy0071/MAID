@@ -420,6 +420,10 @@ Python 3.12.4、3.10.11 各 41/41。按窗口与投递编号关联，重复项�
 
 Windows 安装 Codex、AGY 和 Cargo 后执行 `D:/anaconda/python.exe -B tools/verify_clients_offline.py D:/MAID-tests`。传入已存在的临时目录；加 `--check` 只检查空间，安装 Claude 后可加 `--claude` 验证 MCP 回执。每轮新建独立目录，保留测试记录，不复用旧身份。含双项目审核后为六个 Codex 实例预留 5.5 GiB，不包含其他并发构建。不能由此推算正式安装所需空间。
 
+### 排队期间推理强度变化（2026-12-24）
+
+默认回归 `queued_effort_drift_is_terminal_even_after_original_setting_returns`：合成 Codex 画面，queue_checked 仅限制模型，入队时观测 high。输入权被占用时改为 low，原键仍排队；释放后核验失败 reasoning_changed，预检保留 low。切回 high 后同键查询和重复请求均返回原失败记录，账本仅一项，无提交，接收额度仍为 1。本轮 Rust 默认 348 通过、63 跳过，不代表线上模型已完成验证。
+
 ### Windows 交互和兼容宿主专项
 
 从源码根目录执行以下命令，传入已校验来源且附带同名 .sha256 的归档。交互专项使用目标版本源码和已安装的 Codex，模拟模型在本机回环运行。加 --claude 时还要求安装 Claude CLI，检查信任提示不被自动通过。通知测试统计内部事件，不代表扬声器或远程音频实测。

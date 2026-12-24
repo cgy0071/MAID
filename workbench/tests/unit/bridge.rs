@@ -1401,6 +1401,44 @@ env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
     }
 
     #[test]
+    fn queued_effort_drift_is_terminal_even_after_original_setting_returns()->Result<()>{
+        let (mut h,a,b)=fixture("effort-drift")?;
+        let dst=field(&b,"session_id")?;
+        let parser=h.entries[dst].session.parser.clone();
+        let set=|effort:&str|parser.lock().unwrap().process(format!(
+            "\x1b[2J\x1b[H› Ask Codex to do anything\r\ngpt-test {effort} · 80% left").as_bytes());
+        let mut q=request(&a,&b);
+        q["op"]=json!("queue_checked");
+        // No explicit effort: pin the observed value at enqueue time.
+        q["constraint"]=json!({"models":["gpt-test"]});
+        set("high");
+        h.op(2,json!({"op":"acquire","id":dst}))?;
+        let queued=call(&mut h,&a,q.clone())?;
+        assert_eq!(queued["status"],"queued");
+        h.entries.get_mut(dst).unwrap().grant=Some(ReceiveGrant{left:1,expires:None,explicit:true,sent:None});
+        set("low");
+        h.pump()?;
+        let lookup=json!({"op":"lookup","key":"digest"});
+        assert_eq!(call(&mut h,&a,lookup.clone())?["status"],"queued");
+        h.op(2,json!({"op":"release","id":dst}))?;
+        h.pump()?;
+        let failed=call(&mut h,&a,lookup.clone())?;
+        assert_eq!(failed["id"],queued["id"]);
+        assert_eq!(failed["status"],"failed");
+        assert_eq!(failed["reason"],"reasoning_changed");
+        assert_eq!(failed["preflight"]["reasoning"],"low");
+        set("high");
+        h.pump()?;
+        assert_eq!(call(&mut h,&a,lookup)?,failed);
+        assert_eq!(call(&mut h,&a,q)?,failed);
+        let e=&h.entries[dst];
+        assert!(e.delivery.is_none() && !e.session.submitting());
+        assert_eq!(e.grant.as_ref().unwrap().left,1);
+        assert_eq!(h.db()?.query_row("SELECT count(*) FROM tasks",[],|r|r.get::<_,i64>(0))?,1);
+        Ok(())
+    }
+
+    #[test]
     fn queued_model_switch_even_to_allowed_alternative_fails()->Result<()>{
         let (mut h,a,b)=fixture("drift")?;
         let dst=b["session_id"].as_str().unwrap();
