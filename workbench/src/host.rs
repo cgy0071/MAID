@@ -169,8 +169,17 @@ pub(crate) fn codex_checkpoint_prompt(screen: &vt100::Screen, plain: bool) -> bo
     let tail=&lines[index+1..];
     plain && col==2 && border.trim().is_empty() && !screen.row_wrapped(row)
         && (3..=6).contains(&tail.len()) && tail[0].trim().is_empty()
-        && tail[1].contains(" \u{b7} ")
+        && (tail[1].contains(" \u{b7} ") || codex_overdrawn_status(&tail[1]))
         && tail.last().is_some_and(|s|s.trim_start().starts_with("\u{2190} for agents \u{b7} ? for shortcuts"))
+}
+
+// A stale cell can replace the space before a Windows project path.
+// Require both the model and drive signature instead of matching any dot.
+fn codex_overdrawn_status(line: &str) -> bool {
+    let Some((model, path)) = line.split_once(" \u{b7}") else { return false };
+    model.contains("gpt-") && model.ends_with("default")
+        && matches!(path.as_bytes(), [stale, drive, b':', b'\\', ..]
+            if stale.is_ascii_alphanumeric() && drive.is_ascii_alphabetic())
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -365,6 +374,12 @@ fn plain_checkpoint_requires_live_editor_and_footer() {
     };
     assert!(check("",true));
     assert!(!check("",false));
+    // Captured ConPTY redraw: stale cells touch the status separator.
+    let overlap="\x1b[7;1H\x1b[2Kcogpt-5.4idefault \u{b7}oD:\\scratch\\project\x1b[5;3H";
+    assert!(check(overlap,true));
+    assert!(!check(overlap,false));
+    assert!(!check(&format!("{overlap}draft\x1b[5;3H"),true));
+    assert!(!check("\x1b[7;1H\x1b[2Knotes \u{b7}other\x1b[5;3H",true));
     for blocked in ["\x1b[?25l","\x1b[5;2H","draft\x1b[5;3H","\x1b[6;1Hcontinued draft\x1b[5;3H",
         "\x1b[8;1H\x1b[2K\x1b[5;3H","\x1b[3;1HWorking (esc to interrupt)\x1b[5;3H",
         "\x1b[6;1HAllow the maid_receipts MCP server to run tool\r\nAllow for this session \u{b7} project\x1b[5;3H"] {
