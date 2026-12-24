@@ -1,5 +1,11 @@
 # v0.12.0 Windows x64 发布前验收（未发布）
 
+## 可直接构建的候选提交 77a22d4
+
+本地分支 candidate/0.12.0-1af31e9 基于 1af31e9，仅将 workbench/Cargo.toml 和 Cargo.lock 两处版本改为 0.12.0。勿混用旧 release/v0.12.0（97632f8），后者缺少后续注册表和升级修复。新工作树使用独立 Cargo target 与 D:/anaconda/python.exe 3.12.4，直接运行 tools/package_windows.py，无需再拼接脚本或改写版本。产物与 rebuild-1d6e0ed 的 ZIP 逐字节相同（3,144,371 字节，SHA256 248f254389b31a77519e8405f7c101edbd9b58a44c046c2d89ad5f7ee9e028f6）。运行 tools/verify_windows_package.py --release-tag v0.12.0 dist/MAID-0.12.0-windows-x64.zip 通过。该参数只验证预期标签，不创建标签。
+
+ZIP 不包含仓库安装脚本。新版缓存管理脚本刷新和渠道切换已用本地资产独立验证，未上线。候选提交未推送，未切换生产宿主。
+
 ## 同机重建对照（1d6e0ed，未发布）
 
 初次重建与 e2618a9 候选包相比，279 个条目名称和顺序一致，除 maid.exe 外的 278 项内容相同；程序及 ZIP 时间戳有差异。改用 Cargo rustc 为 maid 二进制单独传递 /Brepro，并固定 ZIP 条目时间。
