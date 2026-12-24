@@ -238,6 +238,32 @@ def verify_read_only_reconciliation(name, expected):
     assert host.enqueues == sent and host.notices == notices
 
 
+def verify_interrupted_plan(task):
+    """An unavailable lookup is not permission to dispatch or advance caption."""
+    before = cli("plan-status", name)
+    original, = before["rounds"]
+    assert original["node"] == "figure" and original["task"] == task
+    assert not before["complete"]
+    delivery, = host.packets
+    key = host.keys_by_delivery[delivery]
+    for missing in (True, False):
+        start = len(host.lookups)
+        host.hidden_keys = {key} if missing else set()
+        try:
+            row, = cli("plan-check", name)["rounds"]
+        finally:
+            host.hidden_keys.clear()
+        assert row["delivery"] == delivery
+        if missing:
+            assert row["host"] == {"status": "unconfirmed"}
+        else:
+            assert host.lookups[start:] == [(key, delivery)]
+            assert row["host"]["id"] == delivery
+            assert row["host"]["status"] == ("sent" if before_receipt else "queued")
+        assert cli("plan-status", name) == before
+        assert host.enqueues == 1 and not host.notices
+
+
 def verify_controller_retired():
     try:
         cli("serve-plans", "--once")
@@ -309,7 +335,10 @@ if plan:
         cli("plan-enable", name)
     if recovery:
         original_task = service_cycle(True)
+        if not lost_ack:
+            verify_interrupted_plan(original_task)
         assert service_cycle(False) == original_task
+        verify_interrupted_plan(original_task)
         assert len(host.packets) == 1
         assert host.call("fixture_restart") is True
         verify_controller_retired()
