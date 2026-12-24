@@ -729,32 +729,20 @@ impl Entry {
  fn bind_saved_client(&mut self) -> Result<()> {
     if !self.session.alive(){return Ok(())}
     let project=Path::new(&self.info.cwd);
-    // Pi and DSH can switch chats without replacing its process. Never retain a stale
-    // resume target when an interrupt arrives during a switch.
-    if self.info.kind=="pi" && self.history.is_some() && self.session.pi_starting(){
-        // Pi renders the selected name before session_start. Only the original
-        // launch can be pending: later switch events never recreate this flag.
+    let Some(source)=crate::adapters::history_source(&self.info.kind) else{return Ok(())};
+    if self.history.is_some() && !source.recheck_bound(&self.session) {
+        // Only the original Pi launch can be pending before session_start.
         return Ok(())
     }
-    if matches!(self.info.kind.as_str(),"pi"|"dsh") {
-        let key=if self.info.kind=="pi" {crate::history::discover_pi(project,&self.session)}
-            else {crate::history::discover_dsh(project,&self.session)};
+    let key=source.discover(project,&self.session,&self.info.kind,self.launch_session_id.as_deref());
+    if source.switchable() {
         if key.as_ref().is_ok_and(|k|self.history.as_ref().is_some_and(|old|
             old.client==k.client && old.id==k.id && old.log==k.log)) {return Ok(())}
+        // Invalidate stale claims even when discovery fails during a chat switch.
         self.history=None;
         self.resume_claim=None;
-        let key=key?;
-        self.resume_claim=Some(pipe::ResumeClaim::acquire(&key,&crate::history::resume_root(&key)?)?);
-        self.history=Some(key);
-        return Ok(())
     }
-    if self.history.is_some(){return Ok(())}
-    let key=match self.info.kind.as_str(){
-        "agy"|"claude"=>crate::history::discover_owned(project,&self.session,&self.info.kind)?,
-        "codex"=>crate::history::discover_codex(project,&self.session)?,
-        "grok"=>crate::history::grok_saved(project,self.launch_session_id.as_deref().context("Missing Grok launch ID")?)?,
-        _=>return Ok(())
-    };
+    let key=key?;
     let claim=pipe::ResumeClaim::acquire(&key,&crate::history::resume_root(&key)?)?;
     self.resume_claim=Some(claim);
     self.history=Some(key);
@@ -944,15 +932,15 @@ impl Hub{
         bridge::check_secretary_folder(Path::new(&info.cwd))?;
         crate::adapters::secretary_args(&info.kind,history.is_none().then_some(BRIEF))
     } else {Vec::new()};
-    let launch_session_id=(info.kind=="grok" && history.is_none()).then(||format!("{}-{}-4{}-8{}-{}",
-        &launch_id[..8],&launch_id[8..12],&launch_id[13..16],&launch_id[17..20],&launch_id[20..]));
-    if let Some(id)=launch_session_id.as_deref(){launch_args.extend_from_slice(&["--session-id",id]);}
+    let launch_session_id=crate::adapters::new_history_id(&info.kind,&launch_id,history.is_some());
+    if let Some((flag,id))=&launch_session_id {launch_args.extend_from_slice(&[*flag,id.as_str()]);}
     let resume=history.as_ref().map(|key|key.launch_args(Path::new(&info.cwd))).transpose()?;
     if let Some((flag,arg))=&resume {launch_args.extend_from_slice(&[*flag,arg.as_str()]);}
     let session = Session::spawn_with_args(Path::new(&info.cwd), &info.kind, rows, cols, color,
         &[("PATH",&child_path.to_string_lossy()),("MAID_REPLY_STATE",&self.state),
           ("MAID_REPLY_TOKEN",&token),("MAID_REPLY_EXE",&bin)],
         &launch_args)?;
+    let launch_session_id=launch_session_id.map(|(_,id)|id);
     let grant = (info.kind=="shell" && info.policy==Policy::Automatic).then_some(ReceiveGrant{left:1,expires:None,explicit:false,sent:None});
     Ok(Entry { launch_session_id, launch_id, grant, token, info, session, writer:None, writer_epoch:0, view_owner:None, history, color, quit:Default::default(), resume_claim,delivery:None,exit_frame:None,first_line:None,interrupt:None })
  }
@@ -2097,13 +2085,13 @@ pub fn serve(state:&Path)->Result<()>{std::fs::create_dir_all(state)?;
         }
     }
     }
-    if let Some(e)=h.entries.values_mut().find(|e|(e.info.kind=="pi" || (e.history.is_none()
-        && matches!(e.info.kind.as_str(),"codex"|"grok"|"agy"|"claude"|"dsh"))) && e.session.alive()
+    if let Some(e)=h.entries.values_mut().find(|e|crate::adapters::history_source(&e.info.kind)
+        .is_some_and(|source|e.history.is_none() || source.probe_bound()) && e.session.alive()
         && probes.get(&e.info.id).is_none_or(|t|t.elapsed()>=Duration::from_secs(5))) {
         probes.insert(e.info.id.clone(),Instant::now());
         // An unchanged observer does not need a catalog scan under the hub lock.
-        let unchanged=e.info.kind=="pi" && e.history.as_ref().is_some_and(|old|
-            e.session.pi_identity().is_ok_and(|(id,file)|id==old.id && old.log.as_ref().is_some_and(|rel|file.ends_with(rel))));
+        let unchanged=e.history.as_ref().is_some_and(|old|crate::adapters::history_source(&e.info.kind)
+            .is_some_and(|source|source.observer_matches(&e.session,old)));
         if !unchanged {let _=e.bind_saved_client();}
     }
  }
