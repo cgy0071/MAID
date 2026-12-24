@@ -2022,23 +2022,37 @@ wire_api = "responses"
  #[cfg(windows)]
  pub(super) fn verify_awo_process_restart(state:&Path, old_token:&str, interrupted:Option<(String,i64)>)->Result<()> {
     let (home,project,key)=upgrade_history(&state.join("isolated-client"),true,false)?;
+    let scenario=match &interrupted {
+        None=>"pending review",Some((_,0))=>"queued",Some(_)=>"before receipt",
+    };
+    let verify_saved=|host:&Host,id:&str|->Result<()> {
+        let saved=host.upgrade_identities()?.context("Missing identity support")?;
+        ensure!(saved.len()==1 && saved.get(id)==Some(&key.id),"Native Codex identity mismatch");
+        Ok(())
+    };
     let mut previous=None::<String>;
     for round in 0..2 {
+        let started=Instant::now();
+        let stage=|name:&str|eprintln!("AWO {scenario} host {round} +{}ms: {name}",started.elapsed().as_millis());
+        stage("launch");
         let mut server=ChildGuard(std::process::Command::new(std::env::current_exe()?)
             .args(["--exact","host::tests::serve_fixture","--nocapture"])
             .env("MAID_TEST_PIPE_STATE",state).env("CODEX_HOME",&home)
             .env("CODEX_CI","1").env("MAID_FIXTURE_API_KEY","test-fixture")
             .env_remove("OPENAI_API_KEY").env_remove("MAID_REPLY_TOKEN").spawn()?);
         let host=ready(state);
+        stage("read registry");
         let before=host.list()?;
         assert_eq!(before.len(),round);
         if let Some(id)=&previous {
             // The registry survives the host, but the client and grant must not.
+            verify_saved(&host,id).context("Stopped registry entry")?;
             assert_eq!(&before[0].id,id);
             assert!(!before[0].alive && before[0].receive_left==0 && !before[0].starts_new);
             assert!(host.receive(id,1,5).is_err());
         }
         let tasks=host.tasks()?;
+        stage("check interrupted ledger");
         let failed_mode=if let Some((id,sent))=&interrupted {
             assert_eq!(tasks.len(),1);
             assert_eq!(tasks[0]["task_id"].as_str(),Some(id.as_str()));
@@ -2054,6 +2068,7 @@ wire_api = "responses"
         };
         assert_eq!(tasks.iter().filter(|t|t["mode"]==failed_mode && t["status"]=="failed"
             && t["failure_reason"]=="host_restarted" && t["submitting"]==false).count(),1);
+        stage("resume original client");
         let row=if let Some(id)=&previous {
             host.restart_client(id)?;
             let mut rows=host.list()?;
@@ -2062,15 +2077,20 @@ wire_api = "responses"
             assert!(restored.alive && restored.id==*id && restored.kind=="codex");
             restored
         }else{host.resume(&project,&key,36,160)?};
+        verify_saved(&host,&row.id).context("Resumed registry entry")?;
+        stage("wait for history and empty editor");
         let deadline=Instant::now()+Duration::from_secs(18);
         loop {
-            let shot=settled_frame(&host,&row.id)?;
+            let shot=settled_frame(&host,&row.id).context("Read resumed Codex frame")?;
             let mut p=vt100::Parser::new(shot.rows,shot.cols,0);
             p.process(&shot.data);
-            if p.screen().contents().contains("Synthetic history marker") && empty_dispatch_prompt("codex",p.screen()){break}
-            ensure!(Instant::now()<deadline,"Codex did not resume after host start {round}");
+            let history=p.screen().contents().contains("Synthetic history marker");
+            let empty=empty_dispatch_prompt("codex",p.screen());
+            if history && empty {break}
+            ensure!(Instant::now()<deadline,"Host {round} Codex timeout: history={history}, empty={empty}");
             thread::sleep(Duration::from_millis(100));
         }
+        stage("check expired authorization and unchanged tasks");
         let denied=host.rpc(json!({"op":"bridge","token":old_token,"request":{"op":"window_context"}})).unwrap_err();
         ensure!(denied.to_string().contains("Expired window credential"),"Unexpected controller rejection: {denied}");
         assert_eq!(host.list()?[0].receive_left,0);
@@ -2078,6 +2098,7 @@ wire_api = "responses"
         assert_eq!(host.list()?[0].receive_left,1);
         assert_eq!(host.tasks()?,tasks);
         previous=Some(row.id.clone());
+        stage(if round==0 {"force isolated host exit"} else {"clean shutdown"});
         if round==0 {
             server.0.kill()?;
         } else {
@@ -2090,6 +2111,7 @@ wire_api = "responses"
             ensure!(Instant::now()<until,"Fixture host did not exit");
             thread::sleep(Duration::from_millis(40));
         }
+        stage("exited");
     }
     Ok(())
  }
