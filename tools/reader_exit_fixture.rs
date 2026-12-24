@@ -26,6 +26,13 @@ fn main() {
         for byte in std::io::stdin().lock().bytes() {
             let b = byte.unwrap();
             if matches!(b, b'\r' | b'\n') {
+                if cfg!(manual_remote) {
+                    draft.clear();
+                    input_text.lock().unwrap().clear();
+                    print!("\x1b[7;1H\x1b[2K");
+                    std::io::stdout().flush().unwrap();
+                    continue;
+                }
                 std::fs::write("submitted.tmp", draft).unwrap();
                 std::fs::rename("submitted.tmp", "submitted.txt").unwrap();
                 break;
@@ -42,7 +49,9 @@ fn main() {
     print!("\x1b[?1049h");
     let mut last = 0;
     let mut refreshed = false;
-    for _ in 0..500 {
+    let manual = cfg!(manual_remote);
+    let title = if manual { "OFFLINE MOCK - 15 min" } else { "demo.html:42:8" };
+    for _ in 0..if manual { 18000 } else { 500 } {
         if Path::new("exit-test").exists() {
             return;
         }
@@ -59,7 +68,7 @@ fn main() {
         if last != width {
             last = width;
             let visible = current.lock().unwrap();
-            print!("\x1b[H\x1b[2Jdemo.html:42:8\r\nnotes.md#L42\r\nWidth={width} PID={}\r\n{}\r\n\x1b[38;2;95;215;135mprompt\x1b[0m\r\n",
+            print!("\x1b[H\x1b[2J{title}\r\nnotes.md#L42\r\nWidth={width} PID={}\r\n{}\r\n\x1b[38;2;95;215;135mprompt\x1b[0m\r\n",
                    std::process::id(), "-".repeat(width as usize));
             print!("\x1b[7;1H{}", *visible);
             std::io::stdout().flush().unwrap();
