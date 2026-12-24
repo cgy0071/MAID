@@ -1034,9 +1034,25 @@ env = {{ MAID_REPLY_STATE = {}, MAID_REPLY_TOKEN = "offline-only" }}
             assert!(row["id"].as_str().is_some_and(|id|!id.is_empty()));
             assert_eq!(row["id"],*delivery.get_or_insert(row["id"].clone()));
             h.pump()?;
-            let state=call(&mut h,&codex,json!({"op":"lookup","key":"setup"}))?;
-            assert_eq!(state["status"],"queued");
-            assert_eq!(state["reason"],hint);
+            // The progress snapshot and lookup need not observe the same frame.
+            // Force contention once, then only re-read the original delivery.
+            let parser=h.entries[dst].session.parser.clone();
+            let mut held=Some(parser.lock().unwrap());
+            let until=Instant::now()+Duration::from_secs(2);
+            loop {
+                let state=call(&mut h,&codex,json!({"op":"lookup","key":"setup"}))?;
+                assert_eq!(state["id"],row["id"]);
+                assert_eq!(state["status"],"queued");
+                if held.take().is_some() {
+                    assert_eq!(state["reason"],"refreshing_screen");
+                    assert_eq!(state["target_activity"],"Unknown");
+                } else if state["reason"]!="refreshing_screen" {
+                    assert_eq!(state["reason"],hint,"{cols}x{rows}");
+                    break
+                }
+                ensure!(Instant::now()<until,"AGY frame unavailable at {cols}x{rows}");
+                thread::sleep(Duration::from_millis(20));
+            }
             eprintln!("{cols}x{rows}: {hint}");
         }
         // Exercise the live-window sender through the test hub. No input to AGY onboarding.

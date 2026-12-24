@@ -18,3 +18,9 @@ cargo test --locked --manifest-path workbench/Cargo.toml --quiet -- --ignored --
 ~~~
 
 秘书 20 轮测试使用恢复的 Codex 与隔离宿主夹具；AGY 启动检查停在初始化界面。未覆盖在线无人值守、真实 Grok/DSH 重启或 UU 真机操作。
+
+## 并行复查与刷新期间的投递查询
+
+两套命令同时启动，客户端 6/6（90.26 秒）、AWO 12/12（42.51 秒）。本机日志分别保存在 D:/MAID-tests/pair45e85d1-clD.log 和 D:/MAID-tests/pair45e85d1-awoD.log。此次未重现原失败，不能据此确定首次失败原因。
+
+随后在 mixed_agy_codex_startup_offline 中主动持有解析器锁，模拟进度查询之后发生重绘。120×36、84×24、160×48 均观察到同一消息保持 queued，刷新中为 Unknown / refreshing_screen，释放锁后为 agy_theme_setup。只在刷新中限时两秒复查原键，任何其他原因不匹配仍立即失败。修改后专项通过（6.91 秒）。不调整生产投递、超时或授权。
