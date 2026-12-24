@@ -47,6 +47,15 @@ function Invoke-WebRequest([switch]$UseBasicParsing,$Uri,$Method,$TimeoutSec,$Er
     $original = [IO.File]::ReadAllText((Resolve-Path "$PSScriptRoot\..\install.ps1"))
     $anchor = 'function Invoke-MaidInstaller {'
     if (-not $original.Contains($anchor)) { throw 'Cannot isolate HTTP requests' }
+    $probe = 'function Invoke-MaidInstallerCommand([string]$Executable, [string]$Argument) {'
+    $fixture = @'
+    if ($env:MAID_TRIAL_HOST) {
+        if ($Argument -eq '--diagnose') { return @{ExitCode=0;Output="Host: $env:MAID_TRIAL_HOST"} }
+        if ($Argument -eq '--help') { return @{ExitCode=0;Output='--upgrade-host --manage --recovery'} }
+        if ($Argument -ne '--version') { throw "Unexpected host operation: $Argument" }
+    }
+'@
+    $original = $original.Replace($probe,"$probe`n$fixture`n")
     [IO.File]::WriteAllText($script,$original.Replace($anchor,"$anchor`n$stub`n"))
     [IO.File]::WriteAllText($index,'{"projects":{"sample":{"repository":"work"}}}')
     $hash = (Get-FileHash -LiteralPath $index).Hash
@@ -67,8 +76,17 @@ function Invoke-WebRequest([switch]$UseBasicParsing,$Uri,$Method,$TimeoutSec,$Er
         Verify-Channel $number
     }
     foreach ($track in @('stable','preview')) {
-        & $launcher install $track
+        $env:MAID_TRIAL_HOST = if ($track -eq 'stable') { 'Update ready. 2 live' } else { 'This frontend is older than the background host.' }
+        $guidance = & $launcher install $track
+        $env:MAID_TRIAL_HOST = $null
         if ($LASTEXITCODE) { throw "Failed to install $track" }
+        if ($track -eq 'stable') {
+            foreach ($action in @('--upgrade-host --check','--upgrade-host --manage','--recovery','--diagnose')) {
+                if (!("$guidance").Contains($action)) { throw "Missing $action in $guidance" }
+            }
+        } elseif ("$guidance" -match '--upgrade-host' -or "$guidance" -notmatch 'older than the background host') {
+            throw "Unsafe downgrade instructions: $guidance"
+        }
         $expected = if ($track -eq 'stable') { $env:MAID_TRIAL_STABLE } else { $env:MAID_TRIAL_PREVIEW }
         Verify-Channel $expected
         & $launcher update

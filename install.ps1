@@ -158,6 +158,35 @@ function Invoke-MaidInstallerCommand([string]$Executable, [string]$Argument) {
     }
 }
 
+function Show-MaidHostSteps([string]$candidateExe, [string]$LauncherPath, [string]$HelpOutput, [string]$CheckOutput) {
+    Write-Warning 'Host update pending. Closing the workbench leaves clients running.'
+    # Managed updates skip PATH edits even when this launcher is already first.
+    $launcher = Get-Command maid -ErrorAction SilentlyContinue
+    $useShort = if ($launcher) {
+        $LauncherPath -and $launcher.CommandType -eq 'Application' -and $launcher.Source -ieq $LauncherPath
+    } else { -not $NoPath }
+    $command = if ($useShort) { 'maid' } else { "& '" + $candidateExe.Replace("'", "''") + "'" }
+    if ($HelpOutput -match '--upgrade-host\b') {
+        Write-Host 'Save drafts, finish tasks and release typing (Ctrl+]). Open a new PowerShell outside MAID.'
+        Write-Host "   $command --upgrade-host --check"
+        if ($CheckOutput -match 'Upgrade target paused:') {
+            Write-Host 'Resolve the previous plan first. Do not reinstall to clear it.'
+        } else {
+            Write-Host "When all windows are ready: $command --upgrade-host"
+            if ($HelpOutput -match '--manage') { Write-Host "If blocked: $command --upgrade-host --manage" }
+            if ($HelpOutput -match '--recovery') { Write-Host "After switching, inspect failed sessions with $command --recovery" }
+            Write-Host "Reopen MAID and verify saved chats. Check host compatibility with $command --diagnose"
+        }
+    } else {
+        Write-Host '1. Save drafts and Shell work. Release typing with Ctrl+]. Check tasks (Alt+J) and replies (Alt+I).'
+        Write-Host '2. After work finishes, save history and exit remaining clients from inside each one. Avoid Close, which removes the window.'
+        Write-Host '3. Quit old workbenches. In a new PowerShell outside MAID, run:'
+        Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --prepare-host-upgrade')
+        Write-Host '4. If Kept persists, check remaining work. Otherwise reopen MAID and verify Host: compatible with --diagnose.'
+    }
+    Write-Host 'English / Chinese guide: https://github.com/cgy0071/MAID#switching-the-background-host'
+}
+
 function Prepare-MaidWorkspaceHost([string]$Destination, [string]$LauncherPath) {
     try {
         $candidateExe = Join-Path $Destination 'maid.exe'
@@ -169,34 +198,7 @@ function Prepare-MaidWorkspaceHost([string]$Destination, [string]$LauncherPath) 
             if ($check.Output.Trim()) { Write-Host $check.Output.TrimEnd() }
             if ($check.ExitCode) { Write-Warning 'The host for this workspace could not be checked. Open MAID to inspect it.' }
             elseif ($check.Output -match 'Kept this workspace.s previous host') {
-                Write-Warning 'Host update pending. Closing the workbench leaves clients running.'
-                # Managed updates skip PATH edits even when this launcher is already first.
-                $launcher = Get-Command maid -ErrorAction SilentlyContinue
-                $useShort = if ($launcher) {
-                    $LauncherPath -and $launcher.CommandType -eq 'Application' -and $launcher.Source -ieq $LauncherPath
-                } else { -not $NoPath }
-                if ($check.Output -match 'Upgrade target paused:' -and $help.Output -match '--upgrade-host\b') {
-                    Write-Host 'Resolve the previous plan first. Check this installation from PowerShell outside MAID:'
-                    if (-not $useShort) { Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --upgrade-host --check') } else { Write-Host '   maid --upgrade-host --check' }
-                    Write-Host 'Switch only after the check succeeds. Do not reinstall to clear the previous plan.'
-                } elseif ($help.Output -match '--upgrade-host\b') {
-                    Write-Host 'Save drafts, finish tasks and release typing (Ctrl+]). Open a new PowerShell outside MAID.'
-                    if ($useShort) {
-                        Write-Host '   maid --upgrade-host --check'
-                        Write-Host 'When all windows are ready: maid --upgrade-host'
-                        if ($help.Output -match '--manage') { Write-Host 'If blocked: maid --upgrade-host --manage' }
-                        if ($help.Output -match '--recovery') { Write-Host 'After switching, inspect failed sessions with maid --recovery.' }
-                    }
-                    if (-not $useShort) { Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --upgrade-host') }
-                    Write-Host 'Reopen MAID and verify saved chats. Check host compatibility with --diagnose.'
-                } else {
-                    Write-Host '1. Save drafts and Shell work. Release typing with Ctrl+]. Check tasks (Alt+J) and replies (Alt+I).'
-                    Write-Host '2. After work finishes, save history and exit remaining clients from inside each one. Avoid Close, which removes the window.'
-                    Write-Host '3. Quit old workbenches. In a new PowerShell outside MAID, run:'
-                    Write-Host ('   & ''' + $candidateExe.Replace("'", "''") + ''' --prepare-host-upgrade')
-                    Write-Host '4. If Kept persists, check remaining work. Otherwise reopen MAID and verify Host: compatible with --diagnose.'
-                }
-                Write-Host 'English / Chinese guide: https://github.com/cgy0071/MAID#switching-the-background-host'
+                Show-MaidHostSteps $candidateExe $LauncherPath $help.Output $check.Output
             }
             elseif (-not $check.Output.Trim()) {
                 # Older installers received empty output for both a matching host and no host.
@@ -400,7 +402,11 @@ exit /b 2
                     if ($Matches[1] -match 'older than the background host') {
                         Write-Warning 'Keep using the previous channel until live sessions finish. Run maid install preview to switch back.'
                     } elseif ($Matches[1] -match 'Update ready') {
-                        Write-Warning 'Check maid --upgrade-host --check outside MAID before switching the host.'
+                        $candidateExe = Join-Path $destination 'maid.exe'
+                        $help = Invoke-MaidInstallerCommand $candidateExe '--help'
+                        if ($help.ExitCode -eq 0 -and $help.Output -match '--upgrade-host\b') {
+                            Show-MaidHostSteps $candidateExe $launcher $help.Output $diagnosis.Output
+                        } else { Write-Warning 'Open MAID to inspect the pending host update.' }
                     }
                 } else { Write-Host 'Open MAID to start the host, then run maid --diagnose.' }
             } catch {

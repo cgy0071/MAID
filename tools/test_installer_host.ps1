@@ -5,6 +5,12 @@ $errors = $null
 $tree = [System.Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path "$PSScriptRoot/../install.ps1").Path, [ref]$tokens, [ref]$errors)
 if ($errors) { throw $errors[0] }
+$steps = $tree.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Show-MaidHostSteps'
+}, $true)
+. ([scriptblock]::Create($steps.Extent.Text))
 $prepare = $tree.Find({
     param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -14,7 +20,7 @@ $prepare = $tree.Find({
 
 function Invoke-MaidInstallerCommand($Executable, $Argument) {
     switch ($Argument) {
-        '--help' { return @{ ExitCode=0; Output='--prepare-host-upgrade --upgrade-host' } }
+        '--help' { return @{ ExitCode=0; Output='--prepare-host-upgrade --upgrade-host --manage --recovery' } }
         '--prepare-host-upgrade' { return @{ ExitCode=0; Output=$fixture } }
         default { throw "Unexpected operation: $Argument" }
     }
@@ -34,6 +40,11 @@ foreach ($resolved in @($null, $expectedLauncher, 'E:\Other\maid.cmd')) {
         $switch = $output -match '(?m)--upgrade-host\s*$'
         if ($switch -eq $paused) { throw "Unexpected switch guidance: $output" }
         $short = $resolved -eq $expectedLauncher -or (!$resolved -and !$NoPath)
+        $prefix = if ($short) { 'maid' } else { "& 'C:\Owner''s tools\maid.exe'" }
+        if (!$output.Contains("$prefix --upgrade-host --check")) { throw "Missing preflight: $output" }
+        foreach ($action in @('--upgrade-host --manage','--recovery','--diagnose')) {
+            if ($output.Contains("$prefix $action") -eq $paused) { throw "Incorrect guidance: $output" }
+        }
         if ($short) {
             if (!$output.Contains('maid --upgrade-host --check') -or $output.Contains('maid.exe')) {
                 throw "Unexpected short guidance: $output"
