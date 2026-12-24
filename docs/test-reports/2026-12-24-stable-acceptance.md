@@ -8,7 +8,8 @@
 - 安装提示 12 项、预览选择与引导通过。以 rc.36 作为预览包进行本地渠道切换、损坏包拒绝和索引保留测试通过。
 - Windows ZIP 验证含 --reader-exit 三轮、输入交接、中文草稿与窄屏点击通过。
 - 0.11.2 双 Codex 升级通过；rc.36 的 --review-pane 套件 9/9，含彩色和单色各十轮崩溃恢复。Pi 为测试二进制独立退出恢复，非 ZIP 自动迁移。日志为 D:/MAID-tests/e2618a9--from-0112.log 和 e2618a9--review-pane.log。
-- 下方真实 AGY 混合与秘书结果只对应旧包。新包尚未重新完成这两项或 UU 真机验收。未发布、未替换生产宿主。
+- 新包分别以 0.11.2、rc.36 为源运行 packaged_mixed_upgrade_live 和 packaged_secretary_upgrade_live，四项全部通过。启动前核对两处已授权目录为空，四次使用独立宿主、原生 AGY 新历史及独立账本。0.11.2 秘书仅有配置时保留入口、显式关联；rc.36 秘书有绑定时验证恢复。生产诊断仍为 rc.36，12 live。
+- 新入口 D:/MAID-tests/UU-e2618a9/Try-MAID.cmd 使用独立配置及离线模拟客户端。临时副本以 90×40 ConPTY 启动，直接匹配输出流未命中，改用 UTF-8 子进程读取渲染后的控制台，确认 OFFLINE MOCK 和 prompt。未验证真实 UU 触控或剪贴板同步，未发布。
 
 ## 早期候选包 ad5c023
 
