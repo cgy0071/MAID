@@ -94,7 +94,9 @@ def record_event(db, peer, target, event, *, current, now, body=None, output=Non
             preview = confirm
         saved = db.execute("SELECT body,output,expires,confirmation FROM previews WHERE id=? AND target=?",
                            (preview, target)).fetchone()
-        if not saved or (not saved[3] and now >= saved[2]):
+        # A committed draft can be redelivered after the inbound cursor was lost.
+        # Acknowledge the exact replay without extending its confirmation window.
+        if not saved or (not prior and not saved[3] and now >= saved[2]):
             raise ValueError("Unknown or expired preview")
         receipt = saved[3]
         new_reply = not prior and not receipt

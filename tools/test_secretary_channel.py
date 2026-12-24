@@ -1188,6 +1188,31 @@ chat.deliver(db, sys.argv[3], submit, now=1)
                 self.assertFalse(read(601))
             self.assertEqual(db.execute("SELECT count(*) FROM direct_attempts").fetchone(), (0,))
 
+    def test_expired_draft_replay_after_cursor_loss(self):
+        from secretary_demo import event
+        drafts.initialize(self.db)
+        dispatch.initialize(self.db)
+        current = ("p", "w1", "draw", "instance")
+        for platform in ("qq", "weixin"):
+            chat = self.adapter(platform)
+            target = drafts.allow_local(self.db, chat.binding, *current)
+            args = dict(target=target, current=current)
+            raw = event(platform, 1, "draft\nfigure.svg\nDraw")
+            original = chat.preview(self.db, raw, now=1, **args)
+            with closing(sc.open_store(self.path)) as db:
+                restored = WorkChat(chat.peer, chat.binding)
+                self.assertEqual(restored.preview(db, raw, now=601, **args), original)
+                self.assertFalse(restored.pending_previews(db, current=current, now=601))
+                if platform == "weixin":
+                    self.assertFalse(restored.has_reply_context(db, preview=True))
+                with self.assertRaisesRegex(ValueError, "payload changed"):
+                    restored.preview(db, event(platform, 1, "draft\nfigure.svg\nEdit"), now=601, **args)
+                with self.assertRaisesRegex(ValueError, "expired"):
+                    restored.preview(db, event(platform, 2, "confirm " + original["preview"]),
+                                     now=601, **args)
+                self.assertEqual(db.execute("SELECT count(*) FROM previews WHERE target=?",
+                                            (target,)).fetchone(), (1,))
+
     def test_delayed_confirmation_reports_expiry_after_restart(self):
         from secretary_demo import event
         drafts.initialize(self.db)

@@ -28,6 +28,7 @@ Weixin cannot confirm the QQ draft: expect No current draft. QQ confirmation sti
 - Bind the work account, platform, sender and private chat locally. Grant queries per project. Accept direct text from the bound peer only. The message body cannot select the connection.
 - Submit five strings: channel, bindingId, chatId, eventId and text. The first four form the deduplication key. Reject changed text under the same key. Rebinding issues a new ID. Correlate by requestId and claim by replyId. Never forward across platforms.
 - QQ replies use the original event ID. Keep Weixin context in the connector; after expiry wait for fresh contact on the same binding. Retry only known non-submissions. Reconcile uncertain outcomes. Acceptance is not proof of reading.
+- If a restart loses the inbound cursor, an exact replay of a saved draft returns the original record even after expiry. Advance the cursor without sending another preview. The replay cannot renew Weixin context or extend the ten-minute confirmation window.
 - Stop outbound replies on revocation. Reconcile tasks by original key after restart without dispatching again. File transfers, unsolicited push and real delivery are outside this demo.
 
 [Offline tests](../tools/test_secretary_channel.py) · [Work endpoint](../tools/secretary_worker.py)
