@@ -446,6 +446,15 @@ fn quit_fixture() -> Result<()> {
     out.flush()?;
     let mut key=[0];
     std::io::stdin().read_exact(&mut key)?;
+    if key==[b'd'] {
+        write!(out,"\x1b[2;3Hdraft\x1b[K")?;
+        out.flush()?;
+        std::io::stdin().read_exact(&mut key)?;
+        ensure!(key==[21],"Draft must not receive an exit key");
+        write!(out,"\x1b[2;3HAsk Codex to do anything\x1b[2;3H")?;
+        out.flush()?;
+        std::io::stdin().read_exact(&mut key)?;
+    }
     if key==[b'v'] && std::env::var_os("MAID_TEST_INTERRUPT").is_some(){
         let mut rest=[0;8];
         std::io::stdin().read_exact(&mut rest)?;

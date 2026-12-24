@@ -1058,6 +1058,23 @@ impl Hub{
         entry.info.kind=format!("recovery-{}-{}",if entry.history.is_some(){"resume"}else{"new"},entry.info.kind);
     }
  }
+ fn rollback_exit(&mut self,conn:u64,id:&str,target:&str,saved:&str)->Result<Value>{
+    let (build,tracked)=self.upgrading.as_ref().context("No upgrade in progress")?;
+    ensure!(build==target && tracked.contains(id) && !self.staged.contains(id),"Upgrade reservation changed");
+    let e=self.entries.get(id).context("Window unavailable")?;
+    ensure!(e.writer==Some(conn) && e.session.exited_cleanly() && e.session.tree_exited(),
+        "Original lease or clean process exit not confirmed");
+    let key=e.history.as_ref().context("Missing saved conversation")?;
+    ensure!(!saved.is_empty() && key.id==saved && key.client.kind()==e.info.kind,"Saved client changed");
+    crate::history::verify_saved_identity(key,Path::new(&e.info.cwd))?;
+    ensure!(!self.db()?.query_row("SELECT EXISTS(SELECT 1 FROM upgrade_checkpoints WHERE id=?1)
+        OR EXISTS(SELECT 1 FROM tasks WHERE status IN ('queued','sent') AND (from_window=?1 OR to_window=?1))",
+        [id],|r|r.get::<_,bool>(0))?,"Checkpoint or task pending");
+    self.restart_exited(conn,id,false)?;
+    // Keep this client out of passive auto-quit until another explicit attempt.
+    self.entries.get_mut(id).context("Restart unavailable")?.quit.touched=true;
+    Ok(Value::Null)
+ }
  fn restart_client(&mut self,conn:u64,id:&str,validated:bool)->Result<Value>{
     // A passive update watch does not own untracked clients. Keep every
     // reserved or staged identity locked until its handoff is complete.
@@ -1069,6 +1086,9 @@ impl Hub{
             [id],|row|row.get(0))?;
         ensure!(!reserved,"Window has an unfinished upgrade checkpoint");
     }
+    self.restart_exited(conn,id,validated)
+ }
+ fn restart_exited(&mut self,conn:u64,id:&str,validated:bool)->Result<Value>{
     if !self.entries.contains_key(id){return self.revive(id,None)}
     ensure!(!self.entries.get(id).is_some_and(|e|e.info.secretary) ||
         !self.entries.values().any(|e|e.info.secretary && e.info.id!=id && e.session.alive()),"Another secretary is running");
@@ -1210,6 +1230,8 @@ impl Hub{
  "upgrade-blockers"=>Ok(serde_json::to_value(self.upgrade_blockers()?)?),
  "check-target"=>{self.check_target(v["build"].as_str().context("Missing replacement build")?,v["version"].as_str(),conn)?;Ok(Value::Null)}
  "watch-upgrade"=>{self.track_upgrade(v["build"].as_str().context("Missing replacement build")?,v["version"].as_str(),conn)?;Ok(Value::Null)}
+ "rollback-exit"=>self.rollback_exit(conn,v["id"].as_str().context("Missing window")?,
+    v["build"].as_str().context("Missing target")?,v["saved"].as_str().context("Missing identity")?),
  "upgrade-recovery"=>Ok(json!(crate::upgrade::needs_review(self.db()?, reported_host_build())?)),
  "restart-pi"=>{
     let id=v["id"].as_str().context("Missing window")?;
@@ -1798,7 +1820,7 @@ impl Host{
         "input-owner"|"take-input"|"acquire"|"release"|"input"|"paste"|"wheel"|"pointer"=>750,
         "restore-group"=>60000,
         "retry-failure"=>5000,
-        "create"|"resume"|"close"|"restart-client"=>5000,
+        "create"|"resume"|"close"|"restart-client"|"rollback-exit"=>5000,
         _=>2000,
     };
     let mut slot=self.pipe.lock().map_err(|_|anyhow!("Host connection unavailable"))?;
@@ -1850,6 +1872,10 @@ impl Host{
     if self.skew && self.upgrade_protocol && self.can_replace {
         self.rpc(json!({"op":"watch-upgrade","build":HOST_BUILD,"version":env!("CARGO_PKG_VERSION")}))?;
     }
+    Ok(())
+ }
+ pub(crate) fn rollback_exit(&self,id:&str,saved:&str)->Result<()> {
+    self.rpc(json!({"op":"rollback-exit","build":HOST_BUILD,"id":id,"saved":saved}))?;
     Ok(())
  }
  pub(crate) fn upgrade_recovery(&self) -> Result<bool> {

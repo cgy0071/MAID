@@ -283,6 +283,24 @@ fn exit_wait(plan:&[(Info,u64)])->Duration {
     Duration::from_secs(if plan.iter().any(|(w,_)|w.kind=="agy"){30}else{8})
 }
 
+fn serial_exits<T>(plan:&[T],mut exit:impl FnMut(&T)->Result<()>,mut stopped:impl FnMut(&T)->Result<()>) -> Result<()> {
+    for item in plan {
+        exit(item)?;
+        stopped(item)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn unconfirmed_exit_preserves_later_windows() {
+    let mut sent=vec![];
+    let result=serial_exits(&[1,2,3],|id|{sent.push(*id);Ok(())},|id|{
+        ensure!(*id!=2,"still running");Ok(())
+    });
+    assert!(result.is_err());
+    assert_eq!(sent,[1,2]);
+}
+
 fn drain_checked(host:&Host,plan:&[(Info,u64)],partial:bool,check:impl FnOnce()->Result<()>)->Result<()> {
     // This connection owns leases only for this attempt. Disconnect also
     // releases them if a pipe fails or the command is interrupted.
@@ -304,7 +322,9 @@ fn drain_checked(host:&Host,plan:&[(Info,u64)],partial:bool,check:impl FnOnce()-
         let pending=process_report(host,&current,false)?;
         ensure!(pending.keys().all(|id|partial && !plan.iter().any(|(w,_)|&w.id==id)),
             "Session processes changed. No exit keys sent.");
-        for (w,g) in plan {
+        let bindings=if partial {None}else{host.upgrade_identities()?};
+        let mut stopped=0;
+        let outcome=serial_exits(plan,|(w,g)| {
             ensure!(!host.tasks()?.iter().any(|t|matches!(t["status"].as_str(),Some("queued"|"sent"))
                 && (!partial || t["from"]==w.id || t["to"]==w.id || t["from"].is_null() || t["to"].is_null())),"Task pending");
             stable(host,w,*g)?;
@@ -326,8 +346,32 @@ fn drain_checked(host:&Host,plan:&[(Info,u64)],partial:bool,check:impl FnOnce()-
                 ensure!(acknowledged || !host.list()?.iter().any(|v|v.id==w.id && v.alive),
                     "{} did not confirm exit. Inspect the client before retrying.",w.name);
             }
+            Ok(())
+        },|item| {
+            let w=&item.0;
+            let until=Instant::now()+exit_wait(std::slice::from_ref(item));
+            loop {
+                let rows=host.list()?;
+                let row=rows.iter().find(|v|v.id==w.id)
+                    .with_context(||format!("{} disappeared during exit",w.name))?;
+                if !row.alive {stopped+=1;return Ok(())}
+                ensure!(Instant::now()<until,
+                    "{} still running after exit request. Remaining windows untouched. Inspect with maid --upgrade-host --manage.",w.name);
+                sleep(Duration::from_millis(100));
+            }
+        });
+        if outcome.is_err() && !partial && stopped>0 {
+            for (w,_) in &plan[..stopped] {
+                let restart=bindings.as_ref().and_then(|m|m.get(&w.id))
+                    .context("Previous host cannot verify identities")
+                    .and_then(|key|host.rollback_exit(&w.id,key));
+                match restart {
+                    Ok(())=>println!("Restart requested on previous host: {}",w.name),
+                    Err(e)=>eprintln!("Check {} with maid --upgrade-host --manage: {e}",w.name),
+                }
+            }
         }
-        Ok(())
+        outcome
     })();
     for id in held { let _=host.release(id); }
     result
@@ -851,6 +895,38 @@ mod tests {
             anyhow::bail!("identity check failed")
         }).unwrap_err();
         assert_eq!(audit_error.to_string(),"identity check failed");
+        if !residue {
+            let bindings=checker.upgrade_identities()?;
+            let second=&plan[1].0.id;
+            let first=&plan[0].0.id;
+            let saved=&bindings.as_ref().unwrap()[first];
+            checker.acquire(first)?;
+            checker.watch_upgrade()?;
+            assert!(writer.rollback_exit(first,saved).is_err());
+            assert!(checker.rollback_exit(first,saved).is_err());
+            checker.release(first)?;
+            let error=drain_checked(&checker,&plan,false,||{
+                checker.input(second,b"d")?;
+                for _ in 0..100 {
+                    if !empty("codex",&checker.snapshot(second,0)?){return Ok(())}
+                    sleep(Duration::from_millis(20));
+                }
+                anyhow::bail!("Draft not rendered")
+            }).unwrap_err();
+            assert!(error.to_string().contains("prompt changed"),"{error}");
+            assert_eq!(checker.upgrade_identities()?,bindings);
+            assert_eq!(checker.list()?.iter().filter(|w|w.alive).count(),2);
+            assert!(checker.staged_windows()?.is_empty());
+            assert!(checker.rollback_exit(first,saved).is_err());
+            assert!(!empty("codex",&checker.snapshot(second,0)?));
+            writer.acquire(second)?;
+            writer.input(second,&[21])?;
+            writer.release(second)?;
+            for _ in 0..100 {
+                if writer.list()?.iter().all(|w|w.activity=="Idle"){break}
+                sleep(Duration::from_millis(40));
+            }
+        }
         for id in &ids {
             writer.acquire(id)?;
             writer.release(id)?;
