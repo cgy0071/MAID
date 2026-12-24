@@ -34,4 +34,6 @@ qq confirm
 - 撤销后停止外发。重启按原键核对任务，不重复派发。文件传输、主动推送与真实平台送达不在演示范围。
 - 撤销绑定或目标后，只有宿主核实仍在排队的任务才可请求取消。已发送任务只查状态。取消未确认或已发送未结束时，查询间隔逐步增加至 5 秒；只有无法核验的记录时，最多等待 15 秒。
 
+本地核对时，在原绑定的 WorkChat 实例上调用 `chat.unresolved_replies(db)`，每行仅包含请求 ID、类型（query 查询、draft 草稿、confirm 确认）、状态和尝试次数。任务回执另用 `chat.unresolved_receipts(db)` 查询。两者都能核对已撤销的原绑定。sending 可能仍在发送，unknown 表示无法确认送达，两种状态都不能据此重发。
+
 [离线回归用例](../tools/test_secretary_channel.py) · [工作账号入口](../tools/secretary_worker.py)

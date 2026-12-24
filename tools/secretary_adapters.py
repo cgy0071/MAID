@@ -53,6 +53,19 @@ class WorkChat:
     def pending_previews(self, db, *, current, now):
         return [r[0] for r in drafts.pending(db, self.peer, self.binding, current, now)]
 
+    def unresolved_replies(self, db):
+        """Local audit of queries and previews, including retired bindings."""
+        p = self.peer
+        channel.check_peer(p)
+        return db.execute("""
+            SELECT i.request, CASE WHEN i.body IN ('draft','confirm') THEN i.body
+                                   ELSE 'query' END, r.state, r.attempt
+            FROM inbox i JOIN replies r USING(request)
+            JOIN bindings b USING(binding,channel,chat)
+            WHERE b.binding=? AND b.channel=? AND b.account=? AND b.sender=? AND b.chat=?
+              AND r.state IN ('sending','unknown')
+            ORDER BY i.rowid""", (self.binding, p.channel, p.account, p.sender, p.chat)).fetchall()
+
     def unresolved_receipts(self, db):
         """Local operator view only; include revoked routes without exposing chat text."""
         p = self.peer

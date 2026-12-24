@@ -34,4 +34,6 @@ The offline worker looks up the original task key without dispatching again. Whi
 - Stop outbound replies on revocation. Reconcile tasks by original key after restart without dispatching again. File transfers, unsolicited push and real delivery are outside this demo.
 - After a binding or target is revoked, request cancellation only if the host still confirms the task is queued. Observe sent tasks without cancelling them. Pending cancellations and outstanding sent tasks back off to five seconds. If only unverifiable records remain, the delay can reach 15 seconds.
 
+For a local audit, call `chat.unresolved_replies(db)` on the original WorkChat binding. Each row contains only the request ID, kind (query, draft or confirm), state and attempt count. Check task receipts separately with `chat.unresolved_receipts(db)`. Both include revoked bindings. A sending reply may still be in flight; unknown means delivery is uncertain. Neither state authorizes a resend.
+
 [Offline tests](../tools/test_secretary_channel.py) · [Work endpoint](../tools/secretary_worker.py)

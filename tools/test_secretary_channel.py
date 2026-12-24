@@ -1351,6 +1351,28 @@ chat.deliver(db, sys.argv[3], submit, now=1)
                     self.assertIsNone(restored.deliver(reopened, request, self.fail,
                                                        current=current, now=9))
 
+    def test_unresolved_previews_survive_reopen_without_exposing_content(self):
+        from secretary_demo import event
+        drafts.initialize(self.db)
+        current = ("p", "w1", "draw", "instance")
+        for platform in ("qq", "weixin"):
+            chat = self.adapter(platform)
+            target = drafts.allow_local(self.db, chat.binding, *current)
+            expected = []
+            command = "draft\nprivate.svg\nprivate instructions"
+            for n, kind in enumerate(("draft", "confirm"), 1):
+                item = chat.preview(self.db, event(platform, n, command),
+                                    target=target, current=current, now=10)
+                request, = chat.pending_previews(self.db, current=current, now=11)
+                chat.deliver(self.db, request, lambda payload: "uncertain", now=11, current=current)
+                expected.append((request, kind, "unknown", 1))
+                if kind == "draft":
+                    command = "confirm " + item["preview"]
+            with closing(sc.open_store(self.path)) as db:
+                fresh = WorkChat(chat.peer, chat.binding)
+                self.assertEqual(fresh.unresolved_replies(db), expected)
+                self.assertEqual(fresh.pending_previews(db, current=current, now=30), [])
+
     def test_preview_reply_round_trip(self):
         drafts.initialize(self.db)
         for channel in ("qq", "weixin"):
@@ -1912,12 +1934,17 @@ chat.deliver(open_store(sys.argv[2]), sys.argv[4], lambda payload: os._exit(42),
                                  str(Path(__file__).resolve().parent), str(self.path),
                                  crashed.binding, original], timeout=10)
         self.assertEqual(worker.returncode, 42)
+        self.assertEqual(crashed.unresolved_replies(self.db), [(original, "query", "sending", 1)])
+        for mismatch in (dict(channel="weixin"), dict(account="second")):
+            other = WorkChat(replace(crashed.peer, **mismatch), crashed.binding)
+            self.assertEqual(other.unresolved_replies(self.db), [])
         sc.revoke(self.db, pending[0][0])
         with closing(sc.open_store(self.path)) as db:
             for expected in (1, 0):
                 self.assertEqual(sc.recover_after_worker_exit(
                     db, channel="qq", account="work"), expected)
             self.assertEqual(crashed.pending(db, 100), [])
+            self.assertEqual(crashed.unresolved_replies(db), [(original, "query", "unknown", 1)])
         for index, (_, reply) in enumerate(pending):
             self.assertEqual(sc.finish(self.db, reply, 1, "accepted", now=1), int(index != 0))
         self.assertEqual(dict(self.db.execute("SELECT reply,state FROM replies")),
