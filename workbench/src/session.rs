@@ -438,7 +438,11 @@ fn quit_fixture() -> Result<()> {
         std::fs::write(format!("color-{}",std::process::id()),b"color")?;
     }
     let mut out=std::io::stdout();
-    write!(out,"\x1b[2J\x1b[H{}\r\n\u{203a} Ask Codex to do anything\x1b[2;3H","\u{2500}".repeat(40))?;
+    if std::env::var_os("MAID_TEST_OVERDRAW").is_some() && std::env::var_os("NO_COLOR").is_some() {
+        write!(out,"\x1b[2J\x1b[21;1H\u{203a} Ask Codex to do anything\r\n\r\ncogpt-5.4idefault \u{b7}oD:\\scratch\\project\r\n  \u{2190} for agents \u{b7} ? for shortcuts\x1b[21;3H")?;
+    } else {
+        write!(out,"\x1b[2J\x1b[H{}\r\n\u{203a} Ask Codex to do anything\x1b[2;3H","\u{2500}".repeat(40))?;
+    }
     out.flush()?;
     let mut key=[0];
     std::io::stdin().read_exact(&mut key)?;

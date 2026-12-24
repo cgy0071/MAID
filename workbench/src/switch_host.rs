@@ -731,7 +731,7 @@ mod tests {
             if !old && !grok {cmd.env("NO_COLOR","1").env("MAID_TEST_COLOR_PROBE","1");}
             cmd.env_remove("MAID_TEST_RESIDUAL_BIN");
             if old && residue {cmd.env("MAID_TEST_RESIDUAL_BIN",std::env::var("MAID_TEST_MSVC_BIN")?);}
-            if old && stage {cmd.env("MAID_NO_IDENTITY_FIXTURE","1");}
+            if old && stage {cmd.env("MAID_NO_IDENTITY_FIXTURE","1").env("MAID_TEST_OVERDRAW","1");}
             let guard=Guard(cmd.spawn()?);
             for _ in 0..150{
                 if let Ok(h)=Host::negotiated_existing(&state){return Ok((guard,h))}
@@ -783,7 +783,9 @@ mod tests {
             let meta=serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":base,"source":"cli"}});
             fs::write(logs.join(&file),format!("{meta}\n"))?;
             let key=crate::history::Key{client:crate::history::Client::Codex,id,log:Some(Path::new("2026/12/10").join(file))};
-            ids.push(writer.resume(&base,&key,24,80)?.id);
+            let row=if stage && n==1 {writer.resume_plain_fixture(&base,&key)?}
+                else {writer.resume(&base,&key,24,80)?};
+            ids.push(row.id);
         }
         let original=writer.list()?;
         assert_eq!(writer.upgrade_identities()?.is_none(),stage);
@@ -800,6 +802,10 @@ mod tests {
                 sleep(Duration::from_millis(40));
             }
             let checker=Host::negotiated_existing(&state)?;
+            let shot=writer.snapshot(&ids[0],0)?;
+            let mut parser=vt100::Parser::new(shot.rows,shot.cols,0);
+            parser.process(&shot.data);
+            assert!(parser.screen().contents().contains("cogpt-5.4idefault \u{b7}oD:"));
             let mut plan=inspect_batch(&checker,true)?;
             assert_eq!(plan.len(),2);
             plan[0].1=u64::MAX; // harmless frame change must settle without replaying exit
