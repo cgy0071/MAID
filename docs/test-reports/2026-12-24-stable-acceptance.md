@@ -16,6 +16,10 @@
 
 使用 D:/anaconda/python.exe 3.12.4 运行 tools/verify_windows_package.py，原包 SHA256 匹配，279 个条目未出现大小写或斜杠归一后重名，根 LICENSE、双语指南、随包文档及两套技能的 Markdown 和 YAML 通过 UTF-8 校验，五项宿主冒烟通过。另在内存中变更候选包样本，分别加入 MAID.EXE 与 maid.exe 重名、技能 YAML 非法 UTF-8、BOM、NUL、中文指南替换字符，五例均在解压前拒绝。未更改分发包。
 
+### 发布标签与包版本交叉验证
+
+修复工作流中 pip 参数末尾冒号导致的 YAML 解析错误。使用 D:/anaconda/python.exe 3.12.4 解析 workbench.yml，取出上传前的 PowerShell 步骤，在两个临时目录分别放入候选包 248f2543 和本地 rc.36 包及配套校验文件。设置 GITHUB_REF_TYPE=tag，分别传入 v0.12.0、v0.12.0-rc.36。两组同版本通过（含 --reader-exit），两组错配均在解压前报标签不符。该验证使用本机 Windows PowerShell，未运行 GitHub 托管环境或上传制品。分支仍为 rc.36，正式打标签前必须同步更新 Cargo.toml 和 Cargo.lock。
+
 ### 248f2543 的 UU 人工复核入口
 
 用 D:/anaconda/python.exe -B tools/prepare_remote_trial.py ZIP 新目录 生成离线环境，需 rustc、同名 .sha256 和本地可信构建。此次目录 D:/MAID-tests/UU-0120-final。桌面打开 Try-MAID.cmd，按 ↓、N、→、Enter、Enter 新建模拟 Codex。只在 OFFLINE MOCK 中输入测试文字，15 分钟后模拟客户端自动退出。UU CMD 打开同目录 Try-UU.cmd，选原对话后 Type → Take over。Ctrl+] 回到只读，Y 进入复制，检查 Windows 剪贴板和手机同步。桌面 Enter、F6 接回。

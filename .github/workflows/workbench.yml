@@ -34,17 +34,29 @@ jobs:
           }
       - run: python tools/package_windows.py
       - name: Install Windows console test dependencies
-        run: python -m pip install --only-binary=:all: pywinpty==2.0.15 psutil==6.1.1
+        run: 'python -m pip install --only-binary=:all: pywinpty==2.0.15 psutil==6.1.1'
       - name: Verify the extracted portable executable
         shell: pwsh
         run: |
           $archives = @(Get-ChildItem dist/*.zip)
           if ($archives.Count -ne 1) { throw 'Expected one portable archive' }
-          python -B tools/verify_windows_package.py --reader-exit $archives[0].FullName
+          $options = @('--reader-exit', $archives[0].FullName)
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $options += @('--release-tag', $env:GITHUB_REF_NAME)
+          }
+          python -B tools/verify_windows_package.py @options
+          if ($LASTEXITCODE -ne 0) { throw 'Portable package verification failed' }
+          $checksums = @(Get-ChildItem dist/*.sha256)
+          if ($checksums.Count -ne 1 -or $checksums[0].BaseName -cne $archives[0].BaseName) {
+            throw 'Expected one matching checksum'
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
-          path: dist/*
+          if-no-files-found: error
+          path: |
+            dist/*.zip
+            dist/*.sha256
   optional-workflow:
     strategy:
       matrix:

@@ -57,8 +57,13 @@ def verify_launchers(package, version):
             raise ValueError(f"Incorrect launch mode: {name}")
 
 
-def verify(archive, *, reader_exit=False):
+def verify(archive, *, reader_exit=False, release_tag=None):
     archive = archive.resolve()
+    if release_tag is not None:
+        if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?", release_tag):
+            raise ValueError(f"Unsupported MAID release tag: {release_tag!r}")
+        if archive.name != f"MAID-{release_tag[1:]}-windows-x64.zip":
+            raise ValueError(f"Release tag {release_tag} does not match {archive.name}")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     if archive.with_suffix(".sha256").read_text("ascii").strip() != f"{digest}  {archive.name}":
         raise ValueError("Archive name or SHA-256 mismatch")
@@ -99,7 +104,8 @@ def verify(archive, *, reader_exit=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("archive", type=Path)
+    parser.add_argument("--release-tag", help="Require the exact stable or preview tag, including v")
     parser.add_argument("--reader-exit", action="store_true",
                         help="Exercise ConPTY reader and exit recovery (rustc, pywinpty, psutil)")
     args = parser.parse_args()
-    verify(args.archive, reader_exit=args.reader_exit)
+    verify(args.archive, reader_exit=args.reader_exit, release_tag=args.release_tag)
