@@ -2197,12 +2197,35 @@ wire_api = "responses"
                 thread::sleep(Duration::from_millis(50));
             }
         };
-        old_writer.input(&row.id,b"Interrupt this request")?;
+        // Use the loopback provider's slow turn: an immediate reply can finish
+        // between observing Working and Ctrl+C, turning the interrupt into exit.
+        old_writer.input(&row.id,b"MAID-notification-slow-turn interrupt probe")?;
         thread::sleep(Duration::from_millis(200));
         old_writer.input(&row.id,&[13])?;
         wait_screen(|s|s.contents().contains("esc to interrupt"))?;
         old_writer.input(&row.id,&[3])?;
         wait_screen(|s|codex_checkpoint_prompt(s,false)).context("after interrupt")?;
+        // A fast completed response can also leave an empty prompt. Verify
+        // the native event for the second turn before exercising idle exit.
+        let log=home.join("sessions").join(key.log.as_ref().context("Missing Codex fixture log")?);
+        let deadline=Instant::now()+Duration::from_secs(5);
+        loop {
+            let data=std::fs::read_to_string(&log)?;
+            let mut turns=0;
+            let mut aborted=false;
+            for event in data.lines().filter_map(|line|serde_json::from_str::<serde_json::Value>(line).ok()) {
+                if event["type"]!="event_msg" {continue}
+                match event["payload"]["type"].as_str() {
+                    Some("task_started")=>turns+=1,
+                    Some("turn_aborted") if turns==2=>aborted=true,
+                    Some("task_complete") if turns==2=>bail!("Second turn completed instead of being interrupted"),
+                    _=>{}
+                }
+            }
+            if aborted {break}
+            ensure!(Instant::now()<deadline,"Missing native turn_aborted event; observed {turns} turns");
+            thread::sleep(Duration::from_millis(50));
+        }
         let live=old_writer.list()?;
         ensure!(live.len()==1 && live[0].alive && live[0].kind=="codex","Unexpected shell");
         // Repeat after resume: the restored client must retain its binding too.

@@ -6,6 +6,12 @@
 
 用 1d6e0ed 归档、上述打包脚本和 0.12.0 版本号，在同一台 Windows 机器的 rebuild-1d6e0ed、second-1d6e0ed 两个独立目录分别编译，未共用 target。两个 ZIP 逐字节相同，3,144,371 字节，SHA256 248f254389b31a77519e8405f7c101edbd9b58a44c046c2d89ad5f7ee9e028f6。verify_windows_package.py --reader-exit 通过，含三轮分屏退出。此项只证明当前工具链下的同机复现，不替代下方候选包的迁移验收。
 
+### 重建包 248f2543 的迁移与交互补验
+
+以同一 ZIP 和 Python 3.12.4 在隔离目录复测：Rust 默认 348 通过、63 忽略；本地安装渠道切换、拒绝降级和自定义索引保留通过。0.11.2 双 Codex 通过，rc.36 升级套件 9/9（含独立 Pi 测试）。两个源版本分别运行真实 AGY 混合与秘书迁移，共 4/4。日志 D:/MAID-tests/repro248f-{stable,rc36}.log。
+
+交互首次在 Codex 中断专项失败，已显示本地 Shell。隔离原生历史中第二轮从 task_started 到 task_complete 仅 73 ms，并未中断。改用本地服务的慢请求后 --interaction --claude 6/6 通过，历史为 turn_aborted；另加原生事件强断言后单项通过（10.24 秒）。日志 repro248f-interaction.log、repro248f-slow.log。调整仅涉及测试，未改变真实 Ctrl+C 转发。交互测试使用源码测试宿主，部分 MCP 验证调用包内程序。未在真实 UU 或生产环境验证。
+
 ## 适配器重构后候选包 e2618a9
 
 从 e2618a982a432e1e838a5816833efdd4055a6f76 干净 Git 归档仅替换两处 Cargo 版本号，独立编译目录，D:/anaconda/python.exe 3.12.4。本地 D:/MAID-tests/stable-e2618a9/dist/MAID-0.12.0-windows-x64.zip，SHA256 ea67cddc295fc5de4f9eb29615ac09157133635d59d96ce1a113ae37bf3c6a77。
