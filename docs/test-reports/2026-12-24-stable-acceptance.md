@@ -12,6 +12,10 @@
 
 交互首次在 Codex 中断专项失败，已显示本地 Shell。隔离原生历史中第二轮从 task_started 到 task_complete 仅 73 ms，并未中断。改用本地服务的慢请求后 --interaction --claude 6/6 通过，历史为 turn_aborted；另加原生事件强断言后单项通过（10.24 秒）。日志 repro248f-interaction.log、repro248f-slow.log。调整仅涉及测试，未改变真实 Ctrl+C 转发。交互测试使用源码测试宿主，部分 MCP 验证调用包内程序。未在真实 UU 或生产环境验证。
 
+### 248f2543 的解压与文本校验
+
+使用 D:/anaconda/python.exe 3.12.4 运行 tools/verify_windows_package.py，原包 SHA256 匹配，279 个条目未出现大小写或斜杠归一后重名，根 LICENSE、双语指南、随包文档及两套技能的 Markdown 和 YAML 通过 UTF-8 校验，五项宿主冒烟通过。另在内存中变更候选包样本，分别加入 MAID.EXE 与 maid.exe 重名、技能 YAML 非法 UTF-8、BOM、NUL、中文指南替换字符，五例均在解压前拒绝。未更改分发包。
+
 ### 248f2543 的 UU 人工复核入口
 
 用 D:/anaconda/python.exe -B tools/prepare_remote_trial.py ZIP 新目录 生成离线环境，需 rustc、同名 .sha256 和本地可信构建。此次目录 D:/MAID-tests/UU-0120-final。桌面打开 Try-MAID.cmd，按 ↓、N、→、Enter、Enter 新建模拟 Codex。只在 OFFLINE MOCK 中输入测试文字，15 分钟后模拟客户端自动退出。UU CMD 打开同目录 Try-UU.cmd，选原对话后 Type → Take over。Ctrl+] 回到只读，Y 进入复制，检查 Windows 剪贴板和手机同步。桌面 Enter、F6 接回。

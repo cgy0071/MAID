@@ -14,17 +14,26 @@ from urllib.parse import unquote, urlsplit
 
 def verify_documents(package):
     """Check the portable layout, where the two start guides move to the root."""
-    names = set(package.namelist())
-    required = {"START-HERE.md", "START-HERE.zh-CN.md", "secretary-guide.en.md",
+    names = set()
+    windows_names = set()
+    for name in package.namelist():
+        key = name.replace("\\", "/").casefold()
+        if key in windows_names:
+            raise ValueError(f"Duplicate Windows package entry: {name}")
+        windows_names.add(key)
+        names.add(name)
+    required = {"LICENSE", "START-HERE.md", "START-HERE.zh-CN.md", "secretary-guide.en.md",
                 "secretary-guide.zh-CN.md", "docs/roadmap.zh-CN.md", "docs/project-skills.zh-CN.md"}
     for skill in ("maid-workbench", "maid-project-files"):
         required.update({f"skills/{skill}/SKILL.md", f"skills/{skill}/agents/openai.yaml"})
     for name in sorted(required):
         if name not in names or not package.read(name).strip():
             raise ValueError(f"Missing or empty portable document: {name}")
+        text = package.read(name).decode("utf-8")
+        if text.startswith("\ufeff") or "\ufffd" in text or "\x00" in text:
+            raise ValueError(f"Invalid portable document encoding: {name}")
         if not name.endswith(".md"):
             continue
-        text = package.read(name).decode("utf-8")
         for link in re.findall(r"\]\(([^)\s]+)\)", text):
             url = urlsplit(link)
             if url.scheme in ("https", "http", "mailto") or not url.path:
