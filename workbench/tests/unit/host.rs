@@ -2020,7 +2020,7 @@ wire_api = "responses"
     Ok(key)
  }
  #[cfg(windows)]
- pub(super) fn verify_review_process_restart(state:&Path, old_token:&str)->Result<()> {
+ pub(super) fn verify_awo_process_restart(state:&Path, old_token:&str, interrupted:Option<(String,i64)>)->Result<()> {
     let (home,project,key)=upgrade_history(&state.join("isolated-client"),true,false)?;
     let mut previous=None::<String>;
     for round in 0..2 {
@@ -2039,9 +2039,20 @@ wire_api = "responses"
             assert!(host.receive(id,1,5).is_err());
         }
         let tasks=host.tasks()?;
-        assert_eq!(tasks.len(),4);
-        assert_eq!(tasks.iter().filter(|t|t["mode"]=="awo" && t["status"]=="done").count(),2);
-        assert_eq!(tasks.iter().filter(|t|t["mode"]=="notice" && t["status"]=="failed"
+        let failed_mode=if let Some((id,sent))=&interrupted {
+            assert_eq!(tasks.len(),1);
+            assert_eq!(tasks[0]["task_id"].as_str(),Some(id.as_str()));
+            let db=rusqlite::Connection::open_with_flags(state.join("window-tasks.sqlite3"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let retained:i64=db.query_row("SELECT sent_at FROM tasks WHERE task_id=?",[id],|r|r.get(0))?;
+            assert_eq!(retained,*sent);
+            "awo"
+        } else {
+            assert_eq!(tasks.len(),4);
+            assert_eq!(tasks.iter().filter(|t|t["mode"]=="awo" && t["status"]=="done").count(),2);
+            "notice"
+        };
+        assert_eq!(tasks.iter().filter(|t|t["mode"]==failed_mode && t["status"]=="failed"
             && t["failure_reason"]=="host_restarted" && t["submitting"]==false).count(),1);
         let row=if let Some(id)=&previous {
             host.restart_client(id)?;

@@ -424,11 +424,17 @@ time.sleep(10)
             if (recovery || pending_review) && q["op"]=="fixture_restart" {
                 let old=identity(h.db()?,&h.entries[lead_id])?;
                 let before=saved_reports(h.db()?)?;
+                #[cfg(windows)]
+                let interrupted=if recovery {
+                    let (id,sent):(String,i64)=h.db()?.query_row(
+                        "SELECT task_id,sent_at FROM tasks WHERE mode='awo' AND status IN ('queued','sent')",
+                        [],|r|Ok((r.get(0)?,r.get(1)?)))?;
+                    assert_eq!(sent>0,awaiting);
+                    Some((id,sent))
+                } else {None};
                 drop(h.db.take());
                 #[cfg(windows)]
-                if pending_review {
-                    super::super::tests::verify_review_process_restart(Path::new(&h.state),&h.entries[lead_id].token)?;
-                }
+                super::super::tests::verify_awo_process_restart(Path::new(&h.state),&h.entries[lead_id].token,interrupted)?;
                 h.db=Some(reopen()?);
                 assert_ne!(old["host_id"],identity(h.db()?,&h.entries[lead_id])?["host_id"]);
                 h.pump()?;
