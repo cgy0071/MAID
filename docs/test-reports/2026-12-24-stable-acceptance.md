@@ -1,5 +1,17 @@
 # v0.12.0 Windows x64 发布前验收（未发布）
 
+## 适配器重构后候选包 e2618a9
+
+从 e2618a982a432e1e838a5816833efdd4055a6f76 干净 Git 归档仅替换两处 Cargo 版本号，独立编译目录，D:/anaconda/python.exe 3.12.4。本地 D:/MAID-tests/stable-e2618a9/dist/MAID-0.12.0-windows-x64.zip，SHA256 ea67cddc295fc5de4f9eb29615ac09157133635d59d96ce1a113ae37bf3c6a77。
+
+- Rust 默认 347 通过、63 忽略。Python 根目录 33、tools 56 通过。另跑秘书快照、私聊队列两项通过。
+- 安装提示 12 项、预览选择与引导通过。以 rc.36 作为预览包进行本地渠道切换、损坏包拒绝和索引保留测试通过。
+- Windows ZIP 验证含 --reader-exit 三轮、输入交接、中文草稿与窄屏点击通过。
+- 0.11.2 双 Codex 升级通过；rc.36 的 --review-pane 套件 9/9，含彩色和单色各十轮崩溃恢复。Pi 为测试二进制独立退出恢复，非 ZIP 自动迁移。日志为 D:/MAID-tests/e2618a9--from-0112.log 和 e2618a9--review-pane.log。
+- 下方真实 AGY 混合与秘书结果只对应旧包。新包尚未重新完成这两项或 UU 真机验收。未发布、未替换生产宿主。
+
+## 早期候选包 ad5c023
+
 2026-12-24，源码 ad5c023 的干净 Git 归档，仅将 workbench/Cargo.toml 和 Cargo.lock 中 MAID 的版本由 0.12.0-rc.36 改为 0.12.0。未改变分支版本。使用 D:/anaconda/python.exe 3.12.4。
 
 MAID-0.12.0-windows-x64.zip SHA256：7b983c9fbc3869a09e171ec7713012202a73f3fc6dcca02d003d79eb6b7d07b6。以下结果仅对应此构建；后续代码或包变化需要复核。
