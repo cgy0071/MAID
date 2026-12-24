@@ -42,3 +42,7 @@
 - 0.11.2 → 隔离 rc.38：packaged_stable_0112_upgrade 及 packaged_mixed_upgrade_live 通过。分别验证两个、三个绑定；在读取两条管道 EOF 后才连接新宿主核对窗口、历史和角色。AGY 使用真实客户端新历史，Codex 使用隔离合成历史。
 - rc.36 → 隔离 rc.38：--review-pane --upgrade 9/9，Windows ZIP --reader-exit 通过。Rust 默认 346 通过、63 跳过。
 - 未验证旧正式版未绑定秘书自动找回、真实 UU 设备或 AWO 在线无人值守。没有替换生产程序。
+
+## 追加：0.11.2 仅留秘书配置
+
+packaged_secretary_upgrade_live 使用上面的 0.11.2 与隔离 rc.38 ZIP，在已批准的空秘书目录内生成新的 AGY 历史。模拟旧秘书已退出，仅留下 client、cwd 的 secretary.json。两个 Codex 迁移后，秘书入口仅一个、停止且未绑定；批量恢复没有启动它。第一次直接指定核实的原生键通过，第二次从历史目录查询结果按已知 ID 选择，再调用 Relink 通过。核对同一入口、秘书标识、接收额度零、原生 ID、RESUMED_OK 历史标记与空输入框。未模拟用户鼠标点击，也未测试旧秘书仍在运行时的退出过程。此项不允许按时间或目录猜测绑定。

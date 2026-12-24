@@ -1557,7 +1557,16 @@ wire_api = "responses"
  #[test]
  #[ignore = "requires verified packages and an empty trusted AGY test directory; uses model quota"]
  fn packaged_secretary_upgrade_live()->Result<()> {
-    packaged_agy_preflight()?;
+    if agy_source_version()?=="0.11.2" {
+        // The old host stored only a workspace preference after normal exit.
+        let (dir,key)=agy_identity_fixture(true)?;
+        let deadline=Instant::now()+Duration::from_secs(15);
+        while crate::history::validate(&key,&dir).is_err(){
+            ensure!(Instant::now()<deadline,"Secretary seed still busy");
+            thread::sleep(Duration::from_millis(250));
+        }
+        return packaged_upgrade(PackageGate::UnboundSecretary(dir,key),None,None)
+    }
     let dir=fresh_agy_workspace(Path::new(&std::env::var("MAID_AGY_TEST_DIR")?))?;
     packaged_upgrade(PackageGate::Upgrade,None,Some(dir))
  }
@@ -1596,8 +1605,13 @@ wire_api = "responses"
  fn packaged_stable_0112_upgrade()->Result<()> {
     packaged_upgrade(PackageGate::Stable0112,None,None)
  }
- enum PackageGate {Upgrade,Stable0112,PlainUpgrade,Context,Crash,PlainCrash,PartialExit,PartialCrash,LaunchReview}
+ enum PackageGate {Upgrade,Stable0112,UnboundSecretary(std::path::PathBuf,crate::history::Key),
+    PlainUpgrade,Context,Crash,PlainCrash,PartialExit,PartialCrash,LaunchReview}
  fn packaged_upgrade(gate:PackageGate,agy:Option<(std::path::PathBuf,crate::history::Key)>,secretary:Option<std::path::PathBuf>)->Result<()> {
+    let unbound=match &gate {
+        PackageGate::UnboundSecretary(dir,key)=>Some((dir,key)),
+        _=>None,
+    };
     let probe=matches!(gate,PackageGate::Context);
     let plain=matches!(gate,PackageGate::PlainCrash|PackageGate::PlainUpgrade);
     let crash=matches!(gate,PackageGate::PlainCrash|PackageGate::Crash);
@@ -1616,6 +1630,9 @@ wire_api = "responses"
     std::fs::write(&index,json!({"projects":projects}).to_string())?;
     let state=crate::startup::installed_host_state(&index)?;
     std::fs::create_dir_all(&state)?;
+    if let Some((dir,_))=unbound {
+        std::fs::write(state.join("secretary.json"),json!({"client":"agy","cwd":dir}).to_string())?;
+    }
     let roles=base.join("native-workbench-state/roles.sqlite3");
     let install=|name:&str,folder:&str|->Result<std::process::Command>{
         let dir=base.join(folder);
@@ -1639,7 +1656,7 @@ wire_api = "responses"
     if plain {source.env("NO_COLOR","1");next.env("NO_COLOR","1");} else if crash {source.env_remove("NO_COLOR");}
     let mut guard=ChildGuard(source.arg("--native-host").arg(&state).spawn()?);
     let old=ready(&state);
-    let stable=matches!(gate,PackageGate::Stable0112);
+    let stable=matches!(gate,PackageGate::Stable0112) || unbound.is_some();
     if stable {ensure!(old.version=="0.11.2","Expected 0.11.2 source host");}
     if crash {ensure!(old.version==env!("CARGO_PKG_VERSION"),"Unexpected package version");}
     else {ensure!(old.skew,"Expected a different previous version");}
@@ -1694,7 +1711,11 @@ wire_api = "responses"
     }
     let verify=|host:&Host|->Result<()>{
         let deadline=Instant::now()+Duration::from_secs(20);
-        let rows=host.list()?;
+        let mut rows=host.list()?;
+        if unbound.is_some() && host.version!="0.11.2" {
+            ensure!(rows.iter().filter(|r|r.secretary).count()==1,"Missing or duplicate secretary");
+            rows.retain(|r|!r.secretary);
+        }
         let count=expected.len()+usize::from(sec.is_some());
         ensure!(rows.len()==count,"Unexpected window count");
         // 0.11.2 exposes no binding RPC. Check each distinct history marker
@@ -1895,6 +1916,32 @@ wire_api = "responses"
     }
     let new=Host::negotiated_existing(&state)?;
     let result=verify(&new).context("Replacement host after upgrade").and_then(|_|->Result<()>{
+        if let Some((dir,key))=unbound {
+            let stub=new.list()?.into_iter().find(|r|r.secretary).context("No secretary stub")?;
+            ensure!(!stub.alive && stub.starts_new && stub.kind=="agy" && Path::new(&stub.cwd)==dir,
+                "Secretary was started or guessed");
+            new.restore_group(None)?;
+            ensure!(new.recovery_list()?.iter().any(|(r,retry)|r.id==stub.id && !r.alive && !retry),
+                "Batch restore touched the unbound secretary");
+            let catalog=crate::history::catalog(dir,&["agy".into()])?;
+            let selected=catalog.rows.iter().find(|row|row.key.id==key.id)
+                .context("Verified secretary history missing from picker catalog")?;
+            let linked=new.relink(&stub.id,&selected.key)?;
+            ensure!(linked.id==stub.id && linked.secretary && linked.alive && !linked.starts_new
+                && linked.receive_left==0,"Secretary identity or permissions changed");
+            let deadline=Instant::now()+Duration::from_secs(40);
+            loop {
+                let frame=settled_frame(&new,&stub.id)?;
+                let mut parser=vt100::Parser::new(frame.rows,frame.cols,0);
+                parser.process(&frame.data);
+                check_agy_setup(parser.screen(),"secretary relink")?;
+                if parser.screen().contents().contains("RESUMED_OK") && empty_dispatch_prompt("agy",parser.screen()){break}
+                ensure!(Instant::now()<deadline,"Relinked secretary history unavailable");
+                thread::sleep(Duration::from_millis(250));
+            }
+            ensure!(new.upgrade_identities()?.context("Missing identities")?.get(&stub.id)==Some(&key.id),
+                "Wrong secretary history");
+        }
         if probe {
             let window=&expected[0].0;
             for (id,..) in &expected {
@@ -1918,6 +1965,9 @@ wire_api = "responses"
         }
         Ok(())
     });
+    if unbound.is_some() {
+        for row in new.list()?.iter().filter(|r|r.secretary){new.close(&row.id)?;}
+    }
     if let Some((row,_))=&sec {new.close(&row.id)?;}
     for (window,..) in &expected {new.close(window)?;}
     new.stop_if_idle()?;
