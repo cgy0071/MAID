@@ -109,11 +109,27 @@ fn agy_quotes_keep_paste_boundaries() {
     assert_eq!(&*windows_input(b"\x1b[A"), b"\x1b[A");
 }
 
+// AGY displays running background jobs between the composer and shortcuts.
+fn running_job(row: &str) -> bool {
+    let Some(job) = row.trim().strip_prefix("● [") else { return false };
+    let Some((clock, command)) = job.split_once("] ") else { return false };
+    matches!(clock.as_bytes(), [b'0'..=b'2', b'0'..=b'9', b':', b'0'..=b'5', b'0'..=b'9',
+        b':', b'0'..=b'5', b'0'..=b'9'])
+        && command.strip_suffix(" running").is_some_and(|cmd| !cmd.trim().is_empty())
+}
+
 pub(super) fn ready(lines: &[String]) -> bool {
     let recent = &lines[lines.len().saturating_sub(20)..];
     let Some(index) = recent.iter().rposition(|row| row.trim_start().starts_with('>')) else { return false; };
+    let footer = &recent[index + 1..];
+    let footer = match footer {
+        [job, shortcuts] if recent[index].trim() == ">" && running_job(job)
+            && shortcuts.trim_start().starts_with("? for shortcuts")
+            && shortcuts.contains("/tasks") => &footer[1..],
+        _ => footer,
+    };
     activity(recent)!=Some("Working") && idle(&recent[index])
-        && recent[index + 1..].iter().all(|row| {
+        && footer.iter().all(|row| {
             let row = row.trim();
             row.starts_with("? for shortcuts") || row.starts_with("auto \u{00b7}")
                 || row.starts_with("plan \u{00b7}") || row.starts_with("accept edits \u{00b7}")
@@ -122,4 +138,16 @@ pub(super) fn ready(lines: &[String]) -> bool {
             let line = line.trim().to_ascii_lowercase();
             line.starts_with("working (") || line.contains("esc to interrupt")
         })
+}
+
+#[test]
+fn background_job_requires_idle_composer_and_task_footer() {
+    let check = |prompt: &str, job: &str, footer: &str| ready(&[prompt.into(), job.into(), footer.into()]);
+    let job = "  ● [23:15:12] node.exe publisher.mjs --publish running";
+    let footer = "? for shortcuts    auto · 1 task(s) · /tasks";
+    assert!(check(">", job, footer));
+    assert!(!check("> draft", job, footer));
+    assert!(!check(">", job, "? for shortcuts"));
+    assert!(!check(">", "Approve command?", footer));
+    assert!(!check(">", "● [23:15:12] esc to interrupt running", footer));
 }
